@@ -456,6 +456,7 @@ Kubernetes config keys:
 - `scheduler.discovery.kubernetes.scheme` (defaults to `http`)
 - `scheduler.discovery.kubernetes.ignore_pod_selector` (optional Kubernetes label selector; matching Pods are excluded from discovery)
 - `scheduler.discovery.kubernetes.no_schedule_pod_selector` (optional Kubernetes label selector; matching Pods are kept as lingering/no-schedule nodes)
+- `scheduler.discovery.kubernetes.max_staleness` (positive duration string, default `"3m"`; maximum age of the last fully applied discovery refresh)
 
 Kubernetes endpoint address handling:
 
@@ -466,6 +467,10 @@ Kubernetes endpoint address handling:
 Operational notes:
 
 - The scheduler uses in-cluster Kubernetes config and watches EndpointSlices plus Pods for service discovery.
+- Every `max_staleness / 3`, discovery cancels and joins its old informers and rebuilds all enabled caches with independent Kubernetes connections. This refreshes quiet and empty clusters and bounds recovery from stalled watch streams without repeatedly taking client-go's watch-error backoff path.
+- Stale discovery rejects new `Schedule` RPCs, including on existing gRPC connections. Readiness probes must use `-service=scheduler.v1.Scheduler`, or `-service=scheduler.v1.Scheduler/leader` with leader election. Liveness probes use the overall health service (no `-service`): API errors keep the retry loop live, while a discovery task with no progress for `max_staleness` fails liveness. Static and query-only schedulers skip these discovery checks.
+- Discovery readiness failure alone does not relinquish the leader Lease. A progressing retry loop stays live and unready until discovery recovers; the existing shutdown on Lease loss still applies. Removing a scheduler endpoint can affect new lookup connections, so use the query-only topology below to preserve existing-sandbox routing during control-plane outages.
+- `agentenv_scheduler_discovery_last_refresh_age_seconds` measures time since the full read behind the last applied cache refresh began (or since monitor startup before the first refresh). `agentenv_scheduler_discovery_refreshes_total`, labeled by `result="success"` or `result="error"`, counts complete refreshes and failed attempts. These metrics apply to Kubernetes discovery.
 - Only serving, non-terminating DaemonSet Pods are schedulable. Use `no_schedule_pod_selector` for drain/no-new-work labels and `ignore_pod_selector` for Pods that should be completely hidden from discovery.
 - For the default `memory` binding store, `scheduler` should stay single-replica because sandbox bindings are process-local.
 - For high availability, run one primary scheduler with `scheduler.redis_addr` set and multiple query-only scheduler replicas started with `--query-only` against the same Redis. Point gateways at the primary with `gateway.scheduler_addr` and at the query-only service with `gateway.query_only_scheduler_addr`. The primary writes sandbox bindings to Redis while query-only replicas continue to serve data-plane `LookupNode` during primary restarts or upgrades. This HA mode is intentionally data-plane only: requests that proxy to existing sandboxes can keep routing, but control-plane operations that need the primary scheduler, such as creating new sandboxes, scheduling, assignment writes, node listing, node detail resolution, and P2P scheduler APIs, still fail while the primary scheduler is unavailable. Artifact store state is still in-memory and is not covered by this HA mode.

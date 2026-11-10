@@ -58,7 +58,7 @@ services:
       SCHEDULER_GRPC_LISTEN_ADDR: :9090
       SCHEDULER_STRATEGY: round_robin
     healthcheck:
-      test: ["CMD", "/grpc_health_probe", "-addr=127.0.0.1:9090"]
+      test: ["CMD", "/grpc_health_probe", "-addr=127.0.0.1:9090", "-service=scheduler.v1.Scheduler"]
       interval: 5s
       timeout: 3s
       retries: 10

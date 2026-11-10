@@ -31,12 +31,50 @@ type Node struct {
 }
 
 type SchedulerDiscoveryKubernetesConfig struct {
-	Namespace             string `json:"namespace"`
-	ServiceName           string `json:"service_name"`
-	Port                  int32  `json:"port"`
-	Scheme                string `json:"scheme"`
-	IgnorePodSelector     string `json:"ignore_pod_selector"`
-	NoSchedulePodSelector string `json:"no_schedule_pod_selector"`
+	Namespace             string        `json:"namespace"`
+	ServiceName           string        `json:"service_name"`
+	Port                  int32         `json:"port"`
+	Scheme                string        `json:"scheme"`
+	IgnorePodSelector     string        `json:"ignore_pod_selector"`
+	NoSchedulePodSelector string        `json:"no_schedule_pod_selector"`
+	MaxStaleness          time.Duration `json:"max_staleness"`
+}
+
+func (k *SchedulerDiscoveryKubernetesConfig) UnmarshalJSON(data []byte) error {
+	type plain SchedulerDiscoveryKubernetesConfig
+	parsed := struct {
+		*plain
+		MaxStaleness json.RawMessage `json:"max_staleness"`
+	}{plain: (*plain)(k)}
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return err
+	}
+	if len(parsed.MaxStaleness) > 0 {
+		d, err := parseSchedulerDuration(parsed.MaxStaleness, "scheduler.discovery.kubernetes.max_staleness")
+		if err != nil {
+			return err
+		}
+		if d <= 0 {
+			return errors.New("scheduler.discovery.kubernetes.max_staleness must be positive")
+		}
+		k.MaxStaleness = d
+	}
+	return nil
+}
+
+func (k SchedulerDiscoveryKubernetesConfig) EffectiveMaxStaleness() time.Duration {
+	if k.MaxStaleness == 0 {
+		return 3 * time.Minute
+	}
+	return k.MaxStaleness
+}
+
+func (k SchedulerDiscoveryKubernetesConfig) MarshalJSON() ([]byte, error) {
+	type plain SchedulerDiscoveryKubernetesConfig
+	return json.Marshal(struct {
+		plain
+		MaxStaleness string `json:"max_staleness"`
+	}{plain: plain(k), MaxStaleness: k.EffectiveMaxStaleness().String()})
 }
 
 type SchedulerDiscoveryConfig struct {
@@ -687,6 +725,9 @@ func (c Config) validate(schedulerQueryOnly bool) error {
 			}
 			if strings.TrimSpace(kube.Scheme) == "" {
 				return errors.New("scheduler.discovery.kubernetes.scheme is required")
+			}
+			if kube.EffectiveMaxStaleness() <= 0 {
+				return errors.New("scheduler.discovery.kubernetes.max_staleness must be positive")
 			}
 		default:
 			return errors.New("scheduler.discovery.mode must be one of static, kubernetes")

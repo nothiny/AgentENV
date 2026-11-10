@@ -7,14 +7,17 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"agentenv/services/shared/config"
 
+	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/client-go/informers"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/cache"
@@ -26,6 +29,9 @@ const kubernetesDiscoveryCacheSyncTimeout = 30 * time.Second
 
 type KubernetesDiscovery struct {
 	ready                 chan<- struct{}
+	requestContext        context.Context
+	health                *DiscoveryHealth
+	closeClient           func()
 	logger                *zap.Logger
 	config                config.SchedulerDiscoveryKubernetesConfig
 	registry              *AtomicNodeRegistry
@@ -46,16 +52,24 @@ func NewKubernetesDiscovery(
 	cfg config.SchedulerDiscoveryKubernetesConfig,
 	registry *AtomicNodeRegistry,
 	ready chan<- struct{},
+	health *DiscoveryHealth,
 ) (*KubernetesDiscovery, error) {
 	restConfig, err := rest.InClusterConfig()
 	if err != nil {
 		return nil, fmt.Errorf("load in-cluster kubernetes config: %w", err)
 	}
-	clientset, err := kubernetes.NewForConfig(restConfig)
+	clientset, closeClient, err := newKubernetesDiscoveryClient(restConfig)
 	if err != nil {
 		return nil, fmt.Errorf("build kubernetes client: %w", err)
 	}
-	return newKubernetesDiscoveryWithClient(logger, cfg, registry, clientset, ready)
+	discovery, err := newKubernetesDiscoveryWithClient(logger, cfg, registry, clientset, ready)
+	if err != nil {
+		closeClient()
+		return nil, err
+	}
+	discovery.health = health
+	discovery.closeClient = closeClient
+	return discovery, nil
 }
 
 // newKubernetesDiscoveryWithClient is the test seam: same wiring, but with
@@ -81,37 +95,30 @@ func newKubernetesDiscoveryWithClient(
 		return nil, err
 	}
 
-	endpointSliceFactory := informers.NewSharedInformerFactoryWithOptions(
-		clientset,
-		0,
-		informers.WithNamespace(cfg.Namespace),
-		informers.WithTweakListOptions(func(options *metav1.ListOptions) {
-			options.LabelSelector = discoveryv1.LabelServiceName + "=" + cfg.ServiceName
-		}),
-	)
-	endpointSliceInformer := endpointSliceFactory.Discovery().V1().EndpointSlices().Informer()
-
-	var ignorePodInformer cache.SharedIndexInformer
-	if strings.TrimSpace(cfg.IgnorePodSelector) != "" {
-		ignorePodInformer = newPodSelectorInformer(clientset, cfg.Namespace, cfg.IgnorePodSelector)
-	}
-	var noSchedulePodInformer cache.SharedIndexInformer
-	if strings.TrimSpace(cfg.NoSchedulePodSelector) != "" {
-		noSchedulePodInformer = newPodSelectorInformer(clientset, cfg.Namespace, cfg.NoSchedulePodSelector)
-	}
-
 	discovery := &KubernetesDiscovery{
-		ready:                 ready,
-		logger:                logger,
-		config:                cfg,
-		registry:              registry,
-		endpointSliceInformer: endpointSliceInformer,
-		ignorePodInformer:     ignorePodInformer,
-		noSchedulePodInformer: noSchedulePodInformer,
+		ready: ready, logger: logger, config: cfg, registry: registry, requestContext: context.Background(),
 	}
-	addSyncEventHandler(endpointSliceInformer, discovery.syncFromStore)
-	addSyncEventHandler(ignorePodInformer, discovery.syncFromStore)
-	addSyncEventHandler(noSchedulePodInformer, discovery.syncFromStore)
+	selector := discoveryv1.LabelServiceName + "=" + cfg.ServiceName
+	discovery.endpointSliceInformer = cache.NewSharedIndexInformer(&cache.ListWatch{
+		ListFunc: func(options metav1.ListOptions) (runtime.Object, error) {
+			options.LabelSelector = selector
+			return clientset.DiscoveryV1().EndpointSlices(cfg.Namespace).List(discovery.requestContext, options)
+		},
+		WatchFunc: func(options metav1.ListOptions) (watch.Interface, error) {
+			options.LabelSelector = selector
+			return clientset.DiscoveryV1().EndpointSlices(cfg.Namespace).Watch(discovery.requestContext, options)
+		},
+	}, &discoveryv1.EndpointSlice{}, 0, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
+	if strings.TrimSpace(cfg.IgnorePodSelector) != "" {
+		discovery.ignorePodInformer = discovery.newPodSelectorInformer(clientset, cfg.IgnorePodSelector)
+	}
+	if strings.TrimSpace(cfg.NoSchedulePodSelector) != "" {
+		discovery.noSchedulePodInformer = discovery.newPodSelectorInformer(clientset, cfg.NoSchedulePodSelector)
+	}
+
+	addSyncEventHandler(discovery.endpointSliceInformer, discovery.syncFromStore)
+	addSyncEventHandler(discovery.ignorePodInformer, discovery.syncFromStore)
+	addSyncEventHandler(discovery.noSchedulePodInformer, discovery.syncFromStore)
 
 	return discovery, nil
 }
@@ -127,16 +134,17 @@ func validateOptionalPodSelector(raw string, field string) error {
 	return nil
 }
 
-func newPodSelectorInformer(clientset kubernetes.Interface, namespace string, selector string) cache.SharedIndexInformer {
-	factory := informers.NewSharedInformerFactoryWithOptions(
-		clientset,
-		0,
-		informers.WithNamespace(namespace),
-		informers.WithTweakListOptions(func(options *metav1.ListOptions) {
+func (d *KubernetesDiscovery) newPodSelectorInformer(clientset kubernetes.Interface, selector string) cache.SharedIndexInformer {
+	return cache.NewSharedIndexInformer(&cache.ListWatch{
+		ListFunc: func(options metav1.ListOptions) (runtime.Object, error) {
 			options.LabelSelector = selector
-		}),
-	)
-	return factory.Core().V1().Pods().Informer()
+			return clientset.CoreV1().Pods(d.config.Namespace).List(d.requestContext, options)
+		},
+		WatchFunc: func(options metav1.ListOptions) (watch.Interface, error) {
+			options.LabelSelector = selector
+			return clientset.CoreV1().Pods(d.config.Namespace).Watch(d.requestContext, options)
+		},
+	}, &corev1.Pod{}, 0, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
 }
 
 func addSyncEventHandler(informer cache.SharedIndexInformer, sync func()) {
@@ -156,30 +164,61 @@ func addSyncEventHandler(informer cache.SharedIndexInformer, sync func()) {
 	})
 }
 
+// Run owns one bounded informer attempt. A nil result requests an immediate
+// full refresh with new informers and connections; errors use startup backoff.
 func (d *KubernetesDiscovery) Run(ctx context.Context) error {
-	go d.endpointSliceInformer.Run(ctx.Done())
+	started := time.Now()
+	refreshInterval := max(time.Nanosecond, d.config.EffectiveMaxStaleness()/3)
+	refresh := time.NewTimer(refreshInterval)
+	defer refresh.Stop()
+	// Stop this attempt's informers before a failed initial sync is retried.
+	attemptCtx, cancelAttempt := context.WithCancel(ctx)
+	ctx = attemptCtx
+	d.requestContext = ctx
+	var workers sync.WaitGroup
+	defer func() {
+		cancelAttempt()
+		workers.Wait()
+		if d.closeClient != nil {
+			d.closeClient()
+		}
+		d.health.recordProgress()
+	}()
+	start := func(informer cache.SharedIndexInformer) {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			informer.Run(ctx.Done())
+		}()
+	}
+
+	start(d.endpointSliceInformer)
 
 	cacheSyncs := []cache.InformerSynced{d.endpointSliceInformer.HasSynced}
 	if d.ignorePodInformer != nil {
-		go d.ignorePodInformer.Run(ctx.Done())
+		start(d.ignorePodInformer)
 		cacheSyncs = append(cacheSyncs, d.ignorePodInformer.HasSynced)
 	}
 	if d.noSchedulePodInformer != nil {
-		go d.noSchedulePodInformer.Run(ctx.Done())
+		start(d.noSchedulePodInformer)
 		cacheSyncs = append(cacheSyncs, d.noSchedulePodInformer.HasSynced)
 	}
 
-	syncCtx, cancelSync := context.WithTimeout(ctx, kubernetesDiscoveryCacheSyncTimeout)
+	syncTimeout := min(kubernetesDiscoveryCacheSyncTimeout, refreshInterval)
+	syncCtx, cancelSync := context.WithTimeout(ctx, syncTimeout)
 	defer cancelSync()
 	if !cache.WaitForCacheSync(syncCtx.Done(), cacheSyncs...) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if err := syncCtx.Err(); err != nil {
-			return fmt.Errorf("kubernetes discovery cache sync timed out after %s", kubernetesDiscoveryCacheSyncTimeout)
+			return fmt.Errorf("kubernetes discovery cache sync timed out after %s", syncTimeout)
 		}
 	}
 	d.syncFromStore()
+	// Timestamp the start of this full read, rather than its publication: a
+	// delayed registry write must not make an old snapshot appear fresh.
+	d.health.recordRefresh(started)
 
 	// Signal only after the registry reflects the cluster: closing before
 	// syncFromStore lets the election gate fire with an empty registry
@@ -188,8 +227,12 @@ func (d *KubernetesDiscovery) Run(ctx context.Context) error {
 		close(d.ready)
 	}
 
-	<-ctx.Done()
-	return ctx.Err()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-refresh.C:
+		return nil
+	}
 }
 
 func (d *KubernetesDiscovery) syncFromStore() {

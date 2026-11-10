@@ -28,6 +28,7 @@ type Service struct {
 	artifacts     ArtifactStore
 	resourceLimit *config.NodeResourceLimit
 	leadership    leadershipView
+	discovery     *DiscoveryHealth
 	// for test cases, inject for time-related function checking on `inRecoveryWindow`
 	now func() time.Time
 }
@@ -55,6 +56,10 @@ func NewService(logger *zap.Logger, nodes NodeRegistry, strategy Strategy, store
 
 // ServiceOption configures optional Service behaviour.
 type ServiceOption func(*Service)
+
+func WithDiscoveryHealth(health *DiscoveryHealth) ServiceOption {
+	return func(s *Service) { s.discovery = health }
+}
 
 // WithNodeResourceLimit sets per-node resource thresholds for scheduling.
 func WithNodeResourceLimit(limit *config.NodeResourceLimit) ServiceOption {
@@ -107,6 +112,9 @@ func (s *Service) Schedule(_ context.Context, req *schedulerv1.ScheduleRequest) 
 	defer func() {
 		recordSchedulerSchedule(s.strategy.Name(), start, err)
 	}()
+	if !s.discovery.Ready() {
+		return nil, status.Error(codes.Unavailable, "node discovery is not ready")
+	}
 
 	discovered := s.nodes.Snapshot( /* allowLingering */ false)
 	rich := make([]RichNode, 0, len(discovered))

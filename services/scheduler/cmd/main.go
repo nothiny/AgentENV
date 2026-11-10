@@ -84,6 +84,7 @@ func main() {
 	g := grpc.NewServer(grpc.ChainUnaryInterceptor(interceptors...))
 	var registry *scheduler.AtomicNodeRegistry
 	var svc *scheduler.Service
+	var discoveryHealth *scheduler.DiscoveryHealth
 	// Election on kubernetes discovery must not start before the first
 	// informer sync, or an early acquisition would capture an empty registry
 	// and recover nothing (#341 review). The ready channel exists only in
@@ -103,7 +104,8 @@ func main() {
 		registry = scheduler.NewAtomicNodeRegistry(nil, cfg.Scheduler.ReportTTL)
 		switch strings.ToLower(strings.TrimSpace(cfg.Scheduler.Discovery.Mode)) {
 		case "kubernetes":
-			go runKubernetesDiscoveryWithRetry(sigCtx, logger, cfg.Scheduler.Discovery.Kubernetes, registry, discoveryReady)
+			discoveryHealth = scheduler.NewDiscoveryHealth(cfg.Scheduler.Discovery.Kubernetes.EffectiveMaxStaleness())
+			go runKubernetesDiscoveryWithRetry(sigCtx, logger, cfg.Scheduler.Discovery.Kubernetes, registry, discoveryReady, discoveryHealth)
 		default:
 			nodes := make([]scheduler.Node, 0, len(cfg.Scheduler.Nodes))
 			for _, n := range cfg.Scheduler.Nodes {
@@ -113,6 +115,7 @@ func main() {
 		}
 
 		svcOpts := []scheduler.ServiceOption{
+			scheduler.WithDiscoveryHealth(discoveryHealth),
 			scheduler.WithArtifactStore(scheduler.NewInMemoryArtifactStore(
 				cfg.Scheduler.ArtifactStoreCapacity,
 				cfg.Scheduler.ArtifactLookupNodeLimit,
@@ -134,18 +137,24 @@ func main() {
 	hs := health.NewServer()
 	hs.SetServingStatus("", grpc_health_v1.HealthCheckResponse_SERVING)
 	hs.SetServingStatus(schedulerv1.Scheduler_ServiceDesc.ServiceName, grpc_health_v1.HealthCheckResponse_SERVING)
-	leadership.RegisterHealth(hs)
+	if discoveryHealth != nil {
+		hs.SetServingStatus(schedulerv1.Scheduler_ServiceDesc.ServiceName, grpc_health_v1.HealthCheckResponse_NOT_SERVING)
+		leaderHealth := health.NewServer()
+		leadership.RegisterHealth(leaderHealth)
+		go discoveryHealth.RunHealth(sigCtx, hs, leaderHealth)
+	} else {
+		leadership.RegisterHealth(hs)
+	}
 	grpc_health_v1.RegisterHealthServer(g, hs)
 
-	if waitForDiscoverySync {
-		select {
-		case <-discoveryReady:
-		case <-time.After(30 * time.Second):
-			logger.Fatal("kubernetes discovery initial sync timed out before leader election")
-		case <-sigCtx.Done():
-		}
-	}
 	go func() {
+		if waitForDiscoverySync {
+			select {
+			case <-discoveryReady:
+			case <-sigCtx.Done():
+				return
+			}
+		}
 		if err := leadership.Run(sigCtx, svc, registry, leadershipLossStop); err != nil {
 			logger.Fatal("leader election failed", zap.Error(err))
 		}
@@ -195,8 +204,7 @@ func main() {
 	}
 
 	logger.Info("scheduler shutdown signal received")
-	hs.SetServingStatus("", grpc_health_v1.HealthCheckResponse_NOT_SERVING)
-	hs.SetServingStatus(schedulerv1.Scheduler_ServiceDesc.ServiceName, grpc_health_v1.HealthCheckResponse_NOT_SERVING)
+	hs.Shutdown()
 	leadership.MarkNotServing()
 
 	if leadershipLost.Load() {
@@ -283,11 +291,10 @@ func runKubernetesDiscoveryWithRetry(
 	cfg config.SchedulerDiscoveryKubernetesConfig,
 	registry *scheduler.AtomicNodeRegistry,
 	ready chan<- struct{},
+	health *scheduler.DiscoveryHealth,
 ) {
-	const (
-		initialBackoff = 1 * time.Second
-		maxBackoff     = 30 * time.Second
-	)
+	maxBackoff := min(30*time.Second, max(time.Nanosecond, cfg.EffectiveMaxStaleness()/3))
+	initialBackoff := min(time.Second, maxBackoff)
 
 	backoff := initialBackoff
 	attempt := 0
@@ -298,8 +305,9 @@ func runKubernetesDiscoveryWithRetry(
 		}
 
 		attempt++
-		discovery, err := scheduler.NewKubernetesDiscovery(logger, cfg, registry, ready)
+		discovery, err := scheduler.NewKubernetesDiscovery(logger, cfg, registry, ready, health)
 		if err != nil {
+			health.RecordFailure()
 			if errors.Is(err, rest.ErrNotInCluster) {
 				logger.Error("kubernetes discovery initialization failed with non-retryable error; stopping discovery loop",
 					zap.Error(err),
@@ -321,9 +329,18 @@ func runKubernetesDiscoveryWithRetry(
 		}
 
 		err = discovery.Run(ctx)
-		if err == nil || errors.Is(err, context.Canceled) {
+		if errors.Is(err, context.Canceled) {
 			return
 		}
+		if err == nil {
+			// A healthy attempt completed its bounded lifetime. Its workers
+			// are joined before the next full LIST; do not take error backoff.
+			ready = nil
+			backoff = initialBackoff
+			logger.Debug("refreshing kubernetes discovery caches and connections")
+			continue
+		}
+		health.RecordFailure()
 
 		logger.Warn("kubernetes discovery stopped unexpectedly; retrying",
 			zap.Error(err),

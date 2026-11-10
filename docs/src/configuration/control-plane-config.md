@@ -103,8 +103,24 @@ used only in Kubernetes mode:
 | `scheme` | `"http"` | Scheme used to construct runtime URLs. |
 | `ignore_pod_selector` | `""` | Optional Kubernetes label selector; matching Pods are excluded from discovery entirely. |
 | `no_schedule_pod_selector` | `""` | Optional label selector; matching Pods are retained as lingering nodes for existing routing but excluded from new placement. |
+| `max_staleness` | `"3m"` | Positive duration string bounding discovery freshness. All enabled informer caches and their dedicated Kubernetes connections are rebuilt every third of this interval. |
 
 Nonempty selectors must be valid Kubernetes label selectors.
+
+Kubernetes discovery readiness requires a successfully applied full refresh of
+all enabled caches within `max_staleness`. Quiet clusters and successful empty
+lists remain healthy. Stale discovery rejects `Schedule`, including RPCs on
+existing connections, without adding a discovery gate to existing-sandbox
+lookups or heartbeats.
+
+Probe `scheduler.v1.Scheduler` for readiness and the overall `""` health service
+for liveness. With leader election, readiness continues to use
+`scheduler.v1.Scheduler/leader`, which requires both leadership and fresh
+discovery. Completed failed discovery attempts count as progress for liveness, so an API outage
+makes discovery unready without causing repeated liveness restarts. If the
+discovery task stops making progress for `max_staleness`, liveness fails so
+Kubernetes can restart the process. Static and query-only schedulers do not
+depend on discovery health.
 
 For example, merge the following field into the existing `scheduler` object
 for the Service `agentenv-nodes` in namespace `agentenv-system`:

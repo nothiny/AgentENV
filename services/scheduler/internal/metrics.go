@@ -14,6 +14,14 @@ import (
 )
 
 var (
+	schedulerDiscoveryLastRefreshAge = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "agentenv_scheduler_discovery_last_refresh_age_seconds",
+		Help: "Age of the full read behind the last applied Kubernetes discovery refresh, or time since startup before the first refresh.",
+	})
+	schedulerDiscoveryRefreshes = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "agentenv_scheduler_discovery_refreshes_total",
+		Help: "Complete Kubernetes discovery refreshes and failed discovery attempts.",
+	}, []string{"result"})
 	schedulerRPCDuration = promauto.NewHistogramVec(
 		prometheus.HistogramOpts{
 			Name:    "agentenv_scheduler_rpc_duration_seconds",
