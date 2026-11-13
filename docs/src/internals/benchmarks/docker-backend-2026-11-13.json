@@ -1,0 +1,176 @@
+{
+  "repository_revision": "05323abea960ab9348208d774c320d3782651544",
+  "image": "127.0.0.1:32768/envd@sha256:8432a4410d38aeec344cd097292d2f3dec66a2bbd7faed943f651bd6d4bc9963",
+  "broken_image": "127.0.0.1:32768/broken@sha256:c67e92c8099ba22853ab4cfda7cfb494d253d6012ca82dee98ba8976772af018",
+  "kernel": "6.8.0-147-generic",
+  "architecture": "x86_64",
+  "engine": "29.1.3 2 overlayfs",
+  "resources": {
+    "cpu": 1,
+    "memory_mib": 128
+  },
+  "image_cache": "preloaded",
+  "samples": [
+    {
+      "sample": 1,
+      "create_ms": 4650.450422,
+      "execute_ms": 7267.182082,
+      "workload_sha256": "c8f1a639b6d15ae8d5598db9557181487a7da1abf1f0f2b5006526eb6c6385ec",
+      "running_memory_bytes": 33853440,
+      "freeze_ms": 907.323034,
+      "frozen_memory_bytes": 33865728,
+      "unfreeze_ms": 461.15642,
+      "delete_ms": 2385.486341
+    },
+    {
+      "sample": 2,
+      "create_ms": 4295.957661,
+      "execute_ms": 6863.268265,
+      "workload_sha256": "c8f1a639b6d15ae8d5598db9557181487a7da1abf1f0f2b5006526eb6c6385ec",
+      "running_memory_bytes": 33906688,
+      "freeze_ms": 450.365336,
+      "frozen_memory_bytes": 33914880,
+      "unfreeze_ms": 382.006735,
+      "delete_ms": 2854.341854
+    },
+    {
+      "sample": 3,
+      "create_ms": 6002.422886,
+      "execute_ms": 7142.617902,
+      "workload_sha256": "c8f1a639b6d15ae8d5598db9557181487a7da1abf1f0f2b5006526eb6c6385ec",
+      "running_memory_bytes": 35102720,
+      "freeze_ms": 422.749556,
+      "frozen_memory_bytes": 35131392,
+      "unfreeze_ms": 458.50656,
+      "delete_ms": 2109.847109
+    },
+    {
+      "sample": 4,
+      "create_ms": 4322.670298,
+      "execute_ms": 8233.392972,
+      "workload_sha256": "c8f1a639b6d15ae8d5598db9557181487a7da1abf1f0f2b5006526eb6c6385ec",
+      "running_memory_bytes": 34230272,
+      "freeze_ms": 1165.116968,
+      "frozen_memory_bytes": 34242560,
+      "unfreeze_ms": 532.889486,
+      "delete_ms": 3190.678444
+    },
+    {
+      "sample": 5,
+      "create_ms": 5072.111589,
+      "execute_ms": 7703.385362,
+      "workload_sha256": "c8f1a639b6d15ae8d5598db9557181487a7da1abf1f0f2b5006526eb6c6385ec",
+      "running_memory_bytes": 34873344,
+      "freeze_ms": 767.876931,
+      "frozen_memory_bytes": 34877440,
+      "unfreeze_ms": 445.538937,
+      "delete_ms": 2555.259165
+    },
+    {
+      "sample": 6,
+      "create_ms": 5584.517843,
+      "execute_ms": 7986.355576,
+      "workload_sha256": "c8f1a639b6d15ae8d5598db9557181487a7da1abf1f0f2b5006526eb6c6385ec",
+      "running_memory_bytes": 34578432,
+      "freeze_ms": 1072.823681,
+      "frozen_memory_bytes": 34603008,
+      "unfreeze_ms": 469.801261,
+      "delete_ms": 2652.902019
+    },
+    {
+      "sample": 7,
+      "create_ms": 6077.328683,
+      "execute_ms": 7648.525819,
+      "workload_sha256": "c8f1a639b6d15ae8d5598db9557181487a7da1abf1f0f2b5006526eb6c6385ec",
+      "running_memory_bytes": 34181120,
+      "freeze_ms": 2184.654031,
+      "frozen_memory_bytes": 34205696,
+      "unfreeze_ms": 701.58347,
+      "delete_ms": 3064.060495
+    },
+    {
+      "sample": 8,
+      "create_ms": 7508.616379,
+      "execute_ms": 8475.350552,
+      "workload_sha256": "c8f1a639b6d15ae8d5598db9557181487a7da1abf1f0f2b5006526eb6c6385ec",
+      "running_memory_bytes": 34201600,
+      "freeze_ms": 1126.243908,
+      "frozen_memory_bytes": 34217984,
+      "unfreeze_ms": 765.133042,
+      "delete_ms": 4497.409083
+    },
+    {
+      "sample": 9,
+      "create_ms": 9520.154574,
+      "execute_ms": 7977.644342,
+      "workload_sha256": "c8f1a639b6d15ae8d5598db9557181487a7da1abf1f0f2b5006526eb6c6385ec",
+      "running_memory_bytes": 34140160,
+      "freeze_ms": 767.98578,
+      "frozen_memory_bytes": 34144256,
+      "unfreeze_ms": 1639.460759,
+      "delete_ms": 4210.302376
+    },
+    {
+      "sample": 10,
+      "create_ms": 11582.020531,
+      "execute_ms": 8818.158197,
+      "workload_sha256": "c8f1a639b6d15ae8d5598db9557181487a7da1abf1f0f2b5006526eb6c6385ec",
+      "running_memory_bytes": 34914304,
+      "freeze_ms": 855.13032,
+      "frozen_memory_bytes": 34926592,
+      "unfreeze_ms": 551.728474,
+      "delete_ms": 3319.159213
+    }
+  ],
+  "failed_starts": [
+    {
+      "request_and_cleanup_ms": 8451.578055,
+      "http_code": 500
+    },
+    {
+      "request_and_cleanup_ms": 6311.085982,
+      "http_code": 500
+    },
+    {
+      "request_and_cleanup_ms": 8137.951654,
+      "http_code": 500
+    }
+  ],
+  "summary": {
+    "create_ms": {
+      "median": 5793.4703645,
+      "min": 4295.957661,
+      "max": 11582.020531
+    },
+    "execute_ms": {
+      "median": 7840.514852,
+      "min": 6863.268265,
+      "max": 8818.158197
+    },
+    "running_memory_bytes": {
+      "median": 34215936.0,
+      "min": 33853440,
+      "max": 35102720
+    },
+    "freeze_ms": {
+      "median": 881.226677,
+      "min": 422.749556,
+      "max": 2184.654031
+    },
+    "frozen_memory_bytes": {
+      "median": 34230272.0,
+      "min": 33865728,
+      "max": 35131392
+    },
+    "unfreeze_ms": {
+      "median": 501.34537350000005,
+      "min": 382.006735,
+      "max": 1639.460759
+    },
+    "delete_ms": {
+      "median": 2959.2011745,
+      "min": 2109.847109,
+      "max": 4497.409083
+    }
+  }
+}
