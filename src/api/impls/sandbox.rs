@@ -11,6 +11,7 @@ use tracing::warn;
 use uuid::Uuid;
 
 use crate::cfg::ConfigManager;
+#[cfg(test)]
 use crate::image::ResolvedBlockImage;
 use crate::orchestrator::{
     CreateSandboxRequest, NewTimeout, OrchestratorError, SandboxForkChildSpec, SandboxLaunchSource,
@@ -105,7 +106,10 @@ impl From<OrchestratorError> for models::Error {
 impl From<SandboxState> for models::SandboxState {
     fn from(state: SandboxState) -> Self {
         match state {
-            SandboxState::Pausing
+            SandboxState::Freezing
+            | SandboxState::Frozen
+            | SandboxState::Unfreezing
+            | SandboxState::Pausing
             | SandboxState::Paused
             | SandboxState::Snapshotting
             | SandboxState::Forking => Self::Paused,
@@ -408,6 +412,83 @@ async fn restore_snapshot_volume_mounts(
     Ok((mounts, volume_ids))
 }
 
+impl From<SandboxState> for models::SandboxRuntimeState {
+    fn from(state: SandboxState) -> Self {
+        match state {
+            SandboxState::Creating => Self::Creating,
+            SandboxState::Running => Self::Running,
+            SandboxState::Pausing => Self::Pausing,
+            SandboxState::Paused => Self::Paused,
+            SandboxState::Resuming => Self::Resuming,
+            SandboxState::Snapshotting => Self::Snapshotting,
+            SandboxState::Forking => Self::Forking,
+            SandboxState::Killing => Self::Killing,
+            SandboxState::Freezing => Self::Freezing,
+            SandboxState::Frozen => Self::Frozen,
+            SandboxState::Unfreezing => Self::Unfreezing,
+        }
+    }
+}
+
+impl From<crate::sandbox::BackendCapability> for models::SandboxCapability {
+    fn from(capability: crate::sandbox::BackendCapability) -> Self {
+        use crate::sandbox::BackendCapability;
+        match capability {
+            BackendCapability::Pause => Self::Pause,
+            BackendCapability::Snapshot => Self::Snapshot,
+            BackendCapability::Fork => Self::Fork,
+            BackendCapability::Volumes => Self::Volumes,
+            BackendCapability::Freeze => Self::Freeze,
+        }
+    }
+}
+
+fn sandbox_capabilities(backend: &str) -> Vec<models::SandboxCapability> {
+    use crate::sandbox::{BackendCapability, SandboxBackendFactory};
+    let capabilities = match backend {
+        crate::snapshot::FIRECRACKER_BACKEND => {
+            crate::sandbox::FirecrackerSandboxFactory::default().capability_limit()
+        }
+        crate::sandbox::DOCKER_BACKEND => &[BackendCapability::Freeze],
+        _ => &[] as &[_],
+    };
+    capabilities.iter().copied().map(Into::into).collect()
+}
+
+fn backend_error(
+    status: i32,
+    code: &str,
+    backend: &str,
+    operation: &str,
+    message: impl Into<String>,
+) -> models::Error {
+    let mut error = models::Error::new(status, message.into());
+    error.error_code = Some(code.into());
+    error.backend = Some(backend.into());
+    error.operation = Some(operation.into());
+    error
+}
+
+fn unsupported_operation(backend: &str, operation: &str) -> models::Error {
+    backend_error(
+        501,
+        "unsupported_operation",
+        backend,
+        operation,
+        format!("{backend} does not support {operation}"),
+    )
+}
+
+fn unavailable_backend(backend: &str, operation: &str) -> models::Error {
+    backend_error(
+        503,
+        "backend_unavailable",
+        backend,
+        operation,
+        format!("{backend} backend is unavailable"),
+    )
+}
+
 impl From<SandboxTimeoutAction> for models::SandboxOnTimeout {
     fn from(action: SandboxTimeoutAction) -> Self {
         match action {
@@ -420,6 +501,9 @@ impl From<SandboxTimeoutAction> for models::SandboxOnTimeout {
 impl From<SandboxMetadata> for models::ListedSandbox {
     fn from(m: SandboxMetadata) -> Self {
         Self {
+            capabilities: Some(sandbox_capabilities(&m.backend)),
+            backend: Some(m.backend),
+            runtime_state: Some(m.state.into()),
             template_id: m.snapshot_id,
             alias: m.snapshot_alias,
             sandbox_id: m.id.into(),
@@ -440,6 +524,9 @@ impl From<SandboxMetadata> for models::ListedSandbox {
 impl From<SandboxMetadata> for models::Sandbox {
     fn from(m: SandboxMetadata) -> Self {
         Self {
+            capabilities: Some(sandbox_capabilities(&m.backend)),
+            backend: Some(m.backend),
+            runtime_state: Some(m.state.into()),
             template_id: m.snapshot_id,
             sandbox_id: m.id.into(),
             alias: m.snapshot_alias,
@@ -504,6 +591,9 @@ impl From<SandboxMetadata> for models::SandboxDetail {
         ));
 
         Self {
+            capabilities: Some(sandbox_capabilities(&m.backend)),
+            backend: Some(m.backend),
+            runtime_state: Some(m.state.into()),
             template_id: m.snapshot_id,
             alias: m.snapshot_alias,
             sandbox_id: m.id.into(),
@@ -618,11 +708,11 @@ fn cold_start_resources(body: &models::NewColdSandbox) -> Result<SandboxResource
 
 /// Build source image configs from the resolved rootfs and attached drives.
 fn build_image_configs(
-    rootfs: &ResolvedBlockImage,
+    rootfs_config: Option<&serde_json::Value>,
     attached: &[super::attached_drives::ResolvedAttachedDrive],
 ) -> ImageConfigs {
     let mut image_configs = ImageConfigs::new();
-    if let Some(config) = &rootfs.raw_config {
+    if let Some(config) = rootfs_config {
         image_configs.add(None::<String>, "/", config.clone());
     }
     for r in attached {
@@ -742,9 +832,73 @@ fn validate_domain_allowlist(policy: &SandboxNetworkPolicy) -> anyhow::Result<()
 }
 
 impl ApiImpl {
+    async fn freeze_runtime(&self, path_id: &str, frozen: bool) -> Result<(), models::Error> {
+        let id = SandboxId::parse_str(path_id).map_err(|_| sandbox_not_found(path_id))?;
+        let metadata = self
+            .orchestrator
+            .get_sandbox(&id)
+            .await
+            .map_err(models::Error::from)?
+            .ok_or_else(|| sandbox_not_found(id))?;
+        let operation = if frozen { "freeze" } else { "unfreeze" };
+        let result = if frozen {
+            self.orchestrator.freeze_sandbox(id).await
+        } else {
+            self.orchestrator.unfreeze_sandbox(id).await
+        };
+        result.map_err(|error| match error {
+            OrchestratorError::InvalidSandboxState { .. }
+            | OrchestratorError::SandboxOperationConflict { .. } => {
+                Self::error(409, error.to_string())
+            }
+            OrchestratorError::ShuttingDown => unavailable_backend(&metadata.backend, operation),
+            OrchestratorError::SandboxOperationFailed { ref source, .. }
+                if source.is::<crate::sandbox::UnsupportedCapability>() =>
+            {
+                unsupported_operation(&metadata.backend, operation)
+            }
+            OrchestratorError::SandboxOperationFailed { .. } => {
+                warn!(%error, %id, operation, "resident state transition failed");
+                unavailable_backend(&metadata.backend, operation)
+            }
+            other => other.into(),
+        })
+    }
+
+    async fn reject_docker_operation(
+        &self,
+        id: SandboxId,
+        operation: &str,
+    ) -> Option<models::Error> {
+        let metadata = self.orchestrator.get_sandbox(&id).await.ok().flatten()?;
+        (metadata.backend == crate::sandbox::DOCKER_BACKEND)
+            .then(|| unsupported_operation(&metadata.backend, operation))
+    }
+
     /// Creates a sandbox from a template or snapshot. `attached_drives` are
     /// added at launch and are only accepted by the v2 endpoint.
     async fn create_sandbox_from_snapshot(
+        &self,
+        body: &models::NewSandbox,
+        attached_drives: Option<&[models::AttachedDrive]>,
+    ) -> Result<SandboxesPostResponse, ()> {
+        let api = self.clone();
+        let body = body.clone();
+        let attached_drives = attached_drives.map(<[_]>::to_vec);
+        tokio::spawn(async move {
+            api.prepare_and_create_warm(&body, attached_drives.as_deref())
+                .await
+        })
+        .await
+        .unwrap_or_else(|error| {
+            warn!(%error, "sandbox creation task failed");
+            Ok(SandboxesPostResponse::Status500_ServerError(Self::error(
+                500,
+                "sandbox creation task failed",
+            )))
+        })
+    }
+    async fn prepare_and_create_warm(
         &self,
         body: &models::NewSandbox,
         attached_drives: Option<&[models::AttachedDrive]>,
@@ -771,6 +925,36 @@ impl ApiImpl {
                 ));
             }
         };
+
+        let backend = &snapshot.manifest().backend;
+        if let Some(requested) = body.backend.as_deref() {
+            if requested != backend {
+                return Ok(SandboxesPostResponse::Status400_BadRequest(backend_error(
+                    400,
+                    "backend_source_mismatch",
+                    requested,
+                    "create",
+                    format!("template requires {backend}"),
+                )));
+            }
+        }
+        let backend_id = match crate::sandbox::BackendId::new(backend) {
+            Ok(id) => id,
+            Err(error) => {
+                warn!(%error, "invalid backend on committed snapshot");
+                return Ok(SandboxesPostResponse::Status500_ServerError(Self::error(
+                    500,
+                    "template has an invalid backend",
+                )));
+            }
+        };
+        if self.orchestrator.check_backend(&backend_id).await.is_err() {
+            return Ok(
+                SandboxesPostResponse::Status503_RequestedRuntimeBackendUnavailable(
+                    unavailable_backend(backend, "create"),
+                ),
+            );
+        }
 
         let network_policy =
             match network_policy_from_create(body.allow_internet_access, body.network.as_ref()) {
@@ -888,10 +1072,18 @@ impl ApiImpl {
         let mut extra_drives = attached_drives;
         extra_drives.extend(volume_drives);
 
+        let snapshot_image_configs = snapshot.committed().image_configs.clone();
         let request = CreateSandboxRequest {
             source: SandboxLaunchSource::Snapshot(Box::new(snapshot)),
-            extra_drives,
-            extra_drives_in_snapshot,
+            backend_options: Some(crate::sandbox::BackendOptions::firecracker(
+                crate::sandbox::FirecrackerLaunchOptions {
+                    extra_drives,
+                    extra_drives_in_snapshot,
+                    ..crate::sandbox::FirecrackerLaunchOptions::from_image_configs(
+                        &snapshot_image_configs,
+                    )
+                },
+            )),
             timeout: duration_from_secs(body.timeout),
             timeout_action: match body.auto_pause {
                 Some(false) => SandboxTimeoutAction::Delete,
@@ -965,69 +1157,17 @@ impl ApiImpl {
             }
         }
     }
-}
 
-#[async_trait]
-impl Sandboxes<()> for ApiImpl {
-    type Claims = super::Claims;
-
-    async fn sandboxes_cold_post(
+    async fn prepare_and_create_cold(
         &self,
-        _method: &Method,
-        _host: &Host,
-        _cookies: &CookieJar,
-        _claims: &Self::Claims,
         body: &models::NewColdSandbox,
     ) -> Result<SandboxesColdPostResponse, ()> {
         let image_resolver = self.image_resolver();
         let timer = SandboxStageTimer::new("create_cold");
-        // TODO: Move cold-start image resolution into an async create operation
-        // once the API supports 202 Accepted + status polling.
-        let resolved_rootfs = match timer
-            .time("resolve_rootfs", image_resolver.resolve(&body.image))
-            .await
-        {
-            Ok(resolved) => resolved,
-            Err(err) if err.is_user_error() => {
-                return Ok(SandboxesColdPostResponse::Status400_BadRequest(
-                    Self::error(400, err.to_string()),
-                ));
-            }
-            Err(err) => {
-                warn!(error = %format_args!("{err:#}"), image = %body.image, "failed to resolve sandbox rootfs image");
-                return Ok(SandboxesColdPostResponse::Status500_ServerError(
-                    Self::error(
-                        500,
-                        format!("resolve sandbox rootfs image '{}': {err:#}", body.image),
-                    ),
-                ));
-            }
-        };
         let resources = match cold_start_resources(body) {
             Ok(resources) => resources,
             Err(err) => return Ok(SandboxesColdPostResponse::Status400_BadRequest(err)),
         };
-        let resolved_attached = match timer
-            .time(
-                "resolve_attached_drives",
-                resolve_attached_drives(
-                    body.attached_drives.as_deref().unwrap_or_default(),
-                    image_resolver.as_ref(),
-                ),
-            )
-            .await
-        {
-            Ok(resolved) => resolved,
-            Err(err) => {
-                warn!(error = %err.message, "failed to resolve attached drives");
-                return Ok(Self::client_or_server_response(
-                    err,
-                    SandboxesColdPostResponse::Status400_BadRequest,
-                    SandboxesColdPostResponse::Status500_ServerError,
-                ));
-            }
-        };
-
         let network_policy =
             match network_policy_from_create(body.allow_internet_access, body.network.as_ref()) {
                 Ok(network) => network,
@@ -1055,6 +1195,124 @@ impl Sandboxes<()> for ApiImpl {
                 return Ok(SandboxesColdPostResponse::Status400_BadRequest(error));
             }
         };
+        let backend = body
+            .backend
+            .as_deref()
+            .unwrap_or(crate::snapshot::FIRECRACKER_BACKEND);
+        let docker = backend == crate::sandbox::DOCKER_BACKEND;
+        let backend_id = match crate::sandbox::BackendId::new(backend) {
+            Ok(id) => id,
+            Err(error) => {
+                return Ok(SandboxesColdPostResponse::Status400_BadRequest(
+                    backend_error(400, "invalid_backend", backend, "create", error.to_string()),
+                ))
+            }
+        };
+        if let Err(error) = self.orchestrator.check_backend(&backend_id).await {
+            let known = docker || backend == crate::snapshot::FIRECRACKER_BACKEND;
+            if !known
+                && matches!(
+                    error.downcast_ref::<crate::sandbox::BackendRegistryError>(),
+                    Some(crate::sandbox::BackendRegistryError::Unknown(_))
+                )
+            {
+                return Ok(SandboxesColdPostResponse::Status400_BadRequest(
+                    backend_error(400, "unknown_backend", backend, "create", error.to_string()),
+                ));
+            }
+            return Ok(
+                SandboxesColdPostResponse::Status503_RequestedRuntimeBackendUnavailable(
+                    unavailable_backend(backend, "create"),
+                ),
+            );
+        }
+        if docker
+            && (body.extra_boot_args.is_some()
+                || body
+                    .attached_drives
+                    .as_ref()
+                    .is_some_and(|drives| !drives.is_empty())
+                || requested_volume_mounts
+                    .as_ref()
+                    .is_some_and(|mounts| !mounts.is_empty())
+                || body.auto_pause == Some(true)
+                || body.auto_resume.as_ref().is_some_and(|cfg| cfg.enabled)
+                || custom_params
+                    .as_ref()
+                    .is_some_and(|params| !params.is_empty())
+                || resources.disk_size_mib != 0
+                || body.allow_internet_access != Some(false)
+                || network_policy.has_explicit_egress_rules())
+        {
+            return Ok(SandboxesColdPostResponse::Status400_BadRequest(Self::error(400,
+                "Docker requires allowInternetAccess=false and supports neither VM options, volumes, disk quotas, custom network rules nor automatic pause/resume")));
+        }
+
+        let image_options = if docker {
+            crate::sandbox::BackendOptions {
+                backend: crate::sandbox::DOCKER_BACKEND.into(),
+                version: 1,
+                settings: serde_json::json!({}),
+            }
+        } else if backend == crate::snapshot::FIRECRACKER_BACKEND {
+            crate::sandbox::BackendOptions::firecracker(crate::sandbox::FirecrackerImageOptions {
+                extra_boot_args: body.extra_boot_args.clone(),
+            })
+        } else {
+            crate::sandbox::BackendOptions {
+                backend: backend.into(),
+                version: 1,
+                settings: serde_json::json!({}),
+            }
+        };
+        let resolved_rootfs = match timer
+            .time(
+                "resolve_rootfs",
+                self.orchestrator.prepare_cold_image(
+                    image_resolver.as_ref(),
+                    &body.image,
+                    Some(&image_options),
+                ),
+            )
+            .await
+        {
+            Ok(resolved) => resolved,
+            Err(err) if err.is_user_error() => {
+                return Ok(SandboxesColdPostResponse::Status400_BadRequest(
+                    Self::error(400, err.to_string()),
+                ));
+            }
+            Err(err) => {
+                warn!(error = %format_args!("{err:#}"), image = %body.image, "failed to resolve sandbox rootfs image");
+                return Ok(SandboxesColdPostResponse::Status500_ServerError(
+                    Self::error(
+                        500,
+                        format!("resolve sandbox rootfs image '{}': {err:#}", body.image),
+                    ),
+                ));
+            }
+        };
+        let resolved_attached = match timer
+            .time(
+                "resolve_attached_drives",
+                resolve_attached_drives(
+                    body.attached_drives.as_deref().unwrap_or_default(),
+                    image_resolver.as_ref(),
+                ),
+            )
+            .await
+        {
+            Ok(resolved) => resolved,
+            Err(err) => {
+                warn!(error = %err.message, "failed to resolve attached drives");
+                return Ok(Self::client_or_server_response(
+                    err,
+                    SandboxesColdPostResponse::Status400_BadRequest,
+                    SandboxesColdPostResponse::Status500_ServerError,
+                ));
+            }
+        };
+
         let PreparedVolumeMounts {
             owner: pending_volume_owner,
             drives: volume_drives,
@@ -1071,25 +1329,27 @@ impl Sandboxes<()> for ApiImpl {
             Err(error) => return Ok(SandboxesColdPostResponse::Status400_BadRequest(error)),
         };
 
-        let image_configs = build_image_configs(&resolved_rootfs, &resolved_attached);
+        let image_configs =
+            build_image_configs(resolved_rootfs.raw_config.as_ref(), &resolved_attached);
         let mut extra_drives: Vec<_> = resolved_attached.into_iter().map(|r| r.drive).collect();
         extra_drives.extend(volume_drives);
 
+        let mut launch_options =
+            crate::sandbox::FirecrackerLaunchOptions::from_image_configs(&image_configs);
+        launch_options.extra_drives = extra_drives;
         let request = CreateSandboxRequest {
             source: SandboxLaunchSource::Image {
                 image_ref: resolved_rootfs.image_ref,
-                overlaybd_config_path: resolved_rootfs.overlaybd_config_path,
-                context: Box::new(resolved_rootfs.base_context.into()),
+                backend_options: resolved_rootfs.backend_options,
+                context: Box::new(resolved_rootfs.context),
                 resources: Some(resources),
-                extra_drives,
-                extra_boot_args: body.extra_boot_args.clone(),
                 image_configs: Box::new(image_configs),
             },
-            extra_drives: Vec::new(),
-            extra_drives_in_snapshot: false,
+            backend_options: (backend == crate::snapshot::FIRECRACKER_BACKEND)
+                .then(|| crate::sandbox::BackendOptions::firecracker(launch_options)),
             timeout: duration_from_secs(body.timeout),
-            timeout_action: match body.auto_pause {
-                Some(false) => SandboxTimeoutAction::Delete,
+            timeout_action: match (docker, body.auto_pause) {
+                (true, _) | (_, Some(false)) => SandboxTimeoutAction::Delete,
                 _ => SandboxTimeoutAction::Pause,
             },
             auto_resume: body.auto_resume.as_ref().is_some_and(|cfg| cfg.enabled),
@@ -1170,6 +1430,31 @@ impl Sandboxes<()> for ApiImpl {
                 }
             }
         }
+    }
+}
+
+#[async_trait]
+impl Sandboxes<()> for ApiImpl {
+    type Claims = super::Claims;
+
+    async fn sandboxes_cold_post(
+        &self,
+        _method: &Method,
+        _host: &Host,
+        _cookies: &CookieJar,
+        _claims: &Self::Claims,
+        body: &models::NewColdSandbox,
+    ) -> Result<SandboxesColdPostResponse, ()> {
+        let api = self.clone();
+        let body = body.clone();
+        tokio::spawn(async move { api.prepare_and_create_cold(&body).await })
+            .await
+            .unwrap_or_else(|error| {
+                warn!(%error, "sandbox creation task failed");
+                Ok(SandboxesColdPostResponse::Status500_ServerError(
+                    Self::error(500, "sandbox creation task failed"),
+                ))
+            })
     }
 
     async fn sandboxes_metrics_get(
@@ -1337,6 +1622,7 @@ impl Sandboxes<()> for ApiImpl {
     ) -> Result<V2SandboxesPostResponse, ()> {
         let attached_drives = body.attached_drives.as_deref();
         let body = models::NewSandbox {
+            backend: body.backend.clone(),
             template_id: body.template_id.clone(),
             timeout: Some(body.timeout.unwrap_or(300)),
             auto_pause: body.auto_pause,
@@ -1370,6 +1656,9 @@ impl Sandboxes<()> for ApiImpl {
                 }
                 SandboxesPostResponse::Status409_Conflict(error) => {
                     V2SandboxesPostResponse::Status409_Conflict(error)
+                }
+                SandboxesPostResponse::Status503_RequestedRuntimeBackendUnavailable(error) => {
+                    V2SandboxesPostResponse::Status503_RequestedRuntimeBackendUnavailable(error)
                 }
                 SandboxesPostResponse::Status500_ServerError(error) => {
                     V2SandboxesPostResponse::Status500_ServerError(error)
@@ -1495,6 +1784,11 @@ impl Sandboxes<()> for ApiImpl {
                     sandbox_not_found(sandbox_id),
                 ));
             }
+            SandboxState::Freezing | SandboxState::Frozen | SandboxState::Unfreezing => {
+                return Ok(SandboxesSandboxIdConnectPostResponse::Status400_BadRequest(
+                    Self::error(400, "resident sandbox requires unfreeze"),
+                ));
+            }
             SandboxState::Pausing | SandboxState::Paused => {}
         }
 
@@ -1587,6 +1881,9 @@ impl Sandboxes<()> for ApiImpl {
             ));
         };
 
+        if let Some(error) = self.reject_docker_operation(sandbox_id, "fork").await {
+            return Ok(SandboxesSandboxIdForkPostResponse::Status501_OperationUnsupportedByTheSandboxBackend(error));
+        }
         let source_metadata = match self.orchestrator.get_sandbox(&sandbox_id).await {
             Ok(Some(metadata)) => metadata,
             Ok(None) => {
@@ -1605,6 +1902,19 @@ impl Sandboxes<()> for ApiImpl {
         if !(1..=100).contains(&count) {
             return Ok(SandboxesSandboxIdForkPostResponse::Status400_BadRequest(
                 Self::error(400, "count must be between 1 and 100"),
+            ));
+        }
+        if let Err(error) = self
+            .orchestrator
+            .require_runtime_capability(
+                sandbox_id,
+                crate::orchestrator::SandboxOperation::Fork,
+                crate::sandbox::BackendCapability::Fork,
+            )
+            .await
+        {
+            return Ok(SandboxesSandboxIdForkPostResponse::Status400_BadRequest(
+                Self::error(400, error.to_string()),
             ));
         }
         if !source_metadata.volume_mounts.is_empty() {
@@ -1777,6 +2087,12 @@ impl Sandboxes<()> for ApiImpl {
                 sandbox_not_found(path_id),
             ));
         };
+        if let Some(error) = self
+            .reject_docker_operation(sandbox_id, "update_network")
+            .await
+        {
+            return Ok(SandboxesSandboxIdNetworkPutResponse::Status501_OperationUnsupportedByTheSandboxBackend(error));
+        }
         let network = match network_policy_from_update(body) {
             Ok(network) => network,
             Err(err) => {
@@ -1863,6 +2179,12 @@ impl Sandboxes<()> for ApiImpl {
                 ),
             );
         };
+        if let Some(error) = self
+            .reject_docker_operation(sandbox_id, "patch_custom_extension_params")
+            .await
+        {
+            return Ok(SandboxesSandboxIdCustomExtensionParamsPatchResponse::Status501_OperationUnsupportedByTheSandboxBackend(error));
+        }
         let patch = params_model_to_map(body);
 
         match self
@@ -1913,6 +2235,52 @@ impl Sandboxes<()> for ApiImpl {
         }
     }
 
+    async fn sandboxes_sandbox_id_freeze_post(
+        &self,
+        _method: &Method,
+        _host: &Host,
+        _cookies: &CookieJar,
+        _claims: &Self::Claims,
+        path_params: &models::SandboxesSandboxIdFreezePostPathParams,
+    ) -> Result<SandboxesSandboxIdFreezePostResponse, ()> {
+        use SandboxesSandboxIdFreezePostResponse::*;
+        Ok(
+            match self.freeze_runtime(&path_params.sandbox_id, true).await {
+                Ok(()) => Status204_SandboxStateUpdated,
+                Err(error) => match error.code {
+                    404 => Status404_NotFound(error),
+                    409 => Status409_Conflict(error),
+                    501 => Status501_OperationUnsupportedByTheSandboxBackend(error),
+                    503 => Status503_RuntimeBackendUnavailable(error),
+                    _ => Status500_ServerError(error),
+                },
+            },
+        )
+    }
+
+    async fn sandboxes_sandbox_id_unfreeze_post(
+        &self,
+        _method: &Method,
+        _host: &Host,
+        _cookies: &CookieJar,
+        _claims: &Self::Claims,
+        path_params: &models::SandboxesSandboxIdUnfreezePostPathParams,
+    ) -> Result<SandboxesSandboxIdUnfreezePostResponse, ()> {
+        use SandboxesSandboxIdUnfreezePostResponse::*;
+        Ok(
+            match self.freeze_runtime(&path_params.sandbox_id, false).await {
+                Ok(()) => Status204_SandboxStateUpdated,
+                Err(error) => match error.code {
+                    404 => Status404_NotFound(error),
+                    409 => Status409_Conflict(error),
+                    501 => Status501_OperationUnsupportedByTheSandboxBackend(error),
+                    503 => Status503_RuntimeBackendUnavailable(error),
+                    _ => Status500_ServerError(error),
+                },
+            },
+        )
+    }
+
     async fn sandboxes_sandbox_id_pause_post(
         &self,
         _method: &Method,
@@ -1927,6 +2295,9 @@ impl Sandboxes<()> for ApiImpl {
                 sandbox_not_found(path_id),
             ));
         };
+        if let Some(error) = self.reject_docker_operation(sandbox_id, "pause").await {
+            return Ok(SandboxesSandboxIdPausePostResponse::Status501_OperationUnsupportedByTheSandboxBackend(error));
+        }
         let timer = SandboxStageTimer::new("pause");
         match timer
             .time("pause", self.orchestrator.pause_sandbox(sandbox_id))
@@ -1967,6 +2338,9 @@ impl Sandboxes<()> for ApiImpl {
             ));
         };
 
+        if let Some(error) = self.reject_docker_operation(sandbox_id, "snapshot").await {
+            return Ok(SandboxesSandboxIdSnapshotsPostResponse::Status501_OperationUnsupportedByTheSandboxBackend(error));
+        }
         let alias = match &body.name {
             Some(name) => match SnapshotAlias::parse(name) {
                 Ok(alias) => Some(alias),
@@ -2117,6 +2491,9 @@ impl Sandboxes<()> for ApiImpl {
                 sandbox_not_found(path_id),
             ));
         };
+        if let Some(error) = self.reject_docker_operation(sandbox_id, "resume").await {
+            return Ok(SandboxesSandboxIdResumePostResponse::Status501_OperationUnsupportedByTheSandboxBackend(error));
+        }
         let timeout = duration_from_secs(body.timeout).unwrap_or(default_sandbox_timeout());
 
         let timer = SandboxStageTimer::new("resume");
@@ -2217,10 +2594,15 @@ impl Sandboxes<()> for ApiImpl {
         query_params: &models::V2SandboxesGetQueryParams,
     ) -> Result<V2SandboxesGetResponse, ()> {
         let states = if query_params.state.len() == 1 {
-            Some(vec![match query_params.state[0] {
-                models::SandboxState::Running => SandboxState::Running,
-                models::SandboxState::Paused => SandboxState::Paused,
-            }])
+            Some(match query_params.state[0] {
+                models::SandboxState::Running => vec![SandboxState::Running],
+                models::SandboxState::Paused => vec![
+                    SandboxState::Paused,
+                    SandboxState::Freezing,
+                    SandboxState::Frozen,
+                    SandboxState::Unfreezing,
+                ],
+            })
         } else {
             // Only two states are supported. If multiple states are provided,
             // treat it as no state filter (i.e. return all sandboxes regardless of state)
@@ -2577,7 +2959,7 @@ mod tests {
             raw_config: Some(drive_config.clone()),
         };
 
-        let image_configs = build_image_configs(&rootfs, &[attached]);
+        let image_configs = build_image_configs(rootfs.raw_config.as_ref(), &[attached]);
 
         assert_eq!(image_configs.len(), 2);
         let entries = image_configs.entries();

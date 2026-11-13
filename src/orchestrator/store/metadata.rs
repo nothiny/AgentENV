@@ -33,6 +33,8 @@ pub struct SandboxMetadata {
     /// Server-owned template builder, excluded from public sandbox APIs.
     #[serde(default)]
     pub template_builder: bool,
+    #[serde(default = "default_backend")]
+    pub backend: String,
     pub snapshot_id: String,
     pub snapshot_alias: Option<String>,
     pub state: SandboxState,
@@ -70,11 +72,16 @@ pub struct SandboxMetadata {
     pub paused_state: Option<Arc<dyn PausedSandboxState>>,
 }
 
+fn default_backend() -> String {
+    crate::snapshot::FIRECRACKER_BACKEND.to_owned()
+}
+
 impl Default for SandboxMetadata {
     fn default() -> Self {
         Self {
             id: SandboxId::new(),
             template_builder: false,
+            backend: default_backend(),
             snapshot_id: "unknown".to_string(),
             snapshot_alias: None,
             state: SandboxState::Creating,

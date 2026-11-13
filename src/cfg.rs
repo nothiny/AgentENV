@@ -96,6 +96,11 @@ pub struct AppConfig {
     pub deps_path: PathBuf,
     #[config(default = "kvm", env = "AENV_VIRTUALIZATION_MODE")]
     pub virtualization_mode: VirtualizationMode,
+    /// Sandbox providers to enable on this node.
+    #[config(default = ["firecracker"])]
+    pub enabled_sandbox_backends: Vec<String>,
+    #[config(nested)]
+    pub docker: DockerSandboxConfig,
     #[config(nested)]
     pub firecracker: FirecrackerConfig,
     #[config(nested)]
@@ -262,6 +267,20 @@ pub struct SandboxProxyConfig {
         parse_env = confique::env::parse::list_by_comma
     )]
     pub domains: Vec<String>,
+}
+
+#[derive(Debug, Config, Clone)]
+pub struct DockerSandboxConfig {
+    /// Stable ownership namespace unique to this AgentENV node on its Engine.
+    pub owner: Option<String>,
+    #[config(default = 16u32)]
+    pub max_sandboxes: u32,
+    #[config(default = "/var/run/docker.sock")]
+    pub socket: PathBuf,
+    #[config(default = "agentenv-isolated")]
+    pub network: String,
+    #[config(default = [])]
+    pub allowed_images: Vec<String>,
 }
 
 #[derive(Debug, Config, Clone)]

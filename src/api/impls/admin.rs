@@ -70,6 +70,17 @@ impl From<NodeSnapshot> for models::Node {
             node.sandbox_starting_count,
             node.paused_sandbox_count,
         );
+        out.ready_sandbox_backends = Some(
+            node.ready_backends
+                .into_iter()
+                .map(|(backend, capabilities)| {
+                    models::ReadySandboxBackend::new(
+                        backend,
+                        capabilities.iter().copied().map(Into::into).collect(),
+                    )
+                })
+                .collect(),
+        );
         out.p2p_endpoint = node
             .p2p_endpoint
             .map(|ep| models::P2pEndpoint::new(ep.backend, ep.address));

@@ -101,6 +101,8 @@ impl ObservabilityService {
             machine_info,
             sandbox_count: runtime.running_sandbox_count,
             sandbox_ids: self.orchestrator.list_sandbox_ids().await?,
+            sandbox_roster_complete: self.orchestrator.sandbox_roster_complete(),
+            ready_backends: self.orchestrator.ready_backends().await,
             metrics: NodeMetricsSnapshot {
                 allocated_cpu: runtime.allocated_cpu,
                 allocated_memory_bytes: runtime.allocated_memory_bytes,
@@ -150,7 +152,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let orchestrator = Orchestrator::new(
             InMemoryMetadataStore::new(),
-            FirecrackerSandboxFactory::new(),
+            crate::sandbox::BackendRegistry::from(FirecrackerSandboxFactory::new()),
             FileBackedSandboxPersister::new(tmp.path().to_path_buf(), VirtualizationMode::Kvm),
         )
         .await

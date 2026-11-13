@@ -944,6 +944,17 @@ impl Templates<()> for ApiImpl {
         path_params: &models::V2TemplatesTemplateIdBuildsBuildIdPostPathParams,
         body: &models::TemplateBuildStartV2,
     ) -> Result<V2TemplatesTemplateIdBuildsBuildIdPostResponse, ()> {
+        if !crate::cfg::ConfigManager::global_config()
+            .enabled_sandbox_backends
+            .iter()
+            .any(|backend| backend == crate::snapshot::FIRECRACKER_BACKEND)
+        {
+            return Ok(v2_start_build_error(Self::error(
+                400,
+                "template builds require the Firecracker backend",
+            )));
+        }
+
         if path_params.template_id != path_params.build_id {
             return Ok(v2_start_build_error(Self::error(
                 400,

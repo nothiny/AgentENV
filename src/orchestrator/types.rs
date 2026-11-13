@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::fmt::Display;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -14,11 +13,9 @@ pub enum SandboxLaunchSource {
     Snapshot(Box<crate::snapshot::RunnableSnapshot>),
     Image {
         image_ref: String,
-        overlaybd_config_path: PathBuf,
+        backend_options: Option<crate::sandbox::BackendOptions>,
         context: Box<CommandContext>,
         resources: Option<crate::types::SandboxResources>,
-        extra_drives: Vec<crate::sandbox::ExtraDrive>,
-        extra_boot_args: Option<String>,
         /// Raw source image config metadata for the sandbox's resolved images.
         image_configs: Box<ImageConfigs>,
     },
@@ -27,12 +24,7 @@ pub enum SandboxLaunchSource {
 #[derive(Clone)]
 pub struct CreateSandboxRequest {
     pub source: SandboxLaunchSource,
-    /// Launch-time drives that are not part of the source snapshot.
-    pub extra_drives: Vec<crate::sandbox::ExtraDrive>,
-    /// Whether `extra_drives` already occupy reserved slots in the source
-    /// Firecracker state. Restored volume snapshots can be bound before load;
-    /// newly requested volumes must replace placeholders after load.
-    pub extra_drives_in_snapshot: bool,
+    pub backend_options: Option<crate::sandbox::BackendOptions>,
     pub timeout: Option<Duration>,
     pub timeout_action: super::SandboxTimeoutAction,
     pub auto_resume: bool,
@@ -80,6 +72,9 @@ pub enum SandboxState {
     Forking,
     Pausing,
     Paused,
+    Freezing,
+    Frozen,
+    Unfreezing,
     Killing,
 }
 
@@ -93,6 +88,9 @@ impl Display for SandboxState {
             SandboxState::Forking => "forking",
             SandboxState::Pausing => "pausing",
             SandboxState::Paused => "paused",
+            SandboxState::Freezing => "freezing",
+            SandboxState::Frozen => "frozen",
+            SandboxState::Unfreezing => "unfreezing",
             SandboxState::Killing => "killing",
         };
         write!(f, "{s}")

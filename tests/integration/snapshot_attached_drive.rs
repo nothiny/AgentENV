@@ -555,13 +555,15 @@ async fn launch_time_attached_drive_keeps_its_slot_across_captures() -> Result<(
         .load_runnable(&base_alias)
         .await?
         .ok_or_else(|| anyhow!("base snapshot should exist"))?;
-    let launch_config = SandboxLaunchConfig {
-        extra_drives: vec![
-            ExtraDrive::try_new_overlaybd("data", image_config.clone(), false)?
-                .with_kind(ExtraDriveKind::LaunchSlot),
-        ],
-        ..SandboxLaunchConfig::default()
-    };
+    let launch_config = SandboxLaunchConfig::default().with_firecracker_options(
+        agentenv::sandbox::FirecrackerLaunchOptions {
+            extra_drives: vec![
+                ExtraDrive::try_new_overlaybd("data", image_config.clone(), false)?
+                    .with_kind(ExtraDriveKind::LaunchSlot),
+            ],
+            ..Default::default()
+        },
+    );
     let mut first = FirecrackerSandbox::from_snapshot(&runnable, &launch_config)?;
     first.start().await?;
     assert_snapshot_attached_drive_is_visible(&first, "data", false).await?;

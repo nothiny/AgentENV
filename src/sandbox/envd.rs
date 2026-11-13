@@ -11,7 +11,7 @@ use tracing::{debug, trace};
 
 use crate::logging::LogLevel;
 use crate::sandbox::logs::{LogDecoder, LogPage, MAX_LOG_BYTES};
-use crate::sandbox::{EnvdAccessToken, SandboxLogEntry, SandboxMetric};
+use crate::sandbox::{EnvdAccessToken, SandboxInteraction, SandboxLogEntry, SandboxMetric};
 use envd::filesystem::{FileType, FilesystemClient, ListDirRequest, StatRequest};
 use envd::http_client::apis::{
     configuration::{ApiKey, Configuration},
@@ -67,7 +67,7 @@ impl EnvdInstance {
         }
     }
 
-    fn ensure_live(&self) -> Result<()> {
+    pub(super) fn ensure_live(&self) -> Result<()> {
         if self.live.load(Ordering::Acquire) {
             Ok(())
         } else {
@@ -205,29 +205,19 @@ impl EnvdInstance {
     }
 }
 
-/// Calls the orchestrator makes into a running guest through envd.
-///
-/// `SandboxBackend::envd` hands this out under the runtime lock, and callers
-/// make the call after releasing it. A new guest call only needs a method here
-/// and its `EnvdInstance` implementation.
 #[async_trait]
-pub trait EnvdApi: Send + Sync {
-    async fn metrics(&self) -> Result<SandboxMetric>;
-
-    #[allow(clippy::too_many_arguments)]
-    async fn logs(
+impl SandboxInteraction for EnvdInstance {
+    async fn run_command(
         &self,
-        start: chrono::DateTime<chrono::Utc>,
-        end: chrono::DateTime<chrono::Utc>,
-        limit: usize,
-        backward: bool,
-        level: Option<LogLevel>,
-        search: Option<String>,
-    ) -> Result<Vec<SandboxLogEntry>>;
-}
+        command: &str,
+        args: &[&str],
+        options: &super::ProcessOpts,
+    ) -> Result<super::ProcessOutput> {
+        super::Executor::new(self.clone())
+            .run_command_with_opts(command, args, options)
+            .await
+    }
 
-#[async_trait]
-impl EnvdApi for EnvdInstance {
     async fn metrics(&self) -> Result<SandboxMetric> {
         self.ensure_live()?;
         let raw = default_api::metrics_get(&self.config).await?;

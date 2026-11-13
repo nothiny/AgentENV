@@ -119,6 +119,45 @@ func (s *Service) Schedule(_ context.Context, req *schedulerv1.ScheduleRequest) 
 
 	rich = s.filterFreshObservations(rich)
 
+	backend := req.GetSandboxBackend()
+	if backend == "" && (req.GetHint().GetNewSandbox() != nil || req.GetHint().GetNewColdSandbox() != nil) {
+		backend = req.GetHint().GetNewColdSandbox().GetBackend()
+		if backend == "" {
+			backend = "firecracker"
+		}
+	}
+	if backend != "" {
+		if !validBackendID(backend) {
+			return nil, status.Error(codes.InvalidArgument, "invalid sandbox backend")
+		}
+		if backend != "docker" && backend != "firecracker" {
+			known := false
+			for _, n := range rich {
+				for _, ready := range n.Snapshot.GetSandboxBackends().GetReady() {
+					known = known || ready.GetBackend() == backend
+				}
+			}
+			if !known {
+				return nil, status.Error(codes.InvalidArgument, "unknown sandbox backend")
+			}
+		}
+		matching := rich[:0]
+		for _, n := range rich {
+			if !supportsSandboxBackend(n.Snapshot, backend, req.GetRequiredCapabilities()) {
+				continue
+			}
+			if n.Snapshot.GetSandboxBackends() != nil {
+				observed, ok := s.nodes.GetObserved(n.ID, "", s.now())
+				if !ok || observed.GetSnapshot().GetStatus() != schedulerv1.NodeStatus_NODE_STATUS_READY ||
+					!supportsSandboxBackend(observed.GetSnapshot(), backend, req.GetRequiredCapabilities()) {
+					continue
+				}
+				n.Snapshot = observed.GetSnapshot()
+			}
+			matching = append(matching, n)
+		}
+		rich = matching
+	}
 	eligible := FilterByResourceLimit(rich, s.resourceLimit)
 
 	node, selectErr := s.strategy.Select(eligible, req.GetHint())
@@ -131,6 +170,9 @@ func (s *Service) Schedule(_ context.Context, req *schedulerv1.ScheduleRequest) 
 			zap.Error(selectErr),
 		)
 		if errors.Is(selectErr, ErrNoNodes) {
+			if backend != "" {
+				return nil, status.Errorf(codes.Unavailable, "%s backend is unavailable", backend)
+			}
 			err = status.Error(codes.Unavailable, "no nodes available")
 			return nil, err
 		}
@@ -145,7 +187,7 @@ func (s *Service) Schedule(_ context.Context, req *schedulerv1.ScheduleRequest) 
 		zap.Int("candidate_nodes", len(rich)),
 		zap.Int("eligible_nodes", len(eligible)),
 	)
-	return &schedulerv1.ScheduleResponse{Node: node.Node.ToProto()}, nil
+	return &schedulerv1.ScheduleResponse{Node: node.Node.ToProto(), SandboxBackend: backend}, nil
 }
 
 // filterFreshObservations applies the fresh-observations-only rule (#259):
@@ -272,9 +314,8 @@ func (s *Service) Heartbeat(_ context.Context, req *schedulerv1.HeartbeatRequest
 	if nodeID == "" || serviceInstanceID == "" {
 		return nil, status.Error(codes.InvalidArgument, "node_id and service_instance_id are required")
 	}
-	// A heartbeat roster is always authoritative, including when empty, so
-	// heartbeats always reconcile bindings (ingestNodeReport keys on the
-	// zero fetchedAt).
+	// A complete roster is authoritative, including when empty. Legacy
+	// heartbeats have no completeness marker and keep their existing semantics.
 	return s.ingestNodeReport(req, time.Time{}, s.now())
 }
 
@@ -317,7 +358,7 @@ func (s *Service) ingestNodeReport(req *schedulerv1.HeartbeatRequest, fetchedAt 
 	if !applied {
 		return &schedulerv1.HeartbeatResponse{}, nil
 	}
-	if fetchedAt.IsZero() {
+	if fetchedAt.IsZero() && (req.GetSandboxRosterStatus() == nil || req.GetSandboxRosterStatus().GetComplete()) {
 		if err := s.store.ReconcileNode(node, req.GetSandboxIds(), now); err != nil {
 			s.logger.Warn("scheduler heartbeat binding reconcile failed",
 				zap.String("node_id", req.GetNodeId()),

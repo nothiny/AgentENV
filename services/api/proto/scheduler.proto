@@ -45,21 +45,27 @@ message NewColdSandboxHint {
   repeated string images = 3;
   // Sandbox metadata key/value pairs parsed from the request body.
   map<string, string> metadata = 4;
+  string backend = 5;
 }
 
 // NewSandboxHint describes a POST /sandboxes request.
 message NewSandboxHint {
   // Sandbox metadata key/value pairs parsed from the request body.
   map<string, string> metadata = 1;
+  string backend = 2;
 }
 
 message ScheduleRequest {
   reserved 1;  // formerly: string hint = 1
   ScheduleRequestHint hint = 2;
+  string sandbox_backend = 3;
+  repeated string required_capabilities = 4;
 }
 
 message ScheduleResponse {
   Node node = 1;
+  // Confirms that the scheduler applied the requested backend constraint.
+  string sandbox_backend = 2;
 }
 
 message ListNodesRequest {}
@@ -116,6 +122,15 @@ enum NodeStatus {
   NODE_STATUS_LINGERING = 4;
 }
 
+message ReadySandboxBackend {
+  string backend = 1;
+  repeated string capabilities = 2;
+}
+
+message SandboxBackendCatalog {
+  repeated ReadySandboxBackend ready = 1;
+}
+
 message NodeSnapshot {
   NodeStatus status = 1;
   uint32 allocated_cpu = 2;
@@ -139,6 +154,8 @@ message NodeSnapshot {
   uint32 paused_sandbox_count = 14;
   uint32 paused_allocated_cpu = 15;
   uint64 paused_allocated_memory_bytes = 16;
+  // Absent on legacy nodes; present with no entries when no backend is ready.
+  SandboxBackendCatalog sandbox_backends = 17;
 }
 
 message P2pEndpoint {
@@ -158,6 +175,10 @@ message ObservedNode {
   int64 last_seen_unix_ms = 9;
 }
 
+message SandboxRosterStatus {
+  bool complete = 1;
+}
+
 message HeartbeatRequest {
   string node_id = 1;
   string cluster_id = 2;
@@ -168,6 +189,8 @@ message HeartbeatRequest {
   NodeSnapshot snapshot = 7;
   repeated string sandbox_ids = 8;
   P2pEndpoint p2p_endpoint = 9;
+  // Absent on legacy reports, which always send a complete roster.
+  SandboxRosterStatus sandbox_roster_status = 10;
 }
 
 message HeartbeatResponse {

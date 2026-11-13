@@ -23,6 +23,8 @@ pub enum SandboxesColdPostResponse {
     Status400_BadRequest(models::Error),
     /// Conflict
     Status409_Conflict(models::Error),
+    /// Requested runtime backend unavailable
+    Status503_RequestedRuntimeBackendUnavailable(models::Error),
     /// Server error
     Status500_ServerError(models::Error),
 }
@@ -70,6 +72,8 @@ pub enum SandboxesPostResponse {
     Status400_BadRequest(models::Error),
     /// Conflict
     Status409_Conflict(models::Error),
+    /// Requested runtime backend unavailable
+    Status503_RequestedRuntimeBackendUnavailable(models::Error),
     /// Server error
     Status500_ServerError(models::Error),
 }
@@ -106,6 +110,8 @@ pub enum SandboxesSandboxIdCustomExtensionParamsGetResponse {
     Status401_AuthenticationError(models::Error),
     /// Not found
     Status404_NotFound(models::Error),
+    /// Operation unsupported by the sandbox backend
+    Status501_OperationUnsupportedByTheSandboxBackend(models::Error),
     /// Server error
     Status500_ServerError(models::Error),
 }
@@ -126,6 +132,8 @@ pub enum SandboxesSandboxIdCustomExtensionParamsPatchResponse {
     Status404_NotFound(models::Error),
     /// Conflict
     Status409_Conflict(models::Error),
+    /// Operation unsupported by the sandbox backend
+    Status501_OperationUnsupportedByTheSandboxBackend(models::Error),
     /// Server error
     Status500_ServerError(models::Error),
 }
@@ -158,6 +166,28 @@ pub enum SandboxesSandboxIdForkPostResponse {
     Status404_NotFound(models::Error),
     /// Authentication error
     Status401_AuthenticationError(models::Error),
+    /// Operation unsupported by the sandbox backend
+    Status501_OperationUnsupportedByTheSandboxBackend(models::Error),
+    /// Server error
+    Status500_ServerError(models::Error),
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[must_use]
+#[allow(clippy::large_enum_variant)]
+pub enum SandboxesSandboxIdFreezePostResponse {
+    /// Sandbox state updated
+    Status204_SandboxStateUpdated,
+    /// Authentication error
+    Status401_AuthenticationError(models::Error),
+    /// Not found
+    Status404_NotFound(models::Error),
+    /// Conflict
+    Status409_Conflict(models::Error),
+    /// Operation unsupported by the sandbox backend
+    Status501_OperationUnsupportedByTheSandboxBackend(models::Error),
+    /// Runtime backend unavailable
+    Status503_RuntimeBackendUnavailable(models::Error),
     /// Server error
     Status500_ServerError(models::Error),
 }
@@ -206,6 +236,8 @@ pub enum SandboxesSandboxIdNetworkPutResponse {
     Status404_NotFound(models::Error),
     /// Conflict
     Status409_Conflict(models::Error),
+    /// Operation unsupported by the sandbox backend
+    Status501_OperationUnsupportedByTheSandboxBackend(models::Error),
     /// Server error
     Status500_ServerError(models::Error),
 }
@@ -222,6 +254,8 @@ pub enum SandboxesSandboxIdPausePostResponse {
     Status404_NotFound(models::Error),
     /// Authentication error
     Status401_AuthenticationError(models::Error),
+    /// Operation unsupported by the sandbox backend
+    Status501_OperationUnsupportedByTheSandboxBackend(models::Error),
     /// Server error
     Status500_ServerError(models::Error),
 }
@@ -254,6 +288,8 @@ pub enum SandboxesSandboxIdResumePostResponse {
     Status400_BadRequest(models::Error),
     /// Authentication error
     Status401_AuthenticationError(models::Error),
+    /// Operation unsupported by the sandbox backend
+    Status501_OperationUnsupportedByTheSandboxBackend(models::Error),
     /// Server error
     Status500_ServerError(models::Error),
 }
@@ -270,6 +306,8 @@ pub enum SandboxesSandboxIdSnapshotsPostResponse {
     Status401_AuthenticationError(models::Error),
     /// Not found
     Status404_NotFound(models::Error),
+    /// Operation unsupported by the sandbox backend
+    Status501_OperationUnsupportedByTheSandboxBackend(models::Error),
     /// Server error
     Status500_ServerError(models::Error),
 }
@@ -284,6 +322,26 @@ pub enum SandboxesSandboxIdTimeoutPostResponse {
     Status401_AuthenticationError(models::Error),
     /// Not found
     Status404_NotFound(models::Error),
+    /// Server error
+    Status500_ServerError(models::Error),
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[must_use]
+#[allow(clippy::large_enum_variant)]
+pub enum SandboxesSandboxIdUnfreezePostResponse {
+    /// Sandbox state updated
+    Status204_SandboxStateUpdated,
+    /// Authentication error
+    Status401_AuthenticationError(models::Error),
+    /// Not found
+    Status404_NotFound(models::Error),
+    /// Conflict
+    Status409_Conflict(models::Error),
+    /// Operation unsupported by the sandbox backend
+    Status501_OperationUnsupportedByTheSandboxBackend(models::Error),
+    /// Runtime backend unavailable
+    Status503_RuntimeBackendUnavailable(models::Error),
     /// Server error
     Status500_ServerError(models::Error),
 }
@@ -321,6 +379,8 @@ pub enum V2SandboxesPostResponse {
     Status400_BadRequest(models::Error),
     /// Conflict
     Status409_Conflict(models::Error),
+    /// Requested runtime backend unavailable
+    Status503_RequestedRuntimeBackendUnavailable(models::Error),
     /// Server error
     Status500_ServerError(models::Error),
 }
@@ -481,6 +541,19 @@ pub trait Sandboxes<E: std::fmt::Debug + Send + Sync + 'static = ()>:
         body: &Option<models::SandboxForkRequest>,
     ) -> Result<SandboxesSandboxIdForkPostResponse, E>;
 
+    /// Freeze sandbox.
+    ///
+    /// SandboxesSandboxIdFreezePost - POST /sandboxes/{sandboxID}/freeze
+    async fn sandboxes_sandbox_id_freeze_post(
+        &self,
+
+        method: &Method,
+        host: &Host,
+        cookies: &CookieJar,
+        claims: &Self::Claims,
+        path_params: &models::SandboxesSandboxIdFreezePostPathParams,
+    ) -> Result<SandboxesSandboxIdFreezePostResponse, E>;
+
     /// Sandbox.
     ///
     /// SandboxesSandboxIdGet - GET /sandboxes/{sandboxID}
@@ -590,6 +663,19 @@ pub trait Sandboxes<E: std::fmt::Debug + Send + Sync + 'static = ()>:
         path_params: &models::SandboxesSandboxIdTimeoutPostPathParams,
         body: &Option<models::SandboxTimeoutRequest>,
     ) -> Result<SandboxesSandboxIdTimeoutPostResponse, E>;
+
+    /// Unfreeze sandbox.
+    ///
+    /// SandboxesSandboxIdUnfreezePost - POST /sandboxes/{sandboxID}/unfreeze
+    async fn sandboxes_sandbox_id_unfreeze_post(
+        &self,
+
+        method: &Method,
+        host: &Host,
+        cookies: &CookieJar,
+        claims: &Self::Claims,
+        path_params: &models::SandboxesSandboxIdUnfreezePostPathParams,
+    ) -> Result<SandboxesSandboxIdUnfreezePostResponse, E>;
 
     /// List sandboxes (v2).
     ///

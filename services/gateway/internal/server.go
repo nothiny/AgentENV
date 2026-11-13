@@ -225,7 +225,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sandboxID, hasSandbox := "", false
-	buildReadRequest := false
+	buildReadRequest, buildAllocation := false, false
 	routeSource := routeSourceHeader
 	if hostRoute != nil {
 		s.logHostRoutingHeaderConflicts(r, hostRoute)
@@ -234,6 +234,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		routeSource = routeSourceHost
 	} else if route, ok := matchPathRoute(r.Method, r.URL.Path); ok {
 		if route.allocatesBuild() {
+			buildAllocation = true
 			routeSource = routeSourceSchedule
 		} else {
 			sandboxID, hasSandbox = route.id, true
@@ -274,16 +275,47 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 				zap.String("path", r.URL.Path),
 				zap.Error(err),
 			)
+			if errors.Is(err, errCreateBodyTooLarge) {
+				http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+				return
+			}
 			http.Error(w, "failed to read request body", http.StatusBadRequest)
 			return
 		}
+		if backend := hint.GetNewSandbox().GetBackend(); backend != "" && backend != "firecracker" {
+			s.writeJSON(w, http.StatusBadRequest, map[string]any{
+				"code":      http.StatusBadRequest,
+				"errorCode": "backend_source_mismatch",
+				"backend":   backend,
+				"operation": "create",
+				"message":   "template launches require firecracker",
+			})
+			return
+		}
 		rpcStart := time.Now()
-		resp, err := s.scheduler.Schedule(routingCtx, &schedulerv1.ScheduleRequest{
-			Hint: hint,
-		})
+		request := &schedulerv1.ScheduleRequest{Hint: hint}
+		switch {
+		case hint.GetNewColdSandbox() != nil:
+			request.SandboxBackend = hint.GetNewColdSandbox().GetBackend()
+			if request.SandboxBackend == "" {
+				request.SandboxBackend = "firecracker"
+			}
+		case hint.GetNewSandbox() != nil || buildReadRequest || buildAllocation:
+			request.SandboxBackend = "firecracker"
+			request.RequiredCapabilities = []string{"snapshot"}
+		}
+		resp, err := s.scheduler.Schedule(routingCtx, request)
 		recordGatewaySchedulerRPC("Schedule", rpcStart, err)
 		if err != nil {
+			if request.SandboxBackend != "" && status.Code(err) == codes.Unavailable {
+				s.writeBackendUnavailable(w, request.SandboxBackend)
+				return
+			}
 			s.writeSchedulerError(w, err)
+			return
+		}
+		if request.SandboxBackend != "" && request.SandboxBackend != "firecracker" && resp.GetSandboxBackend() != request.SandboxBackend {
+			s.writeBackendUnavailable(w, request.SandboxBackend)
 			return
 		}
 		node = resp.GetNode()
@@ -329,6 +361,16 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			flushImmediately: longLived,
 		},
 	)
+}
+
+func (s *Server) writeBackendUnavailable(w http.ResponseWriter, backend string) {
+	s.writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+		"code":      http.StatusServiceUnavailable,
+		"errorCode": "backend_unavailable",
+		"backend":   backend,
+		"operation": "create",
+		"message":   backend + " backend is unavailable",
+	})
 }
 
 func (s *Server) writeSchedulerError(w http.ResponseWriter, err error) {

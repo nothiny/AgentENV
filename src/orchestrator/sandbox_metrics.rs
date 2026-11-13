@@ -181,7 +181,7 @@ where
                 let handle = self.sandboxes.read().await.get(&id).cloned();
                 let Some(handle) = handle else { return };
                 let envd = match handle.try_lock() {
-                    Ok(backend) => backend.envd(),
+                    Ok(backend) => backend.interaction(),
                     Err(_) => return,
                 };
                 let Some(envd) = envd else { return };

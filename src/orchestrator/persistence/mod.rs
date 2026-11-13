@@ -58,6 +58,18 @@ impl SandboxPersistenceError {
     }
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResidentRecord {
+    pub version: u32,
+    pub metadata: SandboxMetadata,
+    pub identity: crate::sandbox::ResidentIdentity,
+}
+
+impl ResidentRecord {
+    pub const VERSION: u32 = 1;
+}
+
 #[async_trait]
 /// Persistence interface for sandbox records and artifacts.
 pub trait SandboxPersister: Send + Sync {
@@ -65,6 +77,31 @@ pub trait SandboxPersister: Send + Sync {
     async fn load_all<F>(&self, factory: &F) -> PersistenceResult<Vec<SandboxMetadata>>
     where
         F: SandboxBackendFactory;
+
+    async fn load_residents(&self) -> PersistenceResult<Vec<ResidentRecord>> {
+        Ok(Vec::new())
+    }
+
+    async fn sandbox_roster_complete(
+        &self,
+        _checkpoints: &[SandboxMetadata],
+    ) -> PersistenceResult<bool> {
+        Ok(true)
+    }
+
+    async fn has_resident_records(&self) -> PersistenceResult<bool> {
+        Ok(!self.load_residents().await?.is_empty())
+    }
+
+    async fn persist_resident(&self, _record: &ResidentRecord) -> PersistenceResult<()> {
+        Err(SandboxPersistenceError::RuntimeState {
+            reason: "resident persistence is unavailable",
+        })
+    }
+
+    async fn delete_resident(&self, _id: &SandboxId) -> PersistenceResult<()> {
+        Ok(())
+    }
 
     /// Allocate an UNIQUE directory for sandbox artifacts.
     ///

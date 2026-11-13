@@ -118,9 +118,7 @@ async fn posix_startup_pack_publish_resolve_and_resume() -> Result<()> {
             snapshot_id: runnable.record().id.to_string(),
             env_vars: None,
             network: None,
-            extra_mmds: serde_json::Map::new(),
-            extra_drives: Vec::new(),
-            extra_drives_in_snapshot: false,
+            backend_options: None,
             custom_extension_params: None,
             envd_access_token: None,
         };

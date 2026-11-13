@@ -49,7 +49,13 @@ type nodeListMetrics struct {
 	PausedAllocatedMemoryBytes uint64                `json:"pausedAllocatedMemoryBytes"`
 }
 
+type nodeListBackend struct {
+	Backend      string   `json:"backend"`
+	Capabilities []string `json:"capabilities"`
+}
+
 type nodeListItem struct {
+	ReadySandboxBackends *[]nodeListBackend  `json:"readySandboxBackends,omitempty"`
 	Version              string              `json:"version"`
 	Commit               string              `json:"commit"`
 	ID                   string              `json:"id"`
@@ -121,12 +127,22 @@ func (s *Server) handleNodeList(w http.ResponseWriter, r *http.Request, routingC
 			})
 		}
 
+		var readyBackends *[]nodeListBackend
+		if catalog := snapshot.GetSandboxBackends(); catalog != nil {
+			ready := make([]nodeListBackend, 0, len(catalog.GetReady()))
+			for _, backend := range catalog.GetReady() {
+				ready = append(ready, nodeListBackend{Backend: backend.GetBackend(), Capabilities: append([]string{}, backend.GetCapabilities()...)})
+			}
+			readyBackends = &ready
+		}
+
 		out = append(out, nodeListItem{
-			Version:           observed.GetVersion(),
-			Commit:            observed.GetCommit(),
-			ID:                observed.GetNodeId(),
-			ServiceInstanceID: observed.GetServiceInstanceId(),
-			ClusterID:         observed.GetClusterId(),
+			ReadySandboxBackends: readyBackends,
+			Version:              observed.GetVersion(),
+			Commit:               observed.GetCommit(),
+			ID:                   observed.GetNodeId(),
+			ServiceInstanceID:    observed.GetServiceInstanceId(),
+			ClusterID:            observed.GetClusterId(),
 			MachineInfo: nodeListMachineInfo{
 				CPUFamily:       observed.GetMachineInfo().GetCpuFamily(),
 				CPUModel:        observed.GetMachineInfo().GetCpuModel(),

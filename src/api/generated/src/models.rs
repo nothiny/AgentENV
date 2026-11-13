@@ -142,6 +142,12 @@ pub struct SandboxesSandboxIdForkPostPathParams {
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, validator::Validate)]
 #[cfg_attr(feature = "conversion", derive(frunk::LabelledGeneric))]
+pub struct SandboxesSandboxIdFreezePostPathParams {
+    pub sandbox_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, validator::Validate)]
+#[cfg_attr(feature = "conversion", derive(frunk::LabelledGeneric))]
 pub struct SandboxesSandboxIdGetPathParams {
     pub sandbox_id: String,
 }
@@ -200,6 +206,12 @@ pub struct SandboxesSandboxIdSnapshotsPostPathParams {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, validator::Validate)]
 #[cfg_attr(feature = "conversion", derive(frunk::LabelledGeneric))]
 pub struct SandboxesSandboxIdTimeoutPostPathParams {
+    pub sandbox_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, validator::Validate)]
+#[cfg_attr(feature = "conversion", derive(frunk::LabelledGeneric))]
+pub struct SandboxesSandboxIdUnfreezePostPathParams {
     pub sandbox_id: String,
 }
 
@@ -2171,12 +2183,34 @@ pub struct Error {
     #[serde(rename = "message")]
     #[validate(custom(function = "check_xss_string"))]
     pub message: String,
+
+    /// Machine-readable error identifier when available.
+    #[serde(rename = "errorCode")]
+    #[validate(custom(function = "check_xss_string"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+
+    #[serde(rename = "backend")]
+    #[validate(custom(function = "check_xss_string"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+
+    #[serde(rename = "operation")]
+    #[validate(custom(function = "check_xss_string"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
 }
 
 impl Error {
     #[allow(clippy::new_without_default, clippy::too_many_arguments)]
     pub fn new(code: i32, message: String) -> Error {
-        Error { code, message }
+        Error {
+            code,
+            message,
+            error_code: None,
+            backend: None,
+            operation: None,
+        }
     }
 }
 
@@ -2190,6 +2224,15 @@ impl std::fmt::Display for Error {
             Some(self.code.to_string()),
             Some("message".to_string()),
             Some(self.message.to_string()),
+            self.error_code
+                .as_ref()
+                .map(|error_code| ["errorCode".to_string(), error_code.to_string()].join(",")),
+            self.backend
+                .as_ref()
+                .map(|backend| ["backend".to_string(), backend.to_string()].join(",")),
+            self.operation
+                .as_ref()
+                .map(|operation| ["operation".to_string(), operation.to_string()].join(",")),
         ];
 
         write!(
@@ -2213,6 +2256,9 @@ impl std::str::FromStr for Error {
         struct IntermediateRep {
             pub code: Vec<i32>,
             pub message: Vec<String>,
+            pub error_code: Vec<String>,
+            pub backend: Vec<String>,
+            pub operation: Vec<String>,
         }
 
         let mut intermediate_rep = IntermediateRep::default();
@@ -2242,6 +2288,18 @@ impl std::str::FromStr for Error {
                     "message" => intermediate_rep.message.push(
                         <String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?,
                     ),
+                    #[allow(clippy::redundant_clone)]
+                    "errorCode" => intermediate_rep.error_code.push(
+                        <String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?,
+                    ),
+                    #[allow(clippy::redundant_clone)]
+                    "backend" => intermediate_rep.backend.push(
+                        <String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?,
+                    ),
+                    #[allow(clippy::redundant_clone)]
+                    "operation" => intermediate_rep.operation.push(
+                        <String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?,
+                    ),
                     _ => {
                         return std::result::Result::Err(
                             "Unexpected key while parsing Error".to_string(),
@@ -2266,6 +2324,9 @@ impl std::str::FromStr for Error {
                 .into_iter()
                 .next()
                 .ok_or_else(|| "message missing in Error".to_string())?,
+            error_code: intermediate_rep.error_code.into_iter().next(),
+            backend: intermediate_rep.backend.into_iter().next(),
+            operation: intermediate_rep.operation.into_iter().next(),
         })
     }
 }
@@ -2737,6 +2798,22 @@ impl std::convert::TryFrom<HeaderValue> for header::IntoHeaderValue<GeneralRegis
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, validator::Validate)]
 #[cfg_attr(feature = "conversion", derive(frunk::LabelledGeneric))]
 pub struct ListedSandbox {
+    /// Runtime backend of the sandbox.
+    #[serde(rename = "backend")]
+    #[validate(custom(function = "check_xss_string"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+
+    #[serde(rename = "capabilities")]
+    #[validate(nested)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Vec<models::SandboxCapability>>,
+
+    #[serde(rename = "runtimeState")]
+    #[validate(nested)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_state: Option<models::SandboxRuntimeState>,
+
     /// Identifier of the template from which is the sandbox created
     #[serde(rename = "templateID")]
     #[validate(custom(function = "check_xss_string"))]
@@ -2816,6 +2893,9 @@ impl ListedSandbox {
         envd_version: String,
     ) -> ListedSandbox {
         ListedSandbox {
+            backend: None,
+            capabilities: None,
+            runtime_state: None,
             template_id,
             alias: None,
             sandbox_id,
@@ -2839,6 +2919,12 @@ impl ListedSandbox {
 impl std::fmt::Display for ListedSandbox {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let params: Vec<Option<String>> = vec![
+            self.backend
+                .as_ref()
+                .map(|backend| ["backend".to_string(), backend.to_string()].join(",")),
+            // Skipping capabilities in query parameter serialization
+
+            // Skipping runtimeState in query parameter serialization
             Some("templateID".to_string()),
             Some(self.template_id.to_string()),
             self.alias
@@ -2884,6 +2970,9 @@ impl std::str::FromStr for ListedSandbox {
         #[derive(Default)]
         #[allow(dead_code)]
         struct IntermediateRep {
+            pub backend: Vec<String>,
+            pub capabilities: Vec<Vec<models::SandboxCapability>>,
+            pub runtime_state: Vec<models::SandboxRuntimeState>,
             pub template_id: Vec<String>,
             pub alias: Vec<String>,
             pub sandbox_id: Vec<String>,
@@ -2918,6 +3007,21 @@ impl std::str::FromStr for ListedSandbox {
             if let Some(key) = key_result {
                 #[allow(clippy::match_single_binding)]
                 match key {
+                    #[allow(clippy::redundant_clone)]
+                    "backend" => intermediate_rep.backend.push(
+                        <String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?,
+                    ),
+                    "capabilities" => {
+                        return std::result::Result::Err(
+                            "Parsing a container in this style is not supported in ListedSandbox"
+                                .to_string(),
+                        );
+                    }
+                    #[allow(clippy::redundant_clone)]
+                    "runtimeState" => intermediate_rep.runtime_state.push(
+                        <models::SandboxRuntimeState as std::str::FromStr>::from_str(val)
+                            .map_err(|x| x.to_string())?,
+                    ),
                     #[allow(clippy::redundant_clone)]
                     "templateID" => intermediate_rep.template_id.push(
                         <String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?,
@@ -2991,6 +3095,9 @@ impl std::str::FromStr for ListedSandbox {
 
         // Use the intermediate representation to return the struct
         std::result::Result::Ok(ListedSandbox {
+            backend: intermediate_rep.backend.into_iter().next(),
+            capabilities: intermediate_rep.capabilities.into_iter().next(),
+            runtime_state: intermediate_rep.runtime_state.into_iter().next(),
             template_id: intermediate_rep
                 .template_id
                 .into_iter()
@@ -3563,6 +3670,12 @@ impl std::convert::TryFrom<HeaderValue> for header::IntoHeaderValue<MemoryMb> {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, validator::Validate)]
 #[cfg_attr(feature = "conversion", derive(frunk::LabelledGeneric))]
 pub struct NewColdSandbox {
+    /// Runtime backend to select. Omission selects Firecracker.
+    #[serde(rename = "backend")]
+    #[validate(custom(function = "check_xss_string"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+
     /// External OCI image reference, published OverlayBD description digest (sha256:...), or image tag (aenv/name[:tag]) to use as the sandbox rootfs. Published images and tags are resolved from the configured shared repository. Cold starts may pull and convert OCI layers on a cache miss and can take tens of seconds.
     #[serde(rename = "image")]
     #[validate(custom(function = "check_xss_string"))]
@@ -3655,6 +3768,7 @@ impl NewColdSandbox {
     #[allow(clippy::new_without_default, clippy::too_many_arguments)]
     pub fn new(image: String) -> NewColdSandbox {
         NewColdSandbox {
+            backend: None,
             image,
             timeout: Some(15),
             auto_pause: Some(true),
@@ -3681,6 +3795,9 @@ impl NewColdSandbox {
 impl std::fmt::Display for NewColdSandbox {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let params: Vec<Option<String>> = vec![
+            self.backend
+                .as_ref()
+                .map(|backend| ["backend".to_string(), backend.to_string()].join(",")),
             Some("image".to_string()),
             Some(self.image.to_string()),
             self.timeout
@@ -3746,6 +3863,7 @@ impl std::str::FromStr for NewColdSandbox {
         #[derive(Default)]
         #[allow(dead_code)]
         struct IntermediateRep {
+            pub backend: Vec<String>,
             pub image: Vec<String>,
             pub timeout: Vec<u32>,
             pub auto_pause: Vec<bool>,
@@ -3784,6 +3902,10 @@ impl std::str::FromStr for NewColdSandbox {
             if let Some(key) = key_result {
                 #[allow(clippy::match_single_binding)]
                 match key {
+                    #[allow(clippy::redundant_clone)]
+                    "backend" => intermediate_rep.backend.push(
+                        <String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?,
+                    ),
                     #[allow(clippy::redundant_clone)]
                     "image" => intermediate_rep.image.push(
                         <String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?,
@@ -3874,6 +3996,7 @@ impl std::str::FromStr for NewColdSandbox {
 
         // Use the intermediate representation to return the struct
         std::result::Result::Ok(NewColdSandbox {
+            backend: intermediate_rep.backend.into_iter().next(),
             image: intermediate_rep
                 .image
                 .into_iter()
@@ -3943,6 +4066,12 @@ impl std::convert::TryFrom<HeaderValue> for header::IntoHeaderValue<NewColdSandb
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, validator::Validate)]
 #[cfg_attr(feature = "conversion", derive(frunk::LabelledGeneric))]
 pub struct NewSandbox {
+    /// Optional backend assertion. The selected template must have been created by this backend.
+    #[serde(rename = "backend")]
+    #[validate(custom(function = "check_xss_string"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+
     /// Identifier of the required template/snapshot. Use POST /sandboxes-cold to create a sandbox directly from an external OCI image.
     #[serde(rename = "templateID")]
     #[validate(custom(function = "check_xss_string"))]
@@ -4013,6 +4142,7 @@ impl NewSandbox {
     #[allow(clippy::new_without_default, clippy::too_many_arguments)]
     pub fn new(template_id: String) -> NewSandbox {
         NewSandbox {
+            backend: None,
             template_id,
             timeout: Some(15),
             auto_pause: Some(true),
@@ -4035,6 +4165,9 @@ impl NewSandbox {
 impl std::fmt::Display for NewSandbox {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let params: Vec<Option<String>> = vec![
+            self.backend
+                .as_ref()
+                .map(|backend| ["backend".to_string(), backend.to_string()].join(",")),
             Some("templateID".to_string()),
             Some(self.template_id.to_string()),
             self.timeout
@@ -4090,6 +4223,7 @@ impl std::str::FromStr for NewSandbox {
         #[derive(Default)]
         #[allow(dead_code)]
         struct IntermediateRep {
+            pub backend: Vec<String>,
             pub template_id: Vec<String>,
             pub timeout: Vec<u32>,
             pub auto_pause: Vec<bool>,
@@ -4124,6 +4258,10 @@ impl std::str::FromStr for NewSandbox {
             if let Some(key) = key_result {
                 #[allow(clippy::match_single_binding)]
                 match key {
+                    #[allow(clippy::redundant_clone)]
+                    "backend" => intermediate_rep.backend.push(
+                        <String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?,
+                    ),
                     #[allow(clippy::redundant_clone)]
                     "templateID" => intermediate_rep.template_id.push(
                         <String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?,
@@ -4198,6 +4336,7 @@ impl std::str::FromStr for NewSandbox {
 
         // Use the intermediate representation to return the struct
         std::result::Result::Ok(NewSandbox {
+            backend: intermediate_rep.backend.into_iter().next(),
             template_id: intermediate_rep
                 .template_id
                 .into_iter()
@@ -4266,6 +4405,12 @@ impl std::convert::TryFrom<HeaderValue> for header::IntoHeaderValue<NewSandbox> 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, validator::Validate)]
 #[cfg_attr(feature = "conversion", derive(frunk::LabelledGeneric))]
 pub struct NewSandboxV2 {
+    /// Optional backend assertion. The selected template must have been created by this backend.
+    #[serde(rename = "backend")]
+    #[validate(custom(function = "check_xss_string"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+
     /// Identifier of the required template
     #[serde(rename = "templateID")]
     #[validate(custom(function = "check_xss_string"))]
@@ -4337,6 +4482,7 @@ impl NewSandboxV2 {
     #[allow(clippy::new_without_default, clippy::too_many_arguments)]
     pub fn new(template_id: String) -> NewSandboxV2 {
         NewSandboxV2 {
+            backend: None,
             template_id,
             timeout: Some(300),
             auto_pause: Some(true),
@@ -4359,6 +4505,9 @@ impl NewSandboxV2 {
 impl std::fmt::Display for NewSandboxV2 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let params: Vec<Option<String>> = vec![
+            self.backend
+                .as_ref()
+                .map(|backend| ["backend".to_string(), backend.to_string()].join(",")),
             Some("templateID".to_string()),
             Some(self.template_id.to_string()),
             self.timeout
@@ -4413,6 +4562,7 @@ impl std::str::FromStr for NewSandboxV2 {
         #[derive(Default)]
         #[allow(dead_code)]
         struct IntermediateRep {
+            pub backend: Vec<String>,
             pub template_id: Vec<String>,
             pub timeout: Vec<u32>,
             pub auto_pause: Vec<bool>,
@@ -4447,6 +4597,10 @@ impl std::str::FromStr for NewSandboxV2 {
             if let Some(key) = key_result {
                 #[allow(clippy::match_single_binding)]
                 match key {
+                    #[allow(clippy::redundant_clone)]
+                    "backend" => intermediate_rep.backend.push(
+                        <String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?,
+                    ),
                     #[allow(clippy::redundant_clone)]
                     "templateID" => intermediate_rep.template_id.push(
                         <String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?,
@@ -4523,6 +4677,7 @@ impl std::str::FromStr for NewSandboxV2 {
 
         // Use the intermediate representation to return the struct
         std::result::Result::Ok(NewSandboxV2 {
+            backend: intermediate_rep.backend.into_iter().next(),
             template_id: intermediate_rep
                 .template_id
                 .into_iter()
@@ -4799,6 +4954,12 @@ impl std::convert::TryFrom<HeaderValue> for header::IntoHeaderValue<NewVolume> {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, validator::Validate)]
 #[cfg_attr(feature = "conversion", derive(frunk::LabelledGeneric))]
 pub struct Node {
+    /// Ready runtime backends. An empty list means no backend is ready.
+    #[serde(rename = "readySandboxBackends")]
+    #[validate(nested)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ready_sandbox_backends: Option<Vec<models::ReadySandboxBackend>>,
+
     /// Version of the orchestrator
     #[serde(rename = "version")]
     #[validate(custom(function = "check_xss_string"))]
@@ -4880,6 +5041,7 @@ impl Node {
         sandbox_paused_count: u32,
     ) -> Node {
         Node {
+            ready_sandbox_backends: None,
             version,
             commit,
             id,
@@ -4904,6 +5066,7 @@ impl Node {
 impl std::fmt::Display for Node {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let params: Vec<Option<String>> = vec![
+            // Skipping readySandboxBackends in query parameter serialization
             Some("version".to_string()),
             Some(self.version.to_string()),
             Some("commit".to_string()),
@@ -4951,6 +5114,7 @@ impl std::str::FromStr for Node {
         #[derive(Default)]
         #[allow(dead_code)]
         struct IntermediateRep {
+            pub ready_sandbox_backends: Vec<Vec<models::ReadySandboxBackend>>,
             pub version: Vec<String>,
             pub commit: Vec<String>,
             pub id: Vec<String>,
@@ -4986,6 +5150,12 @@ impl std::str::FromStr for Node {
             if let Some(key) = key_result {
                 #[allow(clippy::match_single_binding)]
                 match key {
+                    "readySandboxBackends" => {
+                        return std::result::Result::Err(
+                            "Parsing a container in this style is not supported in Node"
+                                .to_string(),
+                        );
+                    }
                     #[allow(clippy::redundant_clone)]
                     "version" => intermediate_rep.version.push(
                         <String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?,
@@ -5060,6 +5230,7 @@ impl std::str::FromStr for Node {
 
         // Use the intermediate representation to return the struct
         std::result::Result::Ok(Node {
+            ready_sandbox_backends: intermediate_rep.ready_sandbox_backends.into_iter().next(),
             version: intermediate_rep
                 .version
                 .into_iter()
@@ -6052,6 +6223,162 @@ impl std::convert::TryFrom<HeaderValue> for header::IntoHeaderValue<P2pEndpoint>
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, validator::Validate)]
 #[cfg_attr(feature = "conversion", derive(frunk::LabelledGeneric))]
+pub struct ReadySandboxBackend {
+    #[serde(rename = "backend")]
+    #[validate(custom(function = "check_xss_string"))]
+    pub backend: String,
+
+    #[serde(rename = "capabilities")]
+    #[validate(nested)]
+    pub capabilities: Vec<models::SandboxCapability>,
+}
+
+impl ReadySandboxBackend {
+    #[allow(clippy::new_without_default, clippy::too_many_arguments)]
+    pub fn new(
+        backend: String,
+        capabilities: Vec<models::SandboxCapability>,
+    ) -> ReadySandboxBackend {
+        ReadySandboxBackend {
+            backend,
+            capabilities,
+        }
+    }
+}
+
+/// Converts the ReadySandboxBackend value to the Query Parameters representation (style=form, explode=false)
+/// specified in https://swagger.io/docs/specification/serialization/
+/// Should be implemented in a serde serializer
+impl std::fmt::Display for ReadySandboxBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let params: Vec<Option<String>> = vec![
+            Some("backend".to_string()),
+            Some(self.backend.to_string()),
+            // Skipping capabilities in query parameter serialization
+        ];
+
+        write!(
+            f,
+            "{}",
+            params.into_iter().flatten().collect::<Vec<_>>().join(",")
+        )
+    }
+}
+
+/// Converts Query Parameters representation (style=form, explode=false) to a ReadySandboxBackend value
+/// as specified in https://swagger.io/docs/specification/serialization/
+/// Should be implemented in a serde deserializer
+impl std::str::FromStr for ReadySandboxBackend {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        /// An intermediate representation of the struct to use for parsing.
+        #[derive(Default)]
+        #[allow(dead_code)]
+        struct IntermediateRep {
+            pub backend: Vec<String>,
+            pub capabilities: Vec<Vec<models::SandboxCapability>>,
+        }
+
+        let mut intermediate_rep = IntermediateRep::default();
+
+        // Parse into intermediate representation
+        let mut string_iter = s.split(',');
+        let mut key_result = string_iter.next();
+
+        while key_result.is_some() {
+            let val = match string_iter.next() {
+                Some(x) => x,
+                None => {
+                    return std::result::Result::Err(
+                        "Missing value while parsing ReadySandboxBackend".to_string(),
+                    );
+                }
+            };
+
+            if let Some(key) = key_result {
+                #[allow(clippy::match_single_binding)]
+                match key {
+                    #[allow(clippy::redundant_clone)]
+                    "backend" => intermediate_rep.backend.push(
+                        <String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?,
+                    ),
+                    "capabilities" => return std::result::Result::Err(
+                        "Parsing a container in this style is not supported in ReadySandboxBackend"
+                            .to_string(),
+                    ),
+                    _ => {
+                        return std::result::Result::Err(
+                            "Unexpected key while parsing ReadySandboxBackend".to_string(),
+                        );
+                    }
+                }
+            }
+
+            // Get the next key
+            key_result = string_iter.next();
+        }
+
+        // Use the intermediate representation to return the struct
+        std::result::Result::Ok(ReadySandboxBackend {
+            backend: intermediate_rep
+                .backend
+                .into_iter()
+                .next()
+                .ok_or_else(|| "backend missing in ReadySandboxBackend".to_string())?,
+            capabilities: intermediate_rep
+                .capabilities
+                .into_iter()
+                .next()
+                .ok_or_else(|| "capabilities missing in ReadySandboxBackend".to_string())?,
+        })
+    }
+}
+
+// Methods for converting between header::IntoHeaderValue<ReadySandboxBackend> and HeaderValue
+
+#[cfg(feature = "server")]
+impl std::convert::TryFrom<header::IntoHeaderValue<ReadySandboxBackend>> for HeaderValue {
+    type Error = String;
+
+    fn try_from(
+        hdr_value: header::IntoHeaderValue<ReadySandboxBackend>,
+    ) -> std::result::Result<Self, Self::Error> {
+        let hdr_value = hdr_value.to_string();
+        match HeaderValue::from_str(&hdr_value) {
+            std::result::Result::Ok(value) => std::result::Result::Ok(value),
+            std::result::Result::Err(e) => std::result::Result::Err(format!(
+                r#"Invalid header value for ReadySandboxBackend - value: {hdr_value} is invalid {e}"#
+            )),
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+impl std::convert::TryFrom<HeaderValue> for header::IntoHeaderValue<ReadySandboxBackend> {
+    type Error = String;
+
+    fn try_from(hdr_value: HeaderValue) -> std::result::Result<Self, Self::Error> {
+        match hdr_value.to_str() {
+            std::result::Result::Ok(value) => {
+                match <ReadySandboxBackend as std::str::FromStr>::from_str(value) {
+                    std::result::Result::Ok(value) => {
+                        std::result::Result::Ok(header::IntoHeaderValue(value))
+                    }
+                    std::result::Result::Err(err) => std::result::Result::Err(format!(
+                        r#"Unable to convert header value '{value}' into ReadySandboxBackend - {err}"#
+                    )),
+                }
+            }
+            std::result::Result::Err(e) => std::result::Result::Err(format!(
+                r#"Unable to convert header: {hdr_value:?} to string: {e}"#
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, validator::Validate)]
+#[cfg_attr(feature = "conversion", derive(frunk::LabelledGeneric))]
 pub struct ResumedSandbox {
     /// Time to live for the sandbox in seconds.
     #[serde(rename = "timeout")]
@@ -6187,6 +6514,22 @@ impl std::convert::TryFrom<HeaderValue> for header::IntoHeaderValue<ResumedSandb
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, validator::Validate)]
 #[cfg_attr(feature = "conversion", derive(frunk::LabelledGeneric))]
 pub struct Sandbox {
+    /// Runtime backend of the sandbox.
+    #[serde(rename = "backend")]
+    #[validate(custom(function = "check_xss_string"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+
+    #[serde(rename = "capabilities")]
+    #[validate(nested)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Vec<models::SandboxCapability>>,
+
+    #[serde(rename = "runtimeState")]
+    #[validate(nested)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_state: Option<models::SandboxRuntimeState>,
+
     /// Identifier of the template from which is the sandbox created
     #[serde(rename = "templateID")]
     #[validate(custom(function = "check_xss_string"))]
@@ -6243,6 +6586,9 @@ impl Sandbox {
         envd_version: String,
     ) -> Sandbox {
         Sandbox {
+            backend: None,
+            capabilities: None,
+            runtime_state: None,
             template_id,
             sandbox_id,
             alias: None,
@@ -6261,6 +6607,12 @@ impl Sandbox {
 impl std::fmt::Display for Sandbox {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let params: Vec<Option<String>> = vec![
+            self.backend
+                .as_ref()
+                .map(|backend| ["backend".to_string(), backend.to_string()].join(",")),
+            // Skipping capabilities in query parameter serialization
+
+            // Skipping runtimeState in query parameter serialization
             Some("templateID".to_string()),
             Some(self.template_id.to_string()),
             Some("sandboxID".to_string()),
@@ -6316,6 +6668,9 @@ impl std::str::FromStr for Sandbox {
         #[derive(Default)]
         #[allow(dead_code)]
         struct IntermediateRep {
+            pub backend: Vec<String>,
+            pub capabilities: Vec<Vec<models::SandboxCapability>>,
+            pub runtime_state: Vec<models::SandboxRuntimeState>,
             pub template_id: Vec<String>,
             pub sandbox_id: Vec<String>,
             pub alias: Vec<String>,
@@ -6345,6 +6700,21 @@ impl std::str::FromStr for Sandbox {
             if let Some(key) = key_result {
                 #[allow(clippy::match_single_binding)]
                 match key {
+                    #[allow(clippy::redundant_clone)]
+                    "backend" => intermediate_rep.backend.push(
+                        <String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?,
+                    ),
+                    "capabilities" => {
+                        return std::result::Result::Err(
+                            "Parsing a container in this style is not supported in Sandbox"
+                                .to_string(),
+                        );
+                    }
+                    #[allow(clippy::redundant_clone)]
+                    "runtimeState" => intermediate_rep.runtime_state.push(
+                        <models::SandboxRuntimeState as std::str::FromStr>::from_str(val)
+                            .map_err(|x| x.to_string())?,
+                    ),
                     #[allow(clippy::redundant_clone)]
                     "templateID" => intermediate_rep.template_id.push(
                         <String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?,
@@ -6395,6 +6765,9 @@ impl std::str::FromStr for Sandbox {
 
         // Use the intermediate representation to return the struct
         std::result::Result::Ok(Sandbox {
+            backend: intermediate_rep.backend.into_iter().next(),
+            capabilities: intermediate_rep.capabilities.into_iter().next(),
+            runtime_state: intermediate_rep.runtime_state.into_iter().next(),
             template_id: intermediate_rep
                 .template_id
                 .into_iter()
@@ -6639,9 +7012,80 @@ impl std::ops::DerefMut for SandboxAutoResumeEnabled {
     }
 }
 
+/// Enumeration of values.
+/// Since this enum's variants do not hold data, we can easily define them as `#[repr(C)]`
+/// which helps with FFI.
+#[allow(non_camel_case_types, clippy::large_enum_variant)]
+#[repr(C)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[cfg_attr(feature = "conversion", derive(frunk_enum_derive::LabelledGenericEnum))]
+pub enum SandboxCapability {
+    #[serde(rename = "pause")]
+    Pause,
+    #[serde(rename = "snapshot")]
+    Snapshot,
+    #[serde(rename = "fork")]
+    Fork,
+    #[serde(rename = "volumes")]
+    Volumes,
+    #[serde(rename = "freeze")]
+    Freeze,
+}
+
+impl validator::Validate for SandboxCapability {
+    fn validate(&self) -> std::result::Result<(), validator::ValidationErrors> {
+        std::result::Result::Ok(())
+    }
+}
+
+impl std::fmt::Display for SandboxCapability {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            SandboxCapability::Pause => write!(f, "pause"),
+            SandboxCapability::Snapshot => write!(f, "snapshot"),
+            SandboxCapability::Fork => write!(f, "fork"),
+            SandboxCapability::Volumes => write!(f, "volumes"),
+            SandboxCapability::Freeze => write!(f, "freeze"),
+        }
+    }
+}
+
+impl std::str::FromStr for SandboxCapability {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        match s {
+            "pause" => std::result::Result::Ok(SandboxCapability::Pause),
+            "snapshot" => std::result::Result::Ok(SandboxCapability::Snapshot),
+            "fork" => std::result::Result::Ok(SandboxCapability::Fork),
+            "volumes" => std::result::Result::Ok(SandboxCapability::Volumes),
+            "freeze" => std::result::Result::Ok(SandboxCapability::Freeze),
+            _ => std::result::Result::Err(format!(r#"Value not valid: {s}"#)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, validator::Validate)]
 #[cfg_attr(feature = "conversion", derive(frunk::LabelledGeneric))]
 pub struct SandboxDetail {
+    /// Runtime backend of the sandbox.
+    #[serde(rename = "backend")]
+    #[validate(custom(function = "check_xss_string"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+
+    #[serde(rename = "capabilities")]
+    #[validate(nested)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Vec<models::SandboxCapability>>,
+
+    #[serde(rename = "runtimeState")]
+    #[validate(nested)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_state: Option<models::SandboxRuntimeState>,
+
     /// Identifier of the template from which is the sandbox created
     #[serde(rename = "templateID")]
     #[validate(custom(function = "check_xss_string"))]
@@ -6751,6 +7195,9 @@ impl SandboxDetail {
         state: models::SandboxState,
     ) -> SandboxDetail {
         SandboxDetail {
+            backend: None,
+            capabilities: None,
+            runtime_state: None,
             template_id,
             alias: None,
             sandbox_id,
@@ -6779,6 +7226,12 @@ impl SandboxDetail {
 impl std::fmt::Display for SandboxDetail {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let params: Vec<Option<String>> = vec![
+            self.backend
+                .as_ref()
+                .map(|backend| ["backend".to_string(), backend.to_string()].join(",")),
+            // Skipping capabilities in query parameter serialization
+
+            // Skipping runtimeState in query parameter serialization
             Some("templateID".to_string()),
             Some(self.template_id.to_string()),
             self.alias
@@ -6852,6 +7305,9 @@ impl std::str::FromStr for SandboxDetail {
         #[derive(Default)]
         #[allow(dead_code)]
         struct IntermediateRep {
+            pub backend: Vec<String>,
+            pub capabilities: Vec<Vec<models::SandboxCapability>>,
+            pub runtime_state: Vec<models::SandboxRuntimeState>,
             pub template_id: Vec<String>,
             pub alias: Vec<String>,
             pub sandbox_id: Vec<String>,
@@ -6891,6 +7347,21 @@ impl std::str::FromStr for SandboxDetail {
             if let Some(key) = key_result {
                 #[allow(clippy::match_single_binding)]
                 match key {
+                    #[allow(clippy::redundant_clone)]
+                    "backend" => intermediate_rep.backend.push(
+                        <String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?,
+                    ),
+                    "capabilities" => {
+                        return std::result::Result::Err(
+                            "Parsing a container in this style is not supported in SandboxDetail"
+                                .to_string(),
+                        );
+                    }
+                    #[allow(clippy::redundant_clone)]
+                    "runtimeState" => intermediate_rep.runtime_state.push(
+                        <models::SandboxRuntimeState as std::str::FromStr>::from_str(val)
+                            .map_err(|x| x.to_string())?,
+                    ),
                     #[allow(clippy::redundant_clone)]
                     "templateID" => intermediate_rep.template_id.push(
                         <String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?,
@@ -6986,6 +7457,9 @@ impl std::str::FromStr for SandboxDetail {
 
         // Use the intermediate representation to return the struct
         std::result::Result::Ok(SandboxDetail {
+            backend: intermediate_rep.backend.into_iter().next(),
+            capabilities: intermediate_rep.capabilities.into_iter().next(),
+            runtime_state: intermediate_rep.runtime_state.into_iter().next(),
             template_id: intermediate_rep
                 .template_id
                 .into_iter()
@@ -8704,6 +9178,85 @@ impl std::convert::TryFrom<HeaderValue> for header::IntoHeaderValue<SandboxRefre
             std::result::Result::Err(e) => std::result::Result::Err(format!(
                 r#"Unable to convert header: {hdr_value:?} to string: {e}"#
             )),
+        }
+    }
+}
+
+/// Enumeration of values.
+/// Since this enum's variants do not hold data, we can easily define them as `#[repr(C)]`
+/// which helps with FFI.
+#[allow(non_camel_case_types, clippy::large_enum_variant)]
+#[repr(C)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[cfg_attr(feature = "conversion", derive(frunk_enum_derive::LabelledGenericEnum))]
+pub enum SandboxRuntimeState {
+    #[serde(rename = "creating")]
+    Creating,
+    #[serde(rename = "running")]
+    Running,
+    #[serde(rename = "pausing")]
+    Pausing,
+    #[serde(rename = "paused")]
+    Paused,
+    #[serde(rename = "resuming")]
+    Resuming,
+    #[serde(rename = "snapshotting")]
+    Snapshotting,
+    #[serde(rename = "forking")]
+    Forking,
+    #[serde(rename = "killing")]
+    Killing,
+    #[serde(rename = "freezing")]
+    Freezing,
+    #[serde(rename = "frozen")]
+    Frozen,
+    #[serde(rename = "unfreezing")]
+    Unfreezing,
+}
+
+impl validator::Validate for SandboxRuntimeState {
+    fn validate(&self) -> std::result::Result<(), validator::ValidationErrors> {
+        std::result::Result::Ok(())
+    }
+}
+
+impl std::fmt::Display for SandboxRuntimeState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            SandboxRuntimeState::Creating => write!(f, "creating"),
+            SandboxRuntimeState::Running => write!(f, "running"),
+            SandboxRuntimeState::Pausing => write!(f, "pausing"),
+            SandboxRuntimeState::Paused => write!(f, "paused"),
+            SandboxRuntimeState::Resuming => write!(f, "resuming"),
+            SandboxRuntimeState::Snapshotting => write!(f, "snapshotting"),
+            SandboxRuntimeState::Forking => write!(f, "forking"),
+            SandboxRuntimeState::Killing => write!(f, "killing"),
+            SandboxRuntimeState::Freezing => write!(f, "freezing"),
+            SandboxRuntimeState::Frozen => write!(f, "frozen"),
+            SandboxRuntimeState::Unfreezing => write!(f, "unfreezing"),
+        }
+    }
+}
+
+impl std::str::FromStr for SandboxRuntimeState {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        match s {
+            "creating" => std::result::Result::Ok(SandboxRuntimeState::Creating),
+            "running" => std::result::Result::Ok(SandboxRuntimeState::Running),
+            "pausing" => std::result::Result::Ok(SandboxRuntimeState::Pausing),
+            "paused" => std::result::Result::Ok(SandboxRuntimeState::Paused),
+            "resuming" => std::result::Result::Ok(SandboxRuntimeState::Resuming),
+            "snapshotting" => std::result::Result::Ok(SandboxRuntimeState::Snapshotting),
+            "forking" => std::result::Result::Ok(SandboxRuntimeState::Forking),
+            "killing" => std::result::Result::Ok(SandboxRuntimeState::Killing),
+            "freezing" => std::result::Result::Ok(SandboxRuntimeState::Freezing),
+            "frozen" => std::result::Result::Ok(SandboxRuntimeState::Frozen),
+            "unfreezing" => std::result::Result::Ok(SandboxRuntimeState::Unfreezing),
+            _ => std::result::Result::Err(format!(r#"Value not valid: {s}"#)),
         }
     }
 }

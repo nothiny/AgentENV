@@ -65,6 +65,8 @@ impl OrchestratorCounters {
 ///   being moved out of the running set. This matches the historical
 ///   incremental-counter behavior, where `running_sandbox_count` was not
 ///   decremented on entry to those transitional states.
+/// - Resident freeze, frozen, and unfreeze states keep their active instance
+///   and resource reservation.
 /// - `starting_sandbox_count` counts only `Creating` and `Resuming`.
 /// - Allocated CPU / memory are counted in every state except `Paused`, since
 ///   a paused sandbox has released its VM-side resources.
@@ -89,6 +91,9 @@ impl SandboxContribution {
         let counts_as_running = matches!(
             state,
             SandboxState::Running
+                | SandboxState::Frozen
+                | SandboxState::Freezing
+                | SandboxState::Unfreezing
                 | SandboxState::Pausing
                 | SandboxState::Snapshotting
                 | SandboxState::Forking
@@ -290,5 +295,29 @@ mod tests {
         assert_eq!(metrics.paused_sandbox_count, 0);
         assert_eq!(metrics.paused_allocated_cpu, 0);
         assert_eq!(metrics.paused_allocated_memory_bytes, 0);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn resident_freeze_states_keep_one_active_reservation() {
+    let resources = SandboxResources {
+        cpu_count: 2,
+        memory_mib: 256,
+        disk_size_mib: 0,
+    };
+    for state in [
+        SandboxState::Freezing,
+        SandboxState::Frozen,
+        SandboxState::Unfreezing,
+    ] {
+        let contribution = SandboxContribution::new(state, resources);
+        assert_eq!(contribution.running_sandbox_count, 1);
+        assert_eq!(contribution.starting_sandbox_count, 0);
+        assert_eq!(contribution.paused_sandbox_count, 0);
+        assert_eq!(contribution.allocated_cpu, 2);
+        assert_eq!(contribution.allocated_memory_bytes, 256 << 20);
+        assert_eq!(contribution.paused_allocated_cpu, 0);
+        assert_eq!(contribution.paused_allocated_memory_bytes, 0);
     }
 }

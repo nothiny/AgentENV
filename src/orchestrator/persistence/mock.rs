@@ -15,6 +15,7 @@ pub(crate) enum RecordingCall {
     LoadAll,
     AllocateArtifactRoot,
     PersistPaused,
+    PersistResident,
     MarkResuming,
     RollbackResuming,
     DeleteRecord,
@@ -26,6 +27,7 @@ impl RecordingCall {
         match self {
             Self::LoadAll => "load_all",
             Self::AllocateArtifactRoot => "allocate_artifact_root",
+            Self::PersistResident => "persist_resident",
             Self::PersistPaused => "persist_paused",
             Self::MarkResuming => "mark_resuming",
             Self::RollbackResuming => "rollback_resuming",
@@ -46,6 +48,7 @@ pub(crate) struct RecordingPersister {
     pub(crate) calls: Arc<Mutex<Vec<RecordingCall>>>,
     loaded: Arc<Mutex<Vec<SandboxMetadata>>>,
     failures: Arc<Mutex<HashMap<RecordingCall, usize>>>,
+    residents: Arc<Mutex<HashMap<SandboxId, super::ResidentRecord>>>,
 }
 
 impl RecordingPersister {
@@ -98,6 +101,25 @@ impl SandboxPersister for RecordingPersister {
         self.record(RecordingCall::LoadAll);
         self.maybe_fail(RecordingCall::LoadAll)?;
         Ok(self.loaded.lock().unwrap().clone())
+    }
+
+    async fn load_residents(&self) -> PersistenceResult<Vec<super::ResidentRecord>> {
+        Ok(self.residents.lock().unwrap().values().cloned().collect())
+    }
+
+    async fn persist_resident(&self, record: &super::ResidentRecord) -> PersistenceResult<()> {
+        self.record(RecordingCall::PersistResident);
+        self.maybe_fail(RecordingCall::PersistResident)?;
+        self.residents
+            .lock()
+            .unwrap()
+            .insert(record.metadata.id, record.clone());
+        Ok(())
+    }
+
+    async fn delete_resident(&self, id: &SandboxId) -> PersistenceResult<()> {
+        self.residents.lock().unwrap().remove(id);
+        Ok(())
     }
 
     async fn allocate_artifact_root(

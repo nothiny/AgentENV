@@ -14,10 +14,10 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 use super::{
-    record_startup_pack, EnvdAccessToken, EnvdApi, Executor, FirecrackerCaptureArtifacts,
-    FreshSandboxBuildSpec, ProcessHandle, ProcessOpts, ProcessOutput, SandboxLaunchConfig,
-    SandboxNetworkPolicy,
+    EnvdAccessToken, Executor, FreshSandboxBuildSpec, ProcessHandle, ProcessOpts, ProcessOutput,
+    SandboxLaunchConfig, SandboxLogEntry, SandboxMetric, SandboxNetworkPolicy,
 };
+use crate::logging::LogLevel;
 use crate::repository::RepositoryResult;
 use crate::sandbox::CustomExtensionParams;
 use crate::snapshot::{
@@ -33,6 +33,14 @@ use crate::types::{RuntimeArtifactSet, SandboxId};
 /// [`SandboxBackendFactory::build_from_paused_state`] when a resume is requested.
 /// Concrete implementations own their serialized form.
 pub trait PausedSandboxState: Any + fmt::Debug + Send + Sync + 'static {
+    fn backend(&self) -> &str {
+        crate::snapshot::FIRECRACKER_BACKEND
+    }
+
+    fn schema_version(&self) -> u32 {
+        1
+    }
+
     fn encode(&self) -> Result<Value>;
 
     /// Local artifacts this paused sandbox will reopen on resume.
@@ -111,6 +119,7 @@ pub struct SandboxRuntimeInfo {
 pub struct CapturedSandboxSnapshot {
     manifest: SandboxSnapshotManifest,
     artifacts: Box<dyn Any + Send>,
+    recording: Option<Box<dyn FnOnce() -> StartupRecording + Send>>,
 }
 
 impl CapturedSandboxSnapshot {
@@ -125,7 +134,16 @@ impl CapturedSandboxSnapshot {
         Self {
             manifest,
             artifacts: Box::new(artifacts),
+            recording: None,
         }
+    }
+
+    pub(crate) fn with_recording(
+        mut self,
+        record: impl FnOnce() -> StartupRecording + Send + 'static,
+    ) -> Self {
+        self.recording = Some(Box::new(record));
+        self
     }
 
     /// What was captured, in the form the snapshot layer publishes.
@@ -160,28 +178,101 @@ impl fmt::Debug for CapturedSandboxSnapshot {
 pub async fn publish_captured(
     snapshots: &SnapshotManager,
     metadata: SnapshotPublishMetadata,
-    captured_snapshot: CapturedSandboxSnapshot,
+    mut captured_snapshot: CapturedSandboxSnapshot,
 ) -> RepositoryResult<SnapshotRecord> {
     let manifest = captured_snapshot.manifest().clone();
 
-    // Spawn the startup-manifest recording up front (a no-op task when
-    // the feature is disabled): the throwaway recording VM overlaps the
-    // backend's layer uploads, and a detached continuation uploads the
-    // manifest once the trace lands — publish never waits on it. The
-    // capture root guard travels with the task so the artifacts outlive
-    // the whole continuation.
-    let recording = captured_snapshot
-        .downcast_artifacts_ref::<FirecrackerCaptureArtifacts>()
-        .map(|artifacts| {
-            let snapshot_config = artifacts.snapshot_config().clone();
-            let snapshot_dir = artifacts.snapshot_dir().to_path_buf();
-            StartupRecording::spawn_with_capture_lease(
-                record_startup_pack(snapshot_config, snapshot_dir),
-                artifacts.snapshot_root_guard(),
-            )
-        });
+    let recording = captured_snapshot.recording.take().map(|record| record());
 
     snapshots.publish(metadata, manifest, recording).await
+}
+
+/// A provider-issued identity for an existing instance. It contains no credentials.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResidentIdentity {
+    pub backend: String,
+    pub instance: uuid::Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResidentStatus {
+    Running,
+    Frozen,
+    Missing,
+}
+
+#[async_trait]
+pub trait ResidentCapability: Send {
+    /// A stable identity reserved before launch. Reconnection must verify ownership.
+    fn resident_identity(&self) -> ResidentIdentity;
+    /// Apply an idempotent state change. Freezing invalidates interaction
+    /// handles issued before the freeze. Thawing exposes a new generation.
+    /// A cancelled call may have taken effect and must be reconciled with status.
+    async fn set_frozen(&mut self, frozen: bool) -> Result<()>;
+    /// An error means the backend is unreachable or the outcome is unknown.
+    async fn resident_status(&mut self) -> Result<ResidentStatus>;
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BackendCapability {
+    Pause,
+    Snapshot,
+    Fork,
+    Volumes,
+    Freeze,
+}
+
+impl BackendCapability {
+    pub(crate) const ALL: &'static [Self] = &[
+        Self::Pause,
+        Self::Snapshot,
+        Self::Fork,
+        Self::Volumes,
+        Self::Freeze,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pause => "pause",
+            Self::Snapshot => "snapshot",
+            Self::Fork => "fork",
+            Self::Volumes => "volumes",
+            Self::Freeze => "freeze",
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("sandbox backend does not support {0:?}")]
+pub struct UnsupportedCapability(pub BackendCapability);
+
+/// Runtime operations exposed to the orchestrator. The envd client is one adapter.
+#[async_trait]
+pub trait SandboxInteraction: Send + Sync {
+    async fn run_command(
+        &self,
+        _command: &str,
+        _args: &[&str],
+        _options: &ProcessOpts,
+    ) -> Result<ProcessOutput> {
+        Err(anyhow::anyhow!("runtime does not expose command execution"))
+    }
+
+    async fn metrics(&self) -> Result<SandboxMetric>;
+
+    #[allow(clippy::too_many_arguments)]
+    async fn logs(
+        &self,
+        start: chrono::DateTime<chrono::Utc>,
+        end: chrono::DateTime<chrono::Utc>,
+        limit: usize,
+        backward: bool,
+        level: Option<LogLevel>,
+        search: Option<String>,
+    ) -> Result<Vec<SandboxLogEntry>>;
 }
 
 /// Lifecycle interface for a single sandbox instance.
@@ -190,10 +281,12 @@ pub async fn publish_captured(
 /// `Arc<Mutex<Box<dyn SandboxBackend>>>` handles managed by the Orchestrator.
 #[async_trait]
 pub trait SandboxBackend: Send + 'static {
-    /// The guest's envd API, or None while no guest agent is connected. Take
+    /// The runtime interaction adapter, if available. Take
     /// it under the runtime lock and call it after releasing the lock, so
     /// guest I/O never blocks lifecycle operations.
-    fn envd(&self) -> Option<Arc<dyn EnvdApi>>;
+    fn interaction(&self) -> Option<Arc<dyn SandboxInteraction>> {
+        None
+    }
 
     /// Start the sandbox and block until readiness.
     async fn start(&mut self) -> Result<()>;
@@ -207,95 +300,15 @@ pub trait SandboxBackend: Send + 'static {
     /// workload is submitted.
     async fn wait_for_ready(&self) -> Result<()>;
 
-    /// Pause the sandbox and capture its state for later resume.
-    ///
-    /// After this call the caller is expected to invoke [`stop`][Self::stop]
-    /// to release system resources; the paused state encapsulates everything
-    /// needed to resume the sandbox later via
-    /// [`SandboxBackendFactory::build_from_paused_state`].
-    ///
-    /// [`SandboxCaptureError::Terminal`] indicates snapshot capture mutated the live
-    /// runtime before failing, so callers must not keep treating the sandbox
-    /// as safely runnable.
-    ///
-    /// For simplicity, [`SandboxCaptureError::Recoverable`] must guarantee the sandbox
-    /// has already been restored to a running state before the error is returned.
-    async fn pause(
-        &mut self,
-        artifact_root: Option<&Path>,
-    ) -> SandboxCaptureResult<Arc<dyn PausedSandboxState>>;
-
-    /// Resume a paused but not-yet-stopped sandbox from its snapshot.
-    ///
-    /// Idempotent: calling `resume` more than once must not return an error.
-    async fn resume(&mut self) -> Result<()>;
-
-    /// Capture a persistent snapshot from a running sandbox.
-    ///
-    /// After this call the sandbox is expected to continue running.
-    ///
-    /// [`SandboxCaptureError::Terminal`] indicates snapshot capture mutated the live
-    /// runtime before failing, so callers must not keep treating the sandbox
-    /// as safely runnable.
-    async fn snapshot(&mut self) -> SandboxCaptureResult<CapturedSandboxSnapshot>;
-
-    /// Flush and seal writable persistent-volume upper layers while keeping
-    /// the sandbox running.
-    ///
-    /// The sealed layers are node-local until the volume catalog publishes
-    /// them. This operation provides the runtime half of that publication
-    /// barrier without capturing rootfs, memory, or VM state.
-    async fn snapshot_volumes(&mut self) -> SandboxCaptureResult<()>;
-
-    /// Fork this running sandbox into ready child backends.
-    ///
-    /// The outer error is reserved for failures before child startup begins.
-    /// After the source has been restored, implementations must attempt every
-    /// child concurrently and return one result per `spec` entry in the
-    /// same order. Successful children stay running when a sibling fails.
-    ///
-    /// [`SandboxCaptureError::Terminal`] indicates the fork attempt mutated the
-    /// source runtime past safe resume, so callers must stop treating the
-    /// source as runnable. Child construction/start failures after source
-    /// recovery belong in the corresponding [`SandboxForkResult`].
-    async fn fork(
-        &mut self,
-        spec: &[SandboxForkSpec],
-    ) -> SandboxCaptureResult<Vec<SandboxForkResult>>;
-
-    /// Capture the guest into `at` and describe what was written.
-    ///
-    /// The guest is left held. A template build takes its snapshot this way
-    /// and stops the sandbox afterwards, so unlike [`snapshot`][Self::snapshot]
-    /// nothing is resumed and the directory is the caller's to keep. The
-    /// optional second tuple element carries the backend's opaque capture
-    /// payload for consumers that need backend-specific capture state (e.g.
-    /// startup-manifest recording re-booting from the capture); `None` for
-    /// backends without one.
-    async fn capture_to_dir(
-        &mut self,
-        at: &Path,
-    ) -> SandboxCaptureResult<(SandboxSnapshotManifest, Option<Box<dyn Any + Send>>)>;
-
     /// Stop the sandbox and release all associated system resources.
     ///
     /// Idempotent: calling `stop` more than once must not return an error.
     async fn stop(&mut self) -> Result<()>;
 
-    /// Freeze writable persistent filesystems and seal their volume layers,
-    /// without capturing memory, rootfs, or VM state. On success, writes remain
-    /// frozen until `stop` or `thaw_volumes`. Recoverable errors guarantee that
-    /// writes have resumed; terminal errors require runtime teardown.
-    /// Callers must keep ownership through completion and thaw/stop; dropping
-    /// this future does not cancel guest I/O. The orchestrator shields deletion
-    /// from request cancellation with an owned task.
-    async fn freeze_and_snapshot_volumes(&mut self) -> SandboxCaptureResult<()>;
-
-    /// Resume writes after abandoning a deletion that froze the volumes.
-    async fn thaw_volumes(&mut self) -> Result<()>;
-
     /// Obtain the IP address that the sandbox can use to interact with the host.
-    fn host_interaction_ip(&self) -> Option<std::net::Ipv4Addr>;
+    fn host_interaction_ip(&self) -> Option<std::net::Ipv4Addr> {
+        None
+    }
 
     /// Return runtime facts that are only known after the backend has started.
     fn runtime_info(&self) -> SandboxRuntimeInfo;
@@ -312,13 +325,295 @@ pub trait SandboxBackend: Send + 'static {
     /// patch-params hook is invoked by the caller (orchestrator layer), not
     /// by the backend. Cannot fail.
     fn update_custom_extension_params(&mut self, params: Option<CustomExtensionParams>);
+
+    // Forward legacy callers to the optional capability implementations.
+    async fn pause(
+        &mut self,
+        artifact_root: Option<&Path>,
+    ) -> SandboxCaptureResult<Arc<dyn PausedSandboxState>> {
+        self.pause_ops()
+            .ok_or_else(|| {
+                SandboxCaptureError::recoverable(
+                    UnsupportedCapability(BackendCapability::Pause).into(),
+                )
+            })?
+            .perform_pause(artifact_root)
+            .await
+    }
+
+    async fn resume(&mut self) -> Result<()> {
+        self.pause_ops()
+            .ok_or(UnsupportedCapability(BackendCapability::Pause))?
+            .perform_resume()
+            .await
+    }
+
+    async fn snapshot(&mut self) -> SandboxCaptureResult<CapturedSandboxSnapshot> {
+        self.snapshot_ops()
+            .ok_or_else(|| {
+                SandboxCaptureError::recoverable(
+                    UnsupportedCapability(BackendCapability::Snapshot).into(),
+                )
+            })?
+            .perform_snapshot()
+            .await
+    }
+
+    async fn capture_to_dir(
+        &mut self,
+        at: &Path,
+    ) -> SandboxCaptureResult<(SandboxSnapshotManifest, Option<Box<dyn Any + Send>>)> {
+        self.snapshot_ops()
+            .ok_or_else(|| {
+                SandboxCaptureError::recoverable(
+                    UnsupportedCapability(BackendCapability::Snapshot).into(),
+                )
+            })?
+            .perform_capture_to_dir(at)
+            .await
+    }
+
+    async fn fork(
+        &mut self,
+        spec: &[SandboxForkSpec],
+    ) -> SandboxCaptureResult<Vec<SandboxForkResult>> {
+        self.fork_ops()
+            .ok_or_else(|| {
+                SandboxCaptureError::recoverable(
+                    UnsupportedCapability(BackendCapability::Fork).into(),
+                )
+            })?
+            .perform_fork(spec)
+            .await
+    }
+
+    async fn snapshot_volumes(&mut self) -> SandboxCaptureResult<()> {
+        self.volume_ops()
+            .ok_or_else(|| {
+                SandboxCaptureError::recoverable(
+                    UnsupportedCapability(BackendCapability::Volumes).into(),
+                )
+            })?
+            .perform_snapshot_volumes()
+            .await
+    }
+
+    async fn freeze_and_snapshot_volumes(&mut self) -> SandboxCaptureResult<()> {
+        self.volume_ops()
+            .ok_or_else(|| {
+                SandboxCaptureError::recoverable(
+                    UnsupportedCapability(BackendCapability::Volumes).into(),
+                )
+            })?
+            .perform_freeze_and_snapshot_volumes()
+            .await
+    }
+
+    async fn thaw_volumes(&mut self) -> Result<()> {
+        self.volume_ops()
+            .ok_or(UnsupportedCapability(BackendCapability::Volumes))?
+            .perform_thaw_volumes()
+            .await
+    }
+
+    /// Resident runtimes survive dropping the controller without an explicit stop.
+    fn resident_ops(&mut self) -> Option<&mut dyn ResidentCapability> {
+        None
+    }
+
+    fn pause_ops(&mut self) -> Option<&mut dyn PauseCapability> {
+        None
+    }
+    fn snapshot_ops(&mut self) -> Option<&mut dyn SnapshotCapability> {
+        None
+    }
+    fn fork_ops(&mut self) -> Option<&mut dyn ForkCapability> {
+        None
+    }
+    fn volume_ops(&mut self) -> Option<&mut dyn VolumeCapability> {
+        None
+    }
+}
+
+#[async_trait]
+pub trait PauseCapability: Send {
+    /// Pause the sandbox and capture its state for later resume.
+    ///
+    /// After this call the caller is expected to invoke [`stop`][SandboxBackend::stop]
+    /// to release system resources; the paused state encapsulates everything
+    /// needed to resume the sandbox later via
+    /// [`SandboxBackendFactory::build_from_paused_state`].
+    ///
+    /// [`SandboxCaptureError::Terminal`] indicates snapshot capture mutated the live
+    /// runtime before failing, so callers must not keep treating the sandbox
+    /// as safely runnable.
+    ///
+    /// For simplicity, [`SandboxCaptureError::Recoverable`] must guarantee the sandbox
+    /// has already been restored to a running state before the error is returned.
+    async fn perform_pause(
+        &mut self,
+        artifact_root: Option<&Path>,
+    ) -> SandboxCaptureResult<Arc<dyn PausedSandboxState>>;
+
+    /// Resume a paused but not-yet-stopped sandbox from its snapshot.
+    ///
+    /// Idempotent: calling `resume` more than once must not return an error.
+    async fn perform_resume(&mut self) -> Result<()>;
+}
+
+#[async_trait]
+pub trait SnapshotCapability: Send {
+    /// Capture a persistent snapshot from a running sandbox.
+    ///
+    /// After this call the sandbox is expected to continue running.
+    ///
+    /// [`SandboxCaptureError::Terminal`] indicates snapshot capture mutated the live
+    /// runtime before failing, so callers must not keep treating the sandbox
+    /// as safely runnable.
+    async fn perform_snapshot(&mut self) -> SandboxCaptureResult<CapturedSandboxSnapshot>;
+
+    /// Capture the guest into `at` and describe what was written.
+    ///
+    /// The guest is left held. A template build takes its snapshot this way
+    /// and stops the sandbox afterwards, so unlike [`snapshot`][SnapshotCapability::perform_snapshot]
+    /// nothing is resumed and the directory is the caller's to keep. The
+    /// optional second tuple element carries the backend's opaque capture
+    /// payload for consumers that need backend-specific capture state (e.g.
+    /// startup-manifest recording re-booting from the capture); `None` for
+    /// backends without one.
+    async fn perform_capture_to_dir(
+        &mut self,
+        at: &Path,
+    ) -> SandboxCaptureResult<(SandboxSnapshotManifest, Option<Box<dyn Any + Send>>)>;
+}
+
+#[async_trait]
+pub trait ForkCapability: Send {
+    /// Fork this running sandbox into ready child backends.
+    ///
+    /// The outer error is reserved for failures before child startup begins.
+    /// After the source has been restored, implementations must attempt every
+    /// child concurrently and return one result per `spec` entry in the
+    /// same order. Successful children stay running when a sibling fails.
+    ///
+    /// [`SandboxCaptureError::Terminal`] indicates the fork attempt mutated the
+    /// source runtime past safe resume, so callers must stop treating the
+    /// source as runnable. Child construction/start failures after source
+    /// recovery belong in the corresponding [`SandboxForkResult`].
+    async fn perform_fork(
+        &mut self,
+        spec: &[SandboxForkSpec],
+    ) -> SandboxCaptureResult<Vec<SandboxForkResult>>;
+}
+
+#[async_trait]
+pub trait VolumeCapability: Send {
+    /// Flush and seal writable persistent-volume upper layers while keeping
+    /// the sandbox running.
+    ///
+    /// The sealed layers are node-local until the volume catalog publishes
+    /// them. This operation provides the runtime half of that publication
+    /// barrier without capturing rootfs, memory, or VM state.
+    async fn perform_snapshot_volumes(&mut self) -> SandboxCaptureResult<()>;
+
+    /// Freeze writable persistent filesystems and seal their volume layers,
+    /// without capturing memory, rootfs, or VM state. On success, writes remain
+    /// frozen until `stop` or `thaw_volumes`. Recoverable errors guarantee that
+    /// writes have resumed; terminal errors require runtime teardown.
+    /// Callers must keep ownership through completion and thaw/stop; dropping
+    /// this future does not cancel guest I/O. The orchestrator shields deletion
+    /// from request cancellation with an owned task.
+    async fn perform_freeze_and_snapshot_volumes(&mut self) -> SandboxCaptureResult<()>;
+
+    /// Resume writes after abandoning a deletion that froze the volumes.
+    async fn perform_thaw_volumes(&mut self) -> Result<()>;
+}
+
+impl dyn SandboxBackend {
+    pub fn supports(&mut self, capability: BackendCapability) -> bool {
+        match capability {
+            BackendCapability::Pause => self.pause_ops().is_some(),
+            BackendCapability::Snapshot => self.snapshot_ops().is_some(),
+            BackendCapability::Fork => self.fork_ops().is_some(),
+            BackendCapability::Volumes => self.volume_ops().is_some(),
+            BackendCapability::Freeze => self.resident_ops().is_some(),
+        }
+    }
+}
+
+/// Image metadata and opaque, validated preparation output from a provider.
+pub struct PreparedSandboxImage {
+    pub image_ref: String,
+    pub context: crate::snapshot::CommandContext,
+    pub raw_config: Option<Value>,
+    pub backend_options: Option<super::BackendOptions>,
 }
 
 /// Factory interface for creating and restoring sandbox backend instances.
 ///
 /// A single factory instance is stored inside the `Orchestrator` and is
 /// used for every `create_sandbox` and `resume_sandbox` request.
+#[async_trait]
 pub trait SandboxBackendFactory: Send + Sync + 'static {
+    async fn check_ready(&self) -> Result<()> {
+        Ok(())
+    }
+
+    async fn check_backend(&self, _id: &super::BackendId) -> Result<()> {
+        self.check_ready().await
+    }
+
+    async fn ready_backends(&self) -> Vec<(String, &'static [BackendCapability])> {
+        Vec::new()
+    }
+
+    async fn prepare_image(
+        &self,
+        _resolver: &crate::image::ImageResolver,
+        _image: &str,
+        _options: Option<&super::BackendOptions>,
+    ) -> crate::image::ImageResult<PreparedSandboxImage> {
+        Err(anyhow::anyhow!("backend does not support image preparation").into())
+    }
+
+    /// Return None only when the original runtime is confirmed absent.
+    /// An implementation must never create or start a replacement.
+    async fn reconnect_resident(
+        &self,
+        _id: SandboxId,
+        _identity: &ResidentIdentity,
+        _token: Option<EnvdAccessToken>,
+    ) -> Result<Option<Box<dyn SandboxBackend>>> {
+        anyhow::bail!("backend does not support resident reconnection")
+    }
+
+    /// Reconcile provider-owned artifacts after all durable records were loaded.
+    async fn reconcile_residents(&self, _retained: &[ResidentIdentity]) -> Result<()> {
+        Ok(())
+    }
+
+    fn decode_checkpoint(
+        &self,
+        backend: &str,
+        version: u32,
+        artifact_root: PathBuf,
+        payload: Value,
+    ) -> Result<Arc<dyn PausedSandboxState>> {
+        anyhow::ensure!(
+            backend == crate::snapshot::FIRECRACKER_BACKEND && version == 1,
+            "unsupported checkpoint backend or schema"
+        );
+        self.decode_paused_state(artifact_root, payload)
+    }
+
+    fn requires_firecracker_host(&self) -> bool {
+        false
+    }
+
+    fn capability_limit(&self) -> &'static [BackendCapability] {
+        &[]
+    }
+
     /// Build a brand-new sandbox backend from a high-level launch request.
     fn build(
         &self,

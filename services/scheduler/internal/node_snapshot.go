@@ -72,11 +72,15 @@ func pullNodeSnapshots(ctx context.Context, logger *zap.Logger, nodes []Node, fe
 // adminNodeResponse mirrors the agentenv server admin GET /nodes entry
 // (openapi: Node). Field names follow the API's camelCase JSON.
 type adminNodeResponse struct {
-	Version            string `json:"version"`
-	Commit             string `json:"commit"`
-	ID                 string `json:"id"`
-	ServiceInstanceID  string `json:"serviceInstanceID"`
-	ClusterID          string `json:"clusterID"`
+	Version              string `json:"version"`
+	Commit               string `json:"commit"`
+	ID                   string `json:"id"`
+	ServiceInstanceID    string `json:"serviceInstanceID"`
+	ClusterID            string `json:"clusterID"`
+	ReadySandboxBackends *[]struct {
+		Backend      string   `json:"backend"`
+		Capabilities []string `json:"capabilities"`
+	} `json:"readySandboxBackends"`
 	SandboxCount       uint32 `json:"sandboxCount"`
 	CreateSuccesses    uint64 `json:"createSuccesses"`
 	CreateFails        uint64 `json:"createFails"`
@@ -218,6 +222,16 @@ func reportFromAdmin(n *adminNodeResponse) *schedulerv1.HeartbeatRequest {
 			TotalBytes:     d.TotalBytes,
 		})
 	}
+	var backends *schedulerv1.SandboxBackendCatalog
+	if n.ReadySandboxBackends != nil {
+		backends = &schedulerv1.SandboxBackendCatalog{}
+		for _, ready := range *n.ReadySandboxBackends {
+			backends.Ready = append(backends.Ready, &schedulerv1.ReadySandboxBackend{
+				Backend:      ready.Backend,
+				Capabilities: ready.Capabilities,
+			})
+		}
+	}
 	return &schedulerv1.HeartbeatRequest{
 		NodeId:            n.ID,
 		ClusterId:         n.ClusterID,
@@ -234,6 +248,7 @@ func reportFromAdmin(n *adminNodeResponse) *schedulerv1.HeartbeatRequest {
 		},
 		Snapshot: &schedulerv1.NodeSnapshot{
 			Status:                     adminStatusToProto(n.Status),
+			SandboxBackends:            backends,
 			AllocatedCpu:               n.Metrics.AllocatedCPU,
 			AllocatedMemoryBytes:       n.Metrics.AllocatedMemoryBytes,
 			CpuPercent:                 n.Metrics.CPUPercent,
