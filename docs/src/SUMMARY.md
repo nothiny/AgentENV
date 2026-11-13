@@ -16,6 +16,7 @@
 # Deployment
 
 - [Docker (Single Node)](./deployment/docker.md)
+- [Docker Workload Backend](./deployment/docker-backend.md)
 - [Docker Compose (Multi-Node Simulation)](./deployment/docker-compose.md)
 - [Static Multi-Node (Without Kubernetes)](./deployment/static-multi-node.md)
 - [Kubernetes (Multi-Node)](./deployment/kubernetes.md)
@@ -81,6 +82,11 @@
 # Developer Internals
 
 - [System Architecture](./internals/architecture.md)
+- [可扩展运行后端设计](./internals/multi-backend-design.md)
+- [多后端开发 TODO](./internals/multi-backend-todo.md)
+- [Docker 后端设计方案](./internals/docker-multi-backend-design.md)
+- [Sandbox Backend Provider Checklist](./internals/backend-provider-checklist.md)
+- [Docker Backend Performance](./internals/docker-backend-performance.md)
 - [Sandbox Network Architecture](./internals/networking.md)
 - [Sandbox Internals and Testing](./internals/sandbox-testing.md)
 - [Template Builder and Testing](./internals/template-builder-testing.md)

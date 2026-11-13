@@ -16,6 +16,7 @@ cargo run --bin server -- --config /path/to/config.toml
 | `runtime_path` | string | `"/run/aenv"` | Base directory for transient namespace and daemon-socket state. Overridden by `AENV_RUNTIME_PATH` |
 | `deps_path` | string | `"$AENV_HOME/deps"` | Root directory for auto-downloaded runtime assets. Overridden by `AENV_DEPS_PATH` |
 | `virtualization_mode` | `"kvm"` or `"pvm"` | `"kvm"` | Virtualization mode for this node. Keep the default unless following the [PVM Deployment](../deployment/pvm.md) guide. Overridden by `AENV_VIRTUALIZATION_MODE` |
+| `enabled_sandbox_backends` | List of backend IDs | `["firecracker"]` | Providers enabled on the node. Use an empty list to skip VM host initialization. Template builds require Firecracker. |
 
 Snapshots and paused sandboxes can only be restored in the mode in which they
 were created.
@@ -31,6 +32,56 @@ Packaged runtime dependency versions and download URLs live in
 `config/deps_manifest.toml`. Only the dependencies for the selected mode are
 installed. User configuration should contain runtime behavior and explicit
 local path overrides, not the default dependency catalog.
+
+## `[docker]`
+
+See [Docker workload deployment and recovery](../deployment/docker-backend.md).
+
+Experimental container runtime for controlled workloads. Enable it with
+`enabled_sandbox_backends = ["docker"]` or
+`enabled_sandbox_backends = ["firecracker", "docker"]`. Send
+`"backend": "docker"` to `POST /sandboxes-cold` to select it. Omitting
+`backend` selects Firecracker on every node.
+
+Docker workloads support `POST /sandboxes/{sandboxID}/freeze` and
+`POST /sandboxes/{sandboxID}/unfreeze`. These operations preserve the
+sandbox ID, process and expiration deadline. The legacy `state` reports
+`paused` while the runtime is frozen or transitioning. Use `runtimeState`
+and `capabilities` to select operations. The legacy pause and resume
+routes retain their Firecracker checkpoint semantics.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `owner` | string | required when enabled | Stable ownership label. Use a unique value per Engine and AgentENV state directory and retain it across service restarts. |
+| `socket` | absolute path | `"/var/run/docker.sock"` | Local socket of the dedicated Engine. The AgentENV runtime user requires socket access. |
+| `network` | string | `"agentenv-isolated"` | Preconfigured internal IPv4 bridge in isolated gateway mode with inter-container communication disabled. |
+| `max_sandboxes` | positive integer | `16` | Maximum owned containers on this node, including frozen containers. |
+| `allowed_images` | list of strings | `[]` | Exact repository references pinned by SHA-256 digest. The running container is pinned to the local Engine image ID. |
+
+Use a dedicated Linux Docker Engine with cgroup v2, seccomp and bridge firewall
+management enabled. Docker 29.1.3 is the tested version. Container creation
+uses the local Engine API and image pulls use the runtime user's Docker CLI
+configuration and credential helpers. Use the envd image recipe at
+`images/docker-sandbox/Dockerfile`
+or a controlled Linux image with the same contract. The image must provide
+`/agentenv/envd`, `/usr/bin/nice`, a `nobody` account and a working directory
+accessible to that account. Image declarations of `VOLUME` are rejected.
+
+The bridge needs a host-side IPv4 address outside the container allocation
+range so the AgentENV process can reach envd and proxy application ports.
+Apply an ingress firewall on the bridge that permits replies to host-initiated
+connections and drops new connections from containers to host services.
+Provision these rules before adding the bridge address and keep them in effect
+across host or Engine restarts. See the
+[Docker verification setup](../internals/multi-backend-todo.md#m4-专用-engine-复验).
+
+Docker cold-start requests require `allowInternetAccess: false`. Custom
+network rules, volumes, attached drives, snapshots, fork, automatic
+pause/resume and disk quotas are outside this configuration's scope. The
+timeout deletes the container. The Engine applies requested CPU and memory
+limits, a 256 PID limit and two 8 MiB JSON log files. Disk usage and quota
+metrics are unavailable. Frozen workloads retain resources and can reconnect
+only while the original Engine, container and process survive.
 
 ## `[firecracker]`
 
