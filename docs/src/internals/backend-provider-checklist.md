@@ -17,6 +17,11 @@
 - Check resource projection, admission, egress, ingress, registry access, and
   least-privilege requirements. Publish readiness after recovery. Keep live
   resource claims during freeze and keep lifecycle events advisory.
+- Implement `SandboxBackend::service_proxy_ip` when the runtime exposes
+  the built-in HTTP and WebSocket proxy. Return `Ok(None)` for a runtime
+  without that proxy. The runtime can still start, pause, resume, freeze,
+  unfreeze and recover according to its declared capabilities. Report an
+  error if a proxy-enabled runtime has no usable address after readiness.
 - Run the provider lifecycle assertions in `src/sandbox/contract.rs` against
   a test runtime. They exercise start/readiness, repeated freeze/thaw
   with stable identity, and repeated stop. Each backend supplies its own
@@ -26,10 +31,12 @@
 ## Paper adaptation for a future full VM
 
 A future full VM can supply its own VMM launch configuration and interaction
-adapter. The reusable lifecycle contract runs without envd, a proxy address,
-or an OverlayBD layer. Optional checkpoint pause can return a provider-owned
-versioned payload. A VM using files for memory and disks can manage their
-lifetime inside the provider until it needs shared repository support.
+adapter. The orchestrator tests register a Mock provider and run cold start,
+fork, checkpoint pause and restart/resume, resident freeze and reconnect,
+and deletion without envd, IPv4, or OverlayBD artifacts. Checkpoint resume
+decodes a versioned Mock payload from disk. A VM using files for memory and
+disks can manage their lifetime inside the provider until it needs shared
+repository support.
 
 The review found these integration boundaries:
 
@@ -37,7 +44,7 @@ The review found these integration boundaries:
 | --- | --- | --- |
 | Cold start and resident state | Registry dispatch and an opaque runtime identity | Add provider registration, options, readiness and recovery implementation |
 | Process and file access | Generic internal command interface. Existing SDK data-plane uses envd protocols | Use a compatible guest agent or add a transport adapter for the public data-plane |
-| Service ingress | The orchestrator currently requires an IPv4 proxy address for launch and restore | Add a provider-resolved endpoint or explicit no-proxy mode before accepting runtimes without an IPv4 route |
+| Service ingress | Providers can opt out of the built-in IPv4 proxy. Proxy requests to a running runtime that opts out receive HTTP 501 | Add a transport adapter to expose service ingress over another transport |
 | Local storage | Providers may manage their own artifacts. Generic local retention currently tracks OverlayBD configs | Add a retention adapter if the provider needs shared cache or repository liveness |
 | Checkpoint pause | Provider-owned payload, version and runtime artifacts | Validate decode and restart against the new VM's private format |
 | Committed snapshot and template | Firecracker manifest v1 and VM/OverlayBD artifact layout | Introduce a provider-owned committed artifact format and route by backend before declaring snapshot or template support |

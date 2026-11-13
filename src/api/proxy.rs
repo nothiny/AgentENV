@@ -76,6 +76,7 @@ enum ProxyRequestError {
     SandboxUnavailable(SandboxId, SandboxState),
     AutoResumeFailed(SandboxId),
     AutoResumeTimedOut(SandboxId),
+    UnsupportedRuntimeProxy(SandboxId),
     MissingRuntimeRoute(SandboxId),
     InvalidUpstreamUri,
     InternalServerError,
@@ -760,6 +761,9 @@ async fn resolve_proxy_request(
             Ok(ProxyLookupResult::Unavailable(state)) => {
                 return Err(ProxyRequestError::SandboxUnavailable(sandbox_id, state))
             }
+            Ok(ProxyLookupResult::Unsupported) => {
+                return Err(ProxyRequestError::UnsupportedRuntimeProxy(sandbox_id))
+            }
             Ok(ProxyLookupResult::RouteMissing) => {
                 return Err(ProxyRequestError::MissingRuntimeRoute(sandbox_id))
             }
@@ -878,6 +882,10 @@ fn proxy_error_response(error: &ProxyRequestError) -> Response<Body> {
         ProxyRequestError::AutoResumeTimedOut(_) => {
             (StatusCode::GATEWAY_TIMEOUT, "sandbox auto-resume timed out")
         }
+        ProxyRequestError::UnsupportedRuntimeProxy(_) => (
+            StatusCode::NOT_IMPLEMENTED,
+            "sandbox backend does not support service proxying",
+        ),
         ProxyRequestError::MissingRuntimeRoute(_) => (
             StatusCode::BAD_GATEWAY,
             "sandbox route is temporarily unavailable",
@@ -901,7 +909,8 @@ fn proxy_error_response(error: &ProxyRequestError) -> Response<Body> {
         | ProxyRequestError::InvalidUpstreamUri => {
             debug!(status = %status, message, "rejecting bad proxy request")
         }
-        ProxyRequestError::SandboxNotFound(sandbox_id) => {
+        ProxyRequestError::SandboxNotFound(sandbox_id)
+        | ProxyRequestError::UnsupportedRuntimeProxy(sandbox_id) => {
             debug!(sandbox_id = %sandbox_id, status = %status, message, "proxy request rejected")
         }
         ProxyRequestError::SandboxUnavailable(sandbox_id, state) => {
@@ -2480,6 +2489,32 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    }
+
+    #[tokio::test]
+    async fn proxy_returns_not_implemented_for_backend_without_service_proxy() {
+        let sandbox_id = SandboxId::new();
+        let api = build_api().await;
+        api.orchestrator()
+            .set_proxy_target_for_test(sandbox_id, None, SandboxState::Running)
+            .await;
+        let response = server::new(api)
+            .oneshot(
+                Request::builder()
+                    .uri("/proxy/health")
+                    .header(SANDBOX_ID_HEADER, sandbox_id.to_string())
+                    .header(TARGET_PORT_HEADER, "8080")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(
+            body,
+            Bytes::from_static(b"sandbox backend does not support service proxying")
+        );
     }
 
     #[tokio::test]

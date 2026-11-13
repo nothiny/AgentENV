@@ -350,8 +350,10 @@ impl SandboxBackend for FirecrackerSandbox {
         FirecrackerSandbox::stop(self).await
     }
 
-    fn host_interaction_ip(&self) -> Option<std::net::Ipv4Addr> {
-        FirecrackerSandbox::host_interaction_ip(self)
+    fn service_proxy_ip(&self) -> Result<Option<std::net::Ipv4Addr>> {
+        self.host_interaction_ip()
+            .map(Some)
+            .context("sandbox missing host interaction IP after start")
     }
 
     fn runtime_info(&self) -> SandboxRuntimeInfo {

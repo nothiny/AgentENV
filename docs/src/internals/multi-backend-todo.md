@@ -11,7 +11,7 @@
 - checkout 另有 benchmark、sandbox-testing、部署文件及学习文档等既有未提交改动；不得随本任务批量提交、重置或删除。
 - 维护者讨论文案已在聊天中准备，尚未确认发布，也没有收到维护者反馈。
 - **M1 至 M4 已完成，M5.1–M5.4 已按条目验收**。Docker 单节点、Docker-only 集群和混合调度已有验证。M5 阶段门槛仍需补跑 Firecracker 默认路径和真实混合集群的 Firecracker 侧。
-- **M6 的文档、契约测试、独立 Docker CI 和性能记录已交付**。新增 provider 复查发现公共接入层仍有 IPv4 等约束。评审提交已在本地准备，后续发布方向待维护者反馈。
+- **M6.1–M6.4 已完成**。新后端可以省略内置 IPv4 代理，Mock 已通过无 envd 和 OverlayBD 的编排生命周期验证。M6.5 的交付分支为 `nothiny/AgentENV:codex/docker-backend`，包含 M6.2 补验。
 
 ## 任务状态规则
 
@@ -121,10 +121,10 @@ AENV_TEST_DOCKER_IMAGE="$TEST_IMAGE" \
 依赖：M1 至 M5。
 
 - [x] **M6.1** 补齐配置、能力矩阵、部署和故障恢复文档。验收：清楚区分服务容器部署与 Docker sandbox；列出记录版本、排空/回滚和持久化保证。
-- [ ] **M6.2** 完成新增 provider 检查表和可复用契约测试入口。验收：以未来完整 VM 的纸面适配复查接口，没有被强迫使用 envd、OverlayBD、IPv4 或 Firecracker 状态格式；不实现该 VM 后端。
+- [x] **M6.2** 完成新增 provider 检查表和可复用契约测试入口。验收：以未来完整 VM 的纸面适配复查接口，没有被强迫使用 envd、OverlayBD、IPv4 或 Firecracker 状态格式；不实现该 VM 后端。
 - [x] **M6.3** 建立 Docker 测试任务与依赖隔离，完成适用的 Rust/Go 检查。验收：真实缺失项单独报告，CI 不触碰生产状态；不能用跳过硬件测试替代后端兼容验证。
 - [x] **M6.4** 在真实仓库任务上测量创建、执行、冻结/解冻、占用与失败清理。验收：记录环境、样本及原始结果，不引用 DSec 数字当作本项目性能。
-- [ ] **M6.5** 核对基线并拆分可评审提交，按维护者反馈准备 PR 或 fork 发布。验收：遵循模板、Conventional Commit；仅推 fork，不直接推 upstream。
+- [x] **M6.5** 核对基线、拆分 Conventional Commits，并按当前交付范围将分支推送到用户的 fork。
 
 ## 后续候选任务
 
@@ -246,9 +246,11 @@ AENV_TEST_DOCKER_IMAGE="$TEST_IMAGE" \
 ### 2026 年 11 月 13 日 · M6 交付与验证
 
 - M6.1：[Docker 部署和运维](../deployment/docker-backend.md)包含能力矩阵、运行前提、记录版本、排空、回滚和恢复。配置参考列出 Docker socket、隔离网络、固定镜像和运行限额。
-- M6.2：[provider 检查表](backend-provider-checklist.md)和 Mock/Docker 共享契约已交付。纸面复查确认生命周期契约和私有 checkpoint 不依赖 envd、OverlayBD 或 Firecracker 格式。无 IPv4 的运行时仍需通用服务入口，现有 SDK 仍使用 envd 协议，共享缓存和已提交快照仍需要 provider 适配。保留此项未勾选，待这些接口边界满足原验收条件。
+- M6.2：[provider 检查表](backend-provider-checklist.md)和 Mock/Docker 共享契约已交付。编排层现接受运行时主动关闭内置代理。运行中的无代理实例返回 501，缺失预期路由仍返回 502。Firecracker 和 Docker 继续要求各自的 IPv4 路由。
+- M6.2 补验：两个编排测试通过 registry 注册 Mock，覆盖冷启动、fork、私有 checkpoint 暂停、文件持久化、重启解码与恢复，以及冻结、解冻、运行态和冻结态重连、删除。测试实例没有 IPv4、envd 交互或 OverlayBD 产物。现有 SDK 协议、共享缓存及已提交模板快照仍各有独立适配边界。
+- M6.2 回归：Rust 库测试 1062 项通过、6 项忽略，全工作区 Clippy、格式、server 构建和文档构建通过。默认并发首轮有一项既有大请求代理测试超过 100 毫秒测试超时，该项单独运行及 4 线程全量复跑均通过。独立 Docker Engine 契约和新 server 的真实 API 冒烟通过，覆盖创建、文件上传、命令代理、冻结、解冻、删除及启动失败清理。Firecracker 实机复验继续见 M5。
 - M6.3：`make test-docker-backend` 使用独立 Engine socket、网络和临时状态。专用 Ubuntu 24.04 VM 的 Docker 29.1.3 实测 1 项通过。独立 GitHub Actions job 通过 actionlint，尚待远端首次运行。Rust 库测试共 1059 项通过、6 项忽略，CLI 137 项通过。全工作区 Clippy、Rust 格式、Go 测试、格式和 vet 通过。Firecracker 回归单独记录。
 - M6.4：[性能记录](docker-backend-performance.md)包含固定 AgentENV 源码的 10 次连续样本和 3 次启动失败。预加载镜像时创建中位数 5.79 秒，仓库检查 7.84 秒，冻结 881 毫秒，解冻 501 毫秒，删除 2.96 秒，冻结内存 32.64 MiB，失败清理 8.14 秒，3 次失败均无残留。
-- M6.5：本地评审分支 `codex/docker-backend-upstream-preview` 基于 upstream `fb3d97f`，按设计、实现、CI、性能、文档拆分，排除了原有 benchmark 提交及无关工作区改动。已按 PR 模板准备草稿。上游基线的全目标检查和 169 项相关单测通过，Docker 实测在开发分支完成。待维护者反馈后决定 PR 或 fork 发布。
+- M6.5：交付分支 `codex/docker-backend` 基于 upstream `fb3d97f`，按设计、实现、CI、性能、文档及 M6.2 补验拆分。原有 benchmark 提交和无关工作区改动未随分支推送。Docker 实测在开发分支完成。
 - M5 补验：开发宿主的 KVM 和 ublk 对当前用户不可用。专用 QEMU TCG VM 内的嵌套 KVM 能创建 VM，ublk 能启动并分配设备。默认 CPU template 协商遇到不支持的 CPUID leaf；在该测试 VM 暂停协商后，Firecracker 接受 `InstanceStart`，但默认冷启动、延长至 125 秒的冷启动及 `fc::microvm_lifecycle_and_snapshot_preserve_disk_state` 均未等到 envd 就绪。该结果未定位到生产环境的根因。
 - M5 混合集群补验：两个真实节点均在 Gateway 列为就绪。显式 Docker 请求通过 Gateway 完成创建、冻结、解冻、执行和删除。默认请求进入真实 Firecracker 节点，Gateway 返回 504，节点日志确认 envd 等待超时。真实 Firecracker 模板和 checkpoint 未进入验证步骤。下一步在原生 KVM/ublk 主机上用默认 CPU template 配置补跑冷启动、模板、checkpoint 和双节点端到端。

@@ -268,11 +268,11 @@ async fn real_docker_envd_resumes_the_same_process() -> Result<()> {
             )
             .await?;
         ensure!(!logs.is_empty(), "Docker envd logs missing");
-        let envd = super::super::envd::EnvdInstance::new(
-            format!("http://{}:49983", runtime.host_interaction_ip().unwrap()),
-            Some(token.clone()),
-        );
-        let base = format!("http://{}:49983", runtime.host_interaction_ip().unwrap());
+        let ip = runtime
+            .service_proxy_ip()?
+            .context("missing Docker proxy IP")?;
+        let base = format!("http://{ip}:49983");
+        let envd = super::super::envd::EnvdInstance::new(base.clone(), Some(token.clone()));
         let http = reqwest::Client::builder().no_proxy().build()?;
         let files = format!("{base}/files?path=/tmp/m4-upload");
         http.post(&files)

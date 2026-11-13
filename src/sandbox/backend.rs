@@ -305,9 +305,11 @@ pub trait SandboxBackend: Send + 'static {
     /// Idempotent: calling `stop` more than once must not return an error.
     async fn stop(&mut self) -> Result<()>;
 
-    /// Obtain the IP address that the sandbox can use to interact with the host.
-    fn host_interaction_ip(&self) -> Option<std::net::Ipv4Addr> {
-        None
+    /// Return the address for the built-in HTTP and WebSocket proxy.
+    /// Providers without this proxy return `Ok(None)`. Providers that expose
+    /// it must return an error if their ready runtime has no usable address.
+    fn service_proxy_ip(&self) -> Result<Option<std::net::Ipv4Addr>> {
+        Ok(None)
     }
 
     /// Return runtime facts that are only known after the backend has started.

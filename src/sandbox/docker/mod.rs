@@ -723,8 +723,10 @@ impl SandboxBackend for DockerSandbox {
             Err(error) => Err(error),
         }
     }
-    fn host_interaction_ip(&self) -> Option<Ipv4Addr> {
+    fn service_proxy_ip(&self) -> Result<Option<Ipv4Addr>> {
         self.ip
+            .map(Some)
+            .context("sandbox missing host interaction IP after start")
     }
     fn runtime_info(&self) -> SandboxRuntimeInfo {
         SandboxRuntimeInfo::default()

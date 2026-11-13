@@ -143,7 +143,7 @@ trait SandboxRuntime: Send {
 
 `EnvdApi` 当前主要提供 metrics/logs，不能只重命名该 trait 就宣称命令和文件协议已经解耦。需要逐个梳理 envd client、代理和调用方。对尚未迁移的路径保留明确 adapter，不能为任意后端提供错误的“原生兼容”承诺。
 
-交互通道可能由 IP、Unix socket、vsock 或内部 relay 实现；传输由 adapter 封装。服务端口代理属于独立能力，当前 IPv4 ProxyTarget 作为一个具体实现保留。仅支持 socket 的后端可以不提供任意端口代理；需要支持时再增加经过验证的 relay，不提前实现所有传输类型。
+交互通道可能由 IP、Unix socket、vsock 或内部 relay 实现，传输由 adapter 封装。服务端口代理独立于运行时生命周期。当前内置 HTTP 和 WebSocket 代理使用 IPv4。后端可以通过 `service_proxy_ip` 返回 `Ok(None)` 来省略代理，运行中的实例收到代理请求时返回 HTTP 501。选择接入内置代理的后端在就绪后必须提供可用地址。
 
 路由及客户端绑定 `sandboxInstanceId` 或运行代次，避免 IP 复用后访问另一个实例。重建、重连、解冻时验证身份和地址，旧代次客户端必须失效。token 不写入通用恢复 payload，通过既有身份和安全凭据机制重建或重新签发。
 

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::{sync::Mutex, thread};
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use tokio::time::sleep;
 
@@ -32,6 +32,27 @@ pub struct MockSnapshot;
 impl PausedSandboxState for MockSnapshot {
     fn encode(&self) -> Result<serde_json::Value> {
         Ok(serde_json::json!({}))
+    }
+
+    fn runtime_artifacts(&self) -> RuntimeArtifactSet {
+        RuntimeArtifactSet::empty()
+    }
+}
+
+#[derive(Debug)]
+struct MockCheckpoint;
+
+impl PausedSandboxState for MockCheckpoint {
+    fn backend(&self) -> &str {
+        "mock"
+    }
+
+    fn schema_version(&self) -> u32 {
+        2
+    }
+
+    fn encode(&self) -> Result<serde_json::Value> {
+        Ok(serde_json::json!({"mockCheckpoint": true}))
     }
 
     fn runtime_artifacts(&self) -> RuntimeArtifactSet {
@@ -83,6 +104,8 @@ pub struct MockBehavior {
     update_network_calls: AtomicUsize,
     resident: Option<(super::ResidentIdentity, Mutex<super::ResidentStatus>)>,
     disabled_capabilities: Vec<crate::sandbox::BackendCapability>,
+    service_proxy_disabled: bool,
+    private_checkpoint: bool,
 }
 
 impl MockBehavior {
@@ -115,6 +138,16 @@ impl MockBehavior {
             disabled_capabilities,
             ..Self::default()
         }
+    }
+
+    pub fn without_service_proxy(mut self) -> Self {
+        self.service_proxy_disabled = true;
+        self
+    }
+
+    pub fn with_private_checkpoint(mut self) -> Self {
+        self.private_checkpoint = true;
+        self
     }
 
     pub fn push_action(&self, operation: MockOperation, action: MockAction) {
@@ -333,8 +366,13 @@ impl SandboxBackend for MockSandboxBackend {
         Ok(())
     }
 
-    fn host_interaction_ip(&self) -> Option<std::net::Ipv4Addr> {
+    fn service_proxy_ip(&self) -> Result<Option<std::net::Ipv4Addr>> {
+        if self.behavior.service_proxy_disabled {
+            return Ok(None);
+        }
         self.host_ip
+            .map(Some)
+            .context("sandbox missing host interaction IP after start")
     }
 
     fn runtime_info(&self) -> SandboxRuntimeInfo {
@@ -450,7 +488,11 @@ impl PauseCapability for MockSandboxBackend {
             }
             return Err(pause_err);
         }
-        Ok(Arc::new(MockSnapshot))
+        if self.behavior.private_checkpoint {
+            Ok(Arc::new(MockCheckpoint))
+        } else {
+            Ok(Arc::new(MockSnapshot))
+        }
     }
 
     async fn perform_resume(&mut self) -> Result<()> {
@@ -626,9 +668,15 @@ impl SandboxBackendFactory for MockBackendFactory {
     fn build_from_paused_state(
         &self,
         _sandbox_id: crate::types::SandboxId,
-        _state: &dyn PausedSandboxState,
+        state: &dyn PausedSandboxState,
         _envd_access_token: Option<super::EnvdAccessToken>,
     ) -> Result<Box<dyn SandboxBackend>> {
+        if self.behavior.private_checkpoint {
+            anyhow::ensure!(
+                state.downcast_ref::<MockCheckpoint>().is_some(),
+                "expected a private mock checkpoint"
+            );
+        }
         self.behavior.apply_sync(MockOperation::BuildFromSnapshot)?;
         Ok(Box::new(MockSandboxBackend::new_with_host_ip(
             Arc::clone(&self.behavior),
@@ -642,5 +690,29 @@ impl SandboxBackendFactory for MockBackendFactory {
         _state: serde_json::Value,
     ) -> Result<Arc<dyn PausedSandboxState>> {
         Ok(Arc::new(MockSnapshot))
+    }
+
+    fn decode_checkpoint(
+        &self,
+        backend: &str,
+        version: u32,
+        root: std::path::PathBuf,
+        payload: serde_json::Value,
+    ) -> Result<Arc<dyn PausedSandboxState>> {
+        if self.behavior.private_checkpoint {
+            let checkpoint = MockCheckpoint;
+            anyhow::ensure!(
+                backend == checkpoint.backend()
+                    && version == checkpoint.schema_version()
+                    && payload == checkpoint.encode()?,
+                "invalid private mock checkpoint"
+            );
+            return Ok(Arc::new(checkpoint));
+        }
+        anyhow::ensure!(
+            backend == crate::snapshot::FIRECRACKER_BACKEND && version == 1,
+            "unsupported checkpoint backend or schema"
+        );
+        self.decode_paused_state(root, payload)
     }
 }

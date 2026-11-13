@@ -32,9 +32,9 @@ use crate::sandbox::mock::{
     MockAction, MockBackendFactory, MockBehavior, MockOperation, MockSandboxBackend, MockSnapshot,
 };
 use crate::sandbox::{
-    BaseSandboxNetworkPolicy, PausedSandboxState, RuntimeArtifactSet, SandboxLaunchConfig,
-    SandboxLogEntry, SandboxMetric, SandboxNetworkEgressPolicy, SandboxNetworkPolicy,
-    SandboxRuntimeInfo,
+    BackendAvailability, BackendId, BackendOptions, BackendRegistry, BaseSandboxNetworkPolicy,
+    PausedSandboxState, RuntimeArtifactSet, SandboxLaunchConfig, SandboxLogEntry, SandboxMetric,
+    SandboxNetworkEgressPolicy, SandboxNetworkPolicy, SandboxRuntimeInfo,
 };
 use crate::snapshot::RunnableSnapshot;
 use crate::types::{ImageConfigs, SandboxId, SandboxResources};
@@ -875,6 +875,7 @@ where
         ProxyLookupResult::NotFound
         | ProxyLookupResult::Paused { .. }
         | ProxyLookupResult::Unavailable(_)
+        | ProxyLookupResult::Unsupported
         | ProxyLookupResult::RouteMissing => None,
     })
 }
@@ -934,7 +935,7 @@ async fn proxy_target_for_only_returns_running_routes() {
     let target = ProxyTarget::new(Ipv4Addr::new(10, 11, 0, 42));
 
     orchestrator
-        .upsert_proxy_route(sandbox_id, target.clone())
+        .upsert_proxy_route(sandbox_id, Some(target.clone()))
         .await;
     assert_eq!(
         proxy_target_for(&orchestrator, &sandbox_id).await.unwrap(),
@@ -949,7 +950,7 @@ async fn restore_proxy_route_republishes_running_target() {
     let target = ProxyTarget::new(Ipv4Addr::new(10, 11, 0, 77));
 
     orchestrator
-        .upsert_proxy_route(sandbox_id, target.clone())
+        .upsert_proxy_route(sandbox_id, Some(target.clone()))
         .await;
 
     let (_, removed) = orchestrator
@@ -1085,7 +1086,7 @@ async fn stale_handle_cannot_republish_running_proxy_route() {
         .upsert_proxy_route_if_current_handle(
             sandbox_id,
             &stale_handle,
-            ProxyTarget::new(Ipv4Addr::new(10, 11, 0, 99)),
+            Some(ProxyTarget::new(Ipv4Addr::new(10, 11, 0, 99))),
         )
         .await;
 
@@ -1124,7 +1125,7 @@ async fn cleanup_failed_launch_does_not_remove_replacement_runtime_state() {
         .await
         .insert(sandbox_id, replacement_handle.clone());
     orchestrator
-        .upsert_proxy_route(sandbox_id, replacement_target.clone())
+        .upsert_proxy_route(sandbox_id, Some(replacement_target.clone()))
         .await;
 
     orchestrator
@@ -1183,6 +1184,123 @@ fn create_request(
         auto_resume: false,
         secure: false,
     }
+}
+
+fn proxyless_mock_registry(behavior: Arc<MockBehavior>) -> BackendRegistry {
+    let mut registry = BackendRegistry::default();
+    registry
+        .register(
+            BackendId::new("mock").unwrap(),
+            BackendAvailability::Ready,
+            MockBackendFactory::with_behavior_and_host_ip(behavior, None),
+        )
+        .unwrap();
+    registry
+}
+
+fn proxyless_mock_request(timeout_action: SandboxTimeoutAction) -> CreateSandboxRequest {
+    let mut request = create_request(Some(60), &[]);
+    request.source = SandboxLaunchSource::Image {
+        image_ref: "mock:local".into(),
+        backend_options: Some(BackendOptions {
+            backend: "mock".into(),
+            version: 1,
+            settings: json!({}),
+        }),
+        context: Default::default(),
+        resources: None,
+        image_configs: Box::default(),
+    };
+    request.timeout_action = timeout_action;
+    request
+}
+
+#[tokio::test]
+async fn proxyless_backend_cold_start_fork_and_private_checkpoint_lifecycle() -> anyhow::Result<()>
+{
+    setup();
+    let directory = TempDir::new()?;
+    let behavior = Arc::new(
+        MockBehavior::new()
+            .without_service_proxy()
+            .with_private_checkpoint(),
+    );
+    let persister = || FileBackedSandboxPersister::new_for_test(directory.path().to_path_buf());
+    let orchestrator = make_orchestrator_without_background_with_factory_and_persister(
+        InMemoryMetadataStore::new(),
+        proxyless_mock_registry(behavior.clone()),
+        persister(),
+    );
+    let created = orchestrator
+        .create_sandbox(proxyless_mock_request(SandboxTimeoutAction::Pause))
+        .await?;
+    let id = created.id;
+    assert_eq!(created.backend, "mock");
+    assert_eq!(created.state, SandboxState::Running);
+    assert!(created.image_configs.is_empty());
+    {
+        let handle = orchestrator.sandboxes.read().await[&id].clone();
+        let runtime = handle.lock().await;
+        assert!(runtime.interaction().is_none());
+        assert!(runtime.startup_artifacts().is_empty());
+        assert!(runtime.runtime_info().runtime_artifacts.is_empty());
+    }
+    assert_eq!(
+        orchestrator.proxy_lookup_for(&id).await?,
+        ProxyLookupResult::Unsupported
+    );
+    let child = orchestrator
+        .fork_sandbox(id, 1, NewTimeout::Set(Duration::from_secs(60)))
+        .await?
+        .pop()
+        .expect("one fork result")?;
+    assert_eq!(child.state, SandboxState::Running);
+    assert_eq!(
+        orchestrator.proxy_lookup_for(&child.id).await?,
+        ProxyLookupResult::Unsupported
+    );
+    orchestrator.delete_sandbox(child.id).await?;
+
+    orchestrator.pause_sandbox(id).await?;
+    assert_proxy_paused(&orchestrator, &id).await?;
+    assert!(orchestrator.sandboxes.read().await.is_empty());
+    drop(orchestrator);
+
+    let restarted = Orchestrator::new_inner(
+        InMemoryMetadataStore::new(),
+        proxyless_mock_registry(behavior),
+        persister(),
+        test_runtime_image_refs(),
+    )
+    .await?;
+    let paused = restarted.get_sandbox(&id).await?.unwrap();
+    let checkpoint = paused.paused_state.unwrap();
+    assert_eq!(paused.backend, "mock");
+    assert_eq!(checkpoint.backend(), "mock");
+    assert_eq!(checkpoint.schema_version(), 2);
+    assert_eq!(checkpoint.encode()?, json!({"mockCheckpoint": true}));
+    assert!(checkpoint.runtime_artifacts().is_empty());
+
+    restarted
+        .resume_sandbox(id, NewTimeout::Set(Duration::from_secs(60)))
+        .await?;
+    assert_eq!(
+        restarted.get_sandbox(&id).await?.unwrap().state,
+        SandboxState::Running
+    );
+    assert_eq!(
+        restarted.proxy_lookup_for(&id).await?,
+        ProxyLookupResult::Unsupported
+    );
+    assert!(restarted
+        .persister
+        .load_all(&restarted.factory)
+        .await?
+        .is_empty());
+    restarted.delete_sandbox(id).await?;
+    assert_proxy_not_found(&restarted, &id).await?;
+    restarted.shutdown().await?;
+    Ok(())
 }
 
 fn write_local_commit_image_config(path: &Path, file: &Path, digest: &str, size: u64) {
@@ -6036,7 +6154,7 @@ async fn add_metrics_runtime(
     );
     orchestrator.proxy_routes.write().await.upsert(
         id,
-        ProxyTarget::new(std::net::Ipv4Addr::LOCALHOST),
+        Some(ProxyTarget::new(std::net::Ipv4Addr::LOCALHOST)),
         1,
     );
 }
@@ -6096,7 +6214,7 @@ async fn sandbox_metrics_history_latest_pause_generation_and_retention() {
     orchestrator.store.update(metadata).await.unwrap();
     orchestrator.proxy_routes.write().await.upsert(
         id,
-        ProxyTarget::new(std::net::Ipv4Addr::LOCALHOST),
+        Some(ProxyTarget::new(std::net::Ipv4Addr::LOCALHOST)),
         2,
     );
     assert!(orchestrator
@@ -6167,7 +6285,7 @@ async fn sandbox_metrics_collects_without_holding_runtime_lock_and_discards_old_
     );
     orchestrator.proxy_routes.write().await.upsert(
         id,
-        ProxyTarget::new(std::net::Ipv4Addr::LOCALHOST),
+        Some(ProxyTarget::new(std::net::Ipv4Addr::LOCALHOST)),
         2,
     );
     release.notify_one();
@@ -6333,6 +6451,84 @@ async fn sandbox_logs_filters_inherited_history_and_does_not_hold_runtime_lock()
     );
     release.notify_one();
     assert!(task.await.unwrap()?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn proxyless_resident_backend_freezes_reconnects_and_deletes() -> anyhow::Result<()> {
+    setup();
+    let directory = TempDir::new()?;
+    let behavior = Arc::new(MockBehavior::resident().without_service_proxy());
+    let persister = || FileBackedSandboxPersister::new_for_test(directory.path().to_path_buf());
+    let start = || {
+        Orchestrator::new_inner(
+            InMemoryMetadataStore::new(),
+            proxyless_mock_registry(behavior.clone()),
+            persister(),
+            test_runtime_image_refs(),
+        )
+    };
+    let orchestrator = start().await?;
+    let created = orchestrator
+        .create_sandbox(proxyless_mock_request(SandboxTimeoutAction::Delete))
+        .await?;
+    let id = created.id;
+    let identity = orchestrator.persister.load_residents().await?[0]
+        .identity
+        .clone();
+    assert_eq!(
+        orchestrator.proxy_lookup_for(&id).await?,
+        ProxyLookupResult::Unsupported
+    );
+    orchestrator.freeze_sandbox(id).await?;
+    assert_eq!(
+        orchestrator.proxy_lookup_for(&id).await?,
+        ProxyLookupResult::Unavailable(SandboxState::Frozen)
+    );
+    orchestrator.unfreeze_sandbox(id).await?;
+    assert_eq!(
+        orchestrator.proxy_lookup_for(&id).await?,
+        ProxyLookupResult::Unsupported
+    );
+
+    // Recover a live runtime and publish its proxy opt-out during startup.
+    drop(orchestrator);
+    let restarted = start().await?;
+    assert_eq!(
+        restarted.proxy_lookup_for(&id).await?,
+        ProxyLookupResult::Unsupported
+    );
+    assert_eq!(
+        restarted.get_sandbox(&id).await?.unwrap().expires_at,
+        created.expires_at
+    );
+    assert_eq!(
+        restarted.persister.load_residents().await?[0].identity,
+        identity
+    );
+    restarted.shutdown().await?;
+    assert_eq!(behavior.stop_calls(), 0);
+    drop(restarted);
+
+    let restarted = start().await?;
+    assert_eq!(
+        restarted.proxy_lookup_for(&id).await?,
+        ProxyLookupResult::Unavailable(SandboxState::Frozen)
+    );
+    restarted.unfreeze_sandbox(id).await?;
+    assert_eq!(
+        restarted.proxy_lookup_for(&id).await?,
+        ProxyLookupResult::Unsupported
+    );
+    assert_eq!(
+        restarted.persister.load_residents().await?[0].identity,
+        identity
+    );
+    restarted.delete_sandbox(id).await?;
+    assert_proxy_not_found(&restarted, &id).await?;
+    assert!(restarted.persister.load_residents().await?.is_empty());
+    assert_eq!(behavior.stop_calls(), 1);
+    restarted.shutdown().await?;
     Ok(())
 }
 

@@ -47,8 +47,9 @@ async fn contract_accepts_runtime_without_envd_or_ipv4() -> Result<()> {
     use crate::sandbox::mock::{MockBackendFactory, MockBehavior};
     use crate::sandbox::{FreshSandboxBuildSpec, SandboxBackendFactory, SandboxLaunchConfig};
 
-    let factory =
-        MockBackendFactory::with_behavior_and_host_ip(Arc::new(MockBehavior::resident()), None);
+    let factory = MockBackendFactory::with_behavior(Arc::new(
+        MockBehavior::resident().without_service_proxy(),
+    ));
     let mut runtime = factory.build(
         FreshSandboxBuildSpec {
             context: Default::default(),
@@ -58,7 +59,7 @@ async fn contract_accepts_runtime_without_envd_or_ipv4() -> Result<()> {
         SandboxLaunchConfig::default(),
     )?;
     assert!(runtime.interaction().is_none());
-    assert!(runtime.host_interaction_ip().is_none());
+    assert!(runtime.service_proxy_ip()?.is_none());
     assert!(runtime.startup_artifacts().is_empty());
     start_ready(runtime.as_mut()).await?;
     set_resident_state(runtime.as_mut(), true).await?;

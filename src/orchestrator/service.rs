@@ -1003,7 +1003,10 @@ where
                 version = route.version(),
                 "resolved running proxy target from runtime table"
             );
-            return Ok(ProxyLookupResult::Ready(route.target().clone()));
+            return Ok(match route.target() {
+                Some(target) => ProxyLookupResult::Ready(target.clone()),
+                None => ProxyLookupResult::Unsupported,
+            });
         }
 
         let metadata = self.store.get(sandbox_id).await?;
@@ -3220,19 +3223,14 @@ where
         true
     }
 
-    fn proxy_target_from_sandbox(sandbox: &dyn SandboxBackend) -> Result<ProxyTarget> {
+    fn proxy_target_from_sandbox(sandbox: &dyn SandboxBackend) -> Result<Option<ProxyTarget>> {
         sandbox
-            .host_interaction_ip()
-            .map(ProxyTarget::new)
-            .ok_or_else(|| {
-                warn!("sandbox started without an interaction IP");
-                OrchestratorError::InternalError(
-                    "sandbox missing host interaction IP after start".to_string(),
-                )
-            })
+            .service_proxy_ip()
+            .map(|address| address.map(ProxyTarget::new))
+            .map_err(|error| OrchestratorError::InternalError(format!("{error:#}")))
     }
 
-    async fn upsert_proxy_route(&self, sandbox_id: SandboxId, target: ProxyTarget) {
+    async fn upsert_proxy_route(&self, sandbox_id: SandboxId, target: Option<ProxyTarget>) {
         let version = self
             .next_proxy_route_version
             .fetch_add(1, Ordering::Relaxed);
@@ -3244,7 +3242,7 @@ where
         debug!(
             version = route.version(),
             updated_at = ?route.updated_at(),
-            host_interaction_ip = %route.target().ip,
+            service_proxy_ip = ?route.target().map(|target| target.ip),
             "updated runtime proxy route"
         );
     }
@@ -3253,7 +3251,7 @@ where
         &self,
         sandbox_id: SandboxId,
         handle: &SandboxHandle,
-        target: ProxyTarget,
+        target: Option<ProxyTarget>,
     ) -> bool {
         // Keep the lock order aligned with detach_sandbox_handle_and_route:
         // sandboxes first, then proxy_routes.
@@ -3279,7 +3277,7 @@ where
         debug!(
             version = route.version(),
             updated_at = ?route.updated_at(),
-            host_interaction_ip = %route.target().ip,
+            service_proxy_ip = ?route.target().map(|target| target.ip),
             "updated runtime proxy route"
         );
         true
@@ -3289,7 +3287,7 @@ where
         let Some(route) = route else {
             return;
         };
-        self.upsert_proxy_route(sandbox_id, route.target().clone())
+        self.upsert_proxy_route(sandbox_id, route.target().cloned())
             .await;
     }
 
@@ -3524,7 +3522,7 @@ where
     pub(crate) async fn set_proxy_target_for_test(
         &self,
         sandbox_id: SandboxId,
-        target: ProxyTarget,
+        target: impl Into<Option<ProxyTarget>>,
         state: SandboxState,
     ) {
         self.set_metadata_state_for_test(sandbox_id, state)
@@ -3532,7 +3530,7 @@ where
             .expect("seed proxy metadata state for test");
 
         if state == SandboxState::Running {
-            self.upsert_proxy_route(sandbox_id, target).await;
+            self.upsert_proxy_route(sandbox_id, target.into()).await;
         } else {
             let _ = self.proxy_routes.write().await.remove(&sandbox_id);
         }
