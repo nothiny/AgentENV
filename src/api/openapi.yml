@@ -185,6 +185,25 @@ components:
         type: string
         description: Metadata of the sandbox
 
+    SandboxCapability:
+      type: string
+      enum: [pause, snapshot, fork, volumes, freeze]
+
+    SandboxRuntimeState:
+      type: string
+      enum: [creating, running, pausing, paused, resuming, snapshotting, forking, killing, freezing, frozen, unfreezing]
+
+    ReadySandboxBackend:
+      type: object
+      required: [backend, capabilities]
+      properties:
+        backend:
+          type: string
+        capabilities:
+          type: array
+          items:
+            $ref: "#/components/schemas/SandboxCapability"
+
     SandboxState:
       type: string
       description: State of the sandbox
@@ -492,6 +511,15 @@ components:
         - clientID
         - envdVersion
       properties:
+        backend:
+          type: string
+          description: Runtime backend of the sandbox.
+        capabilities:
+          type: array
+          items:
+            $ref: "#/components/schemas/SandboxCapability"
+        runtimeState:
+          $ref: "#/components/schemas/SandboxRuntimeState"
         templateID:
           type: string
           description: Identifier of the template from which is the sandbox created
@@ -532,6 +560,15 @@ components:
         - state
         - envdVersion
       properties:
+        backend:
+          type: string
+          description: Runtime backend of the sandbox.
+        capabilities:
+          type: array
+          items:
+            $ref: "#/components/schemas/SandboxCapability"
+        runtimeState:
+          $ref: "#/components/schemas/SandboxRuntimeState"
         templateID:
           type: string
           description: Identifier of the template from which is the sandbox created
@@ -598,6 +635,15 @@ components:
         - state
         - envdVersion
       properties:
+        backend:
+          type: string
+          description: Runtime backend of the sandbox.
+        capabilities:
+          type: array
+          items:
+            $ref: "#/components/schemas/SandboxCapability"
+        runtimeState:
+          $ref: "#/components/schemas/SandboxRuntimeState"
         templateID:
           type: string
           description: Identifier of the template from which is the sandbox created
@@ -648,6 +694,10 @@ components:
       required:
         - templateID
       properties:
+        backend:
+          type: string
+          description: Optional backend assertion. The selected template must have been created by this backend.
+          example: firecracker
         templateID:
           type: string
           description: >
@@ -700,6 +750,10 @@ components:
       required:
         - templateID
       properties:
+        backend:
+          type: string
+          description: Optional backend assertion. The selected template must have been created by this backend.
+          example: firecracker
         templateID:
           type: string
           description: Identifier of the required template
@@ -761,6 +815,10 @@ components:
       required:
         - image
       properties:
+        backend:
+          type: string
+          description: Runtime backend to select. Omission selects Firecracker.
+          example: docker
         image:
           type: string
           description: >
@@ -1527,6 +1585,11 @@ components:
         - commit
         - machineInfo
       properties:
+        readySandboxBackends:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReadySandboxBackend"
+          description: Ready runtime backends. An empty list means no backend is ready.
         version:
           type: string
           description: Version of the orchestrator
@@ -1636,6 +1699,13 @@ components:
         message:
           type: string
           description: Error
+        errorCode:
+          type: string
+          description: Machine-readable error identifier when available.
+        backend:
+          type: string
+        operation:
+          type: string
 
     Volume:
       type: object
@@ -1784,6 +1854,12 @@ paths:
           $ref: "#/components/responses/400"
         "409":
           $ref: "#/components/responses/409"
+        "503":
+          description: Requested runtime backend unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/500"
 
@@ -1825,6 +1901,12 @@ paths:
           $ref: "#/components/responses/400"
         "409":
           $ref: "#/components/responses/409"
+        "503":
+          description: Requested runtime backend unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/500"
 
@@ -1934,6 +2016,12 @@ paths:
           $ref: "#/components/responses/400"
         "409":
           $ref: "#/components/responses/409"
+        "503":
+          description: Requested runtime backend unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/500"
     get:
@@ -2212,6 +2300,12 @@ paths:
           $ref: "#/components/responses/404"
         "401":
           $ref: "#/components/responses/401"
+        "501":
+          description: Operation unsupported by the sandbox backend
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/500"
 
@@ -2250,6 +2344,86 @@ paths:
           $ref: "#/components/responses/400"
         "401":
           $ref: "#/components/responses/401"
+        "501":
+          description: Operation unsupported by the sandbox backend
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/500"
+
+  /sandboxes/{sandboxID}/freeze:
+    post:
+      summary: Freeze sandbox
+      description: Suspend the current runtime in place. The sandbox retains its resources, identity, and expiration deadline.
+      tags: [sandboxes]
+      security:
+        - ApiKeyAuth: []
+        - AuthProviderBearerAuth: []
+          AuthProviderTeamAuth: []
+        - AdminApiKeyAuth: []
+          AdminTeamAuth: []
+      parameters:
+        - $ref: "#/components/parameters/sandboxID"
+      responses:
+        "204":
+          description: Sandbox state updated
+        "401":
+          $ref: "#/components/responses/401"
+        "404":
+          $ref: "#/components/responses/404"
+        "409":
+          $ref: "#/components/responses/409"
+        "501":
+          description: Operation unsupported by the sandbox backend
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: Runtime backend unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/500"
+
+  /sandboxes/{sandboxID}/unfreeze:
+    post:
+      summary: Unfreeze sandbox
+      description: Continue the same frozen runtime without changing its expiration deadline.
+      tags: [sandboxes]
+      security:
+        - ApiKeyAuth: []
+        - AuthProviderBearerAuth: []
+          AuthProviderTeamAuth: []
+        - AdminApiKeyAuth: []
+          AdminTeamAuth: []
+      parameters:
+        - $ref: "#/components/parameters/sandboxID"
+      responses:
+        "204":
+          description: Sandbox state updated
+        "401":
+          $ref: "#/components/responses/401"
+        "404":
+          $ref: "#/components/responses/404"
+        "409":
+          $ref: "#/components/responses/409"
+        "501":
+          description: Operation unsupported by the sandbox backend
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: Runtime backend unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/500"
 
@@ -2298,6 +2472,12 @@ paths:
           $ref: "#/components/responses/404"
         "401":
           $ref: "#/components/responses/401"
+        "501":
+          description: Operation unsupported by the sandbox backend
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/500"
 
@@ -2449,6 +2629,12 @@ paths:
           $ref: "#/components/responses/404"
         "409":
           $ref: "#/components/responses/409"
+        "501":
+          description: Operation unsupported by the sandbox backend
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/500"
 
@@ -2477,6 +2663,12 @@ paths:
           $ref: "#/components/responses/401"
         "404":
           $ref: "#/components/responses/404"
+        "501":
+          description: Operation unsupported by the sandbox backend
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/500"
     patch:
@@ -2524,6 +2716,12 @@ paths:
           $ref: "#/components/responses/404"
         "409":
           $ref: "#/components/responses/409"
+        "501":
+          description: Operation unsupported by the sandbox backend
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/500"
 
@@ -2587,6 +2785,12 @@ paths:
           $ref: "#/components/responses/401"
         "404":
           $ref: "#/components/responses/404"
+        "501":
+          description: Operation unsupported by the sandbox backend
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/500"
 

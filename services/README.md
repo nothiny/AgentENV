@@ -168,11 +168,29 @@ If this ever becomes observable in practice, the tracked follow-up is a store-le
 
 The strategy interface receives `RichNode` values that carry the node identity (ID + endpoint) together with the latest heartbeat `NodeSnapshot` (sandbox counts, CPU, memory, disk metrics). Current built-in strategies ignore the snapshot, but custom strategy implementations can use it for load-aware decisions.
 
+### Sandbox backend placement
+
+The gateway sends the backend from cold-start requests to the scheduler.
+Omitting it selects Firecracker. Template launches and builders select
+Firecracker with snapshot capability. The scheduler matches ready backends and
+known capabilities before applying resource limits and the placement strategy.
+
+A legacy heartbeat without a backend catalog is eligible for Firecracker.
+A present empty catalog means the node has no ready backend. An explicit
+non-Firecracker request requires the scheduler to confirm the selected backend.
+Upgrade the scheduler and gateway before enabling Docker nodes. The gateway
+bounds sandbox create bodies at 64 KiB so it can determine the backend before
+forwarding the request.
+
+Frozen sandboxes still count toward active instance, CPU and memory limits.
+Assignment writes and complete heartbeat rosters maintain existing sandbox
+routes. An incomplete roster does not reconcile bindings.
+
 ### Node resource limit
 
 `scheduler.node_resource_limit` defines per-node resource thresholds that are evaluated **before** the strategy runs. Any node whose heartbeat snapshot exceeds a configured limit is removed from the candidate list, regardless of which strategy is in use. This is a generic guard-rail that sits above the strategy layer — strategies only see nodes that already passed the resource filter.
 
-Nodes that have not yet sent a heartbeat (no snapshot available) are always kept in the candidate list, since there are no metrics to evaluate.
+The resource filter keeps nodes without a snapshot. Backend filtering still applies, so a node without a report cannot accept Docker requests.
 
 All fields are optional. Omitting a field (or setting the whole block to `null`) disables that particular check.
 

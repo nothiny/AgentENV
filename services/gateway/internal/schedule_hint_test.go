@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -173,9 +174,8 @@ func TestCaptureRequestBodyNil(t *testing.T) {
 	}
 }
 
-func TestBuildScheduleHintColdSandboxOversizedBodyStreams(t *testing.T) {
-	// A body larger than the inspection budget must not be fully buffered:
-	// hint extraction is skipped, but the full body must still reach upstream.
+func TestBuildScheduleHintRejectsOversizedColdSandboxBody(t *testing.T) {
+	// A request whose backend cannot be determined must not be routed.
 	prefix := `{"image":"ubuntu:24.04","pad":"`
 	reqBody := prefix + strings.Repeat("a", maxHintBodyBytes) + `"}`
 	if int64(len(reqBody)) <= maxHintBodyBytes {
@@ -183,17 +183,9 @@ func TestBuildScheduleHintColdSandboxOversizedBodyStreams(t *testing.T) {
 	}
 	r := newHintRequest(t, http.MethodPost, "/sandboxes-cold", reqBody)
 
-	hint, err := buildScheduleHint(r)
-	if err != nil {
-		t.Fatalf("buildScheduleHint returned error: %v", err)
-	}
-	cold := hint.GetNewColdSandbox()
-	if cold == nil {
-		t.Fatalf("expected cold sandbox hint, got %v", hint)
-	}
-	// Oversized body is not inspected, so no fields are extracted.
-	if len(cold.GetImages()) != 0 || cold.GetCpuCount() != 0 || cold.GetMemoryMb() != 0 {
-		t.Fatalf("expected empty hint for oversized body, got %v", cold)
+	_, err := buildScheduleHint(r)
+	if !errors.Is(err, errCreateBodyTooLarge) {
+		t.Fatalf("expected oversized body error, got %v", err)
 	}
 
 	// The full original body must still be readable for the upstream request.

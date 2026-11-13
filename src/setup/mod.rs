@@ -92,6 +92,33 @@ fn is_valid_runtime_account_name(name: &str) -> bool {
         })
 }
 
+/// Hold exclusive ownership before initializing any host runtime resources.
+pub fn lock_runtime_node(home: &std::path::Path) -> Result<nix::fcntl::Flock<fs::File>> {
+    use nix::fcntl::{Flock, FlockArg};
+    fs::create_dir_all(home)?;
+    let path = home.join("runtime-node.lock");
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)?;
+    Flock::lock(file, FlockArg::LockExclusiveNonblock)
+        .map_err(|(_, error)| error)
+        .with_context(|| format!("acquire exclusive node ownership at {}", path.display()))
+}
+
+/// Run the VM host checks only when an enabled provider requires them.
+pub async fn ensure_backend_environment(
+    config: &AppConfig,
+    backends: &crate::sandbox::BackendRegistry,
+    p2p_facade_address: Option<&str>,
+) -> Result<()> {
+    if backends.requires_firecracker_host() {
+        ensure_environment(config, p2p_facade_address).await?;
+    }
+    Ok(())
+}
+
 /// Run all environment setup steps. Fails fast if any prerequisite is unmet.
 ///
 /// Steps:
@@ -152,6 +179,36 @@ pub async fn ensure_environment(
 #[cfg(test)]
 mod tests {
     use super::is_valid_runtime_account_name;
+
+    #[test]
+    fn runtime_node_lock_is_exclusive() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let first = super::lock_runtime_node(root.path())?;
+        assert!(super::lock_runtime_node(root.path()).is_err());
+        drop(first);
+        let _next = super::lock_runtime_node(root.path())?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mock_node_skips_vm_environment_setup() {
+        use crate::sandbox::{BackendAvailability, BackendId, BackendRegistry};
+        let mut registry = BackendRegistry::default();
+        registry
+            .register(
+                BackendId::new("mock").unwrap(),
+                BackendAvailability::Ready,
+                crate::sandbox::mock::MockBackendFactory::new(),
+            )
+            .unwrap();
+        let config = crate::cfg::AppConfig {
+            runtime_path: "/dev/null/agentenv".into(),
+            ..Default::default()
+        };
+        super::ensure_backend_environment(&config, &registry, None)
+            .await
+            .unwrap();
+    }
 
     #[test]
     fn runtime_account_names_match_installer_validation() {

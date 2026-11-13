@@ -422,6 +422,22 @@ impl ObservabilityReporter {
                 paused_sandbox_count: snapshot.paused_sandbox_count,
                 paused_allocated_cpu: snapshot.metrics.paused_allocated_cpu,
                 paused_allocated_memory_bytes: snapshot.metrics.paused_allocated_memory_bytes,
+                sandbox_backends: Some(scheduler::SandboxBackendCatalog {
+                    ready: snapshot
+                        .ready_backends
+                        .into_iter()
+                        .map(|(backend, capabilities)| scheduler::ReadySandboxBackend {
+                            backend,
+                            capabilities: capabilities
+                                .iter()
+                                .map(|cap| cap.as_str().into())
+                                .collect(),
+                        })
+                        .collect(),
+                }),
+            }),
+            sandbox_roster_status: Some(scheduler::SandboxRosterStatus {
+                complete: snapshot.sandbox_roster_complete,
             }),
             sandbox_ids: snapshot
                 .sandbox_ids

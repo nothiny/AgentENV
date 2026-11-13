@@ -2681,3 +2681,38 @@ func TestV2TemplateBuildBindsFromPathWithoutResponseHeader(t *testing.T) {
 		t.Fatalf("recorded build %q, want build-123", got)
 	}
 }
+
+func TestDockerCreateRequiresSchedulerBackendConfirmation(t *testing.T) {
+	for _, confirmed := range []string{"", "docker"} {
+		t.Run(confirmed, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if confirmed == "" {
+					t.Error("legacy scheduler response was forwarded")
+				}
+				w.WriteHeader(http.StatusCreated)
+			}))
+			defer upstream.Close()
+			server := newTestServer(t, stubSchedulerClient{
+				scheduleFunc: func(_ context.Context, req *schedulerv1.ScheduleRequest, _ ...grpc.CallOption) (*schedulerv1.ScheduleResponse, error) {
+					if req.GetSandboxBackend() != "docker" {
+						t.Errorf("missing backend constraint: %v", req)
+					}
+					return &schedulerv1.ScheduleResponse{
+						Node:           &schedulerv1.Node{NodeId: "node", Endpoint: upstream.URL},
+						SandboxBackend: confirmed,
+					}, nil
+				},
+			}, time.Second, 1024, withDebugMode(true))
+			req := httptest.NewRequest(http.MethodPost, "/sandboxes-cold", strings.NewReader(`{"image":"example","backend":"docker"}`))
+			w := httptest.NewRecorder()
+			authenticatedTestHandler(server).ServeHTTP(w, req)
+			want := http.StatusCreated
+			if confirmed == "" {
+				want = http.StatusServiceUnavailable
+			}
+			if w.Code != want {
+				t.Fatalf("got %d, want %d: %s", w.Code, want, w.Body)
+			}
+		})
+	}
+}

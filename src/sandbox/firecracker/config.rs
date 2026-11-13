@@ -438,7 +438,8 @@ impl FirecrackerSandboxConfig {
         Self::from_app_config_with_user_image(ConfigManager::global_config(), user_image_config)
     }
 
-    pub fn apply_launch_config(mut self, launch_config: &SandboxLaunchConfig) -> Self {
+    pub fn apply_launch_config(mut self, launch_config: &SandboxLaunchConfig) -> Result<Self> {
+        let options = launch_config.firecracker_options()?;
         if let Some(env_vars) = launch_config
             .env_vars
             .as_ref()
@@ -450,12 +451,12 @@ impl FirecrackerSandboxConfig {
         self.common.mmds_metadata = Some(
             MmdsMetadata::new(launch_config.sandbox_id, launch_config.snapshot_id.clone())
                 .with_access_token(launch_config.envd_access_token.as_ref())
-                .with_extra(launch_config.extra_mmds.clone()),
+                .with_extra(options.extra_mmds),
         );
         self.common.network_policy = launch_config.network.clone();
         self.common.custom_extension_params = launch_config.custom_extension_params.clone();
         self.common.envd_access_token = launch_config.envd_access_token.clone();
-        self
+        Ok(self)
     }
 
     pub fn validate(&self) -> Result<()> {

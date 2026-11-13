@@ -54,6 +54,7 @@ type UpstreamWebSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
 struct ResolvedProxyRequest {
     sandbox_id: SandboxId,
+    target: ProxyTarget,
     upstream_uri: Uri,
     original_host: Option<HeaderValue>,
 }
@@ -427,6 +428,7 @@ async fn proxy_http_request(
 ) -> Response<Body> {
     let ResolvedProxyRequest {
         sandbox_id,
+        target,
         upstream_uri,
         original_host,
     } = resolved;
@@ -468,12 +470,14 @@ async fn proxy_http_request(
 
     let (body, activity_rx) = track_request_body_activity(body);
     let upstream_request = Request::from_parts(parts, body);
-    let upstream_response_result = match wait_for_upstream_response_headers_with_activity_timeout(
-        api_impl.proxy_client().request(upstream_request),
-        activity_rx,
-    )
-    .await
-    {
+    let upstream_response_result = match tokio::select! {
+        biased;
+        _ = target.invalidated() => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        response = wait_for_upstream_response_headers_with_activity_timeout(
+            api_impl.proxy_client().request(upstream_request),
+            activity_rx,
+        ) => response,
+    } {
         Ok(result) => result,
         Err(_) => {
             warn!(
@@ -517,7 +521,7 @@ async fn proxy_http_request(
         }
     };
 
-    map_upstream_response(upstream_response)
+    map_upstream_response(upstream_response, target)
 }
 
 fn track_request_body_activity(body: Body) -> (Body, watch::Receiver<()>) {
@@ -610,6 +614,7 @@ async fn proxy_websocket_request(
 
     let ResolvedProxyRequest {
         sandbox_id,
+        target,
         upstream_uri,
         original_host,
     } = resolved;
@@ -635,12 +640,11 @@ async fn proxy_websocket_request(
         "proxying client websocket request"
     );
 
-    let (upstream_websocket, upstream_response) = match timeout(
-        PROXY_WEBSOCKET_HANDSHAKE_TIMEOUT,
-        connect_async(upstream_request),
-    )
-    .await
-    {
+    let (upstream_websocket, upstream_response) = match tokio::select! {
+        biased;
+        _ = target.invalidated() => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        result = timeout(PROXY_WEBSOCKET_HANDSHAKE_TIMEOUT, connect_async(upstream_request)) => result,
+    } {
         Ok(Ok(result)) => result,
         Ok(Err(err)) => match err {
             tungstenite::Error::Http(response) => {
@@ -689,7 +693,11 @@ async fn proxy_websocket_request(
     remove_hop_by_hop_headers(&mut upstream_headers);
 
     let mut response = websocket_upgrade.on_upgrade(move |socket| async move {
-        bridge_websocket_streams(socket, upstream_websocket, sandbox_id_for_bridge).await;
+        tokio::select! {
+            biased;
+            _ = target.invalidated() => {},
+            _ = bridge_websocket_streams(socket, upstream_websocket, sandbox_id_for_bridge) => {},
+        }
     });
 
     // Axum's on_upgrade() produces a minimal 101 response with only the
@@ -782,6 +790,7 @@ async fn resolve_proxy_request(
 
     Ok(ResolvedProxyRequest {
         sandbox_id,
+        target,
         upstream_uri,
         original_host: parts.headers.get(header::HOST).cloned(),
     })
@@ -1090,12 +1099,19 @@ fn remove_hop_by_hop_headers(headers: &mut HeaderMap) {
     headers.remove(HeaderName::from_static("keep-alive"));
 }
 
-fn map_upstream_response(response: Response<Incoming>) -> Response<Body> {
+fn map_upstream_response(response: Response<Incoming>, target: ProxyTarget) -> Response<Body> {
     let (mut parts, body) = response.into_parts();
     // Mirror the request-side filtering on the way back so connection-scoped
     // headers from the upstream do not leak through this proxy hop.
     remove_hop_by_hop_headers(&mut parts.headers);
-    Response::from_parts(parts, Body::new(body.map_err(axum::Error::new)))
+    let frames = futures::stream::unfold((body, target), |(mut body, target)| async {
+        tokio::select! {
+            biased;
+            _ = target.invalidated() => None,
+            frame = body.frame() => frame.map(|frame| (frame, (body, target))),
+        }
+    });
+    Response::from_parts(parts, Body::new(http_body_util::StreamBody::new(frames)))
 }
 
 async fn bridge_websocket_streams(
@@ -1722,7 +1738,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let orchestrator = Orchestrator::new(
             crate::orchestrator::InMemoryMetadataStore::new(),
-            crate::sandbox::FirecrackerSandboxFactory::new(),
+            crate::sandbox::BackendRegistry::from(crate::sandbox::FirecrackerSandboxFactory::new()),
             FileBackedSandboxPersister::new_for_test(root.path().to_path_buf()),
         )
         .await
@@ -1937,9 +1953,7 @@ mod tests {
 
     #[test]
     fn build_upstream_uri_preserves_path_and_query() {
-        let target = ProxyTarget {
-            ip: std::net::Ipv4Addr::LOCALHOST,
-        };
+        let target = ProxyTarget::new(std::net::Ipv4Addr::LOCALHOST);
 
         let uri =
             build_upstream_uri_with_scheme("http", &target, 8080, "echo/test", Some("foo=bar"))

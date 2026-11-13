@@ -43,6 +43,8 @@ pub struct NodeSnapshot {
     pub machine_info: MachineInfo,
     pub sandbox_count: u32,
     pub sandbox_ids: Vec<SandboxId>,
+    pub sandbox_roster_complete: bool,
+    pub ready_backends: Vec<(String, &'static [crate::sandbox::BackendCapability])>,
     pub metrics: NodeMetricsSnapshot,
     pub create_successes: u64,
     pub create_fails: u64,

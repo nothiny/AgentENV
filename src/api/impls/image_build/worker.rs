@@ -13,7 +13,7 @@ use crate::{
         CreateSandboxRequest, ProxyLookupResult, SandboxLaunchSource, SandboxTimeoutAction,
     },
     repository::RepositoryError,
-    sandbox::{Executor, ProcessOpts, SandboxNetworkPolicy},
+    sandbox::{ProcessOpts, SandboxInteraction, SandboxNetworkPolicy},
     snapshot::{
         backends::build_builder_snapshot_backend, CommandContext, RunnableSnapshot, SnapshotId,
         SnapshotManager,
@@ -51,7 +51,7 @@ impl ApiImpl {
                 api.prepare_builder(&id, &body, &mut entry, snapshot).await
             })
             .await??;
-            worker_command(&executor, START_BUILDKIT, 90).await?;
+            worker_command(executor.as_ref(), START_BUILDKIT, 90).await?;
             let history = BuildkitHistory::connect(address).await?;
             ensure!(session.ready(address), "build cancelled");
             let digest = history
@@ -151,7 +151,7 @@ impl ApiImpl {
         body: &models::TemplateBuilderRequest,
         entry: &mut BuildJournal,
         snapshot: RunnableSnapshot,
-    ) -> Result<(SocketAddr, Executor)> {
+    ) -> Result<(SocketAddr, std::sync::Arc<dyn SandboxInteraction>)> {
         let volume = self.fork_build_cache(id, entry).await?;
         let (drives, mounts) = super::super::volumes::resolve_volume_mounts(
             &self.volume_manager,
@@ -170,8 +170,12 @@ impl ApiImpl {
                 SandboxId::parse_str(id)?,
                 CreateSandboxRequest {
                     source: SandboxLaunchSource::Snapshot(Box::new(snapshot)),
-                    extra_drives: drives,
-                    extra_drives_in_snapshot: false,
+                    backend_options: Some(crate::sandbox::BackendOptions::firecracker(
+                        crate::sandbox::FirecrackerLaunchOptions {
+                            extra_drives: drives,
+                            ..Default::default()
+                        },
+                    )),
                     timeout: Some(Duration::from_secs(
                         u64::from(body.timeout.unwrap_or(3600)) + 3900,
                     )),
@@ -191,14 +195,7 @@ impl ApiImpl {
         else {
             anyhow::bail!("builder has no route")
         };
-        let executor = Executor::for_endpoint(
-            format!(
-                "http://{}:{}",
-                target.ip,
-                ConfigManager::global_config().tools.control_plane_port
-            ),
-            self.orchestrator.get_envd_access_token(&metadata),
-        );
+        let executor = self.orchestrator.running_interaction(metadata.id).await?;
         Ok((SocketAddr::new(target.ip.into(), BUILDKIT_PORT), executor))
     }
 
@@ -206,25 +203,18 @@ impl ApiImpl {
         let sandbox_id = SandboxId::parse_str(id)?;
         let mut cache_ready = false;
         if let Some(metadata) = self.orchestrator.get_sandbox(&sandbox_id).await? {
-            if let ProxyLookupResult::Ready(target) =
-                self.orchestrator.proxy_lookup_for(&sandbox_id).await?
-            {
-                let executor = Executor::for_endpoint(
-                    format!(
-                        "http://{}:{}",
-                        target.ip,
-                        ConfigManager::global_config().tools.control_plane_port
-                    ),
-                    self.orchestrator.get_envd_access_token(&metadata),
-                );
-                let started = std::time::Instant::now();
-                match worker_command(&executor, STOP_BUILDKIT, 40).await {
-                    Ok(()) => {
-                        cache_ready = true;
-                        info!(build_id = %id, elapsed_ms = started.elapsed().as_millis(), "BuildKit daemon stopped");
-                    }
-                    Err(error) => {
-                        warn!(build_id = %id, %error, "BuildKit shutdown failed; keeping the previous cache seed");
+            if metadata.state == crate::orchestrator::SandboxState::Running {
+                let executor = self.orchestrator.running_interaction(sandbox_id).await.ok();
+                if let Some(executor) = executor {
+                    let started = std::time::Instant::now();
+                    match worker_command(executor.as_ref(), STOP_BUILDKIT, 40).await {
+                        Ok(()) => {
+                            cache_ready = true;
+                            info!(build_id = %id, elapsed_ms = started.elapsed().as_millis(), "BuildKit daemon stopped");
+                        }
+                        Err(error) => {
+                            warn!(build_id = %id, %error, "BuildKit shutdown failed; keeping the previous cache seed");
+                        }
                     }
                 }
             }
@@ -237,11 +227,15 @@ impl ApiImpl {
     }
 }
 
-async fn worker_command(executor: &Executor, script: &str, seconds: u64) -> Result<()> {
+async fn worker_command(
+    executor: &dyn SandboxInteraction,
+    script: &str,
+    seconds: u64,
+) -> Result<()> {
     let timeout = Duration::from_secs(seconds);
     let output = tokio::time::timeout(
         timeout,
-        executor.run_command_with_opts(
+        executor.run_command(
             "/bin/sh",
             &["-c", script],
             &ProcessOpts::default().with_timeout(timeout),

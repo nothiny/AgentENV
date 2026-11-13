@@ -99,6 +99,7 @@ pub struct ProcessOutput {
 /// Created by [`SandboxExecutor::start_process`][crate::sandbox::SandboxExecutor::start_process].
 /// Can be used to stream output, send stdin, or kill the process.
 pub struct ProcessHandle {
+    envd_instance: EnvdInstance,
     pid: u32,
     client: ProcessClient,
     stream: tonic::Streaming<StartResponse>,
@@ -115,6 +116,7 @@ impl ProcessHandle {
 
     /// Wait for the process to exit and collect all remaining output.
     pub async fn wait(&mut self) -> Result<ProcessOutput> {
+        self.envd_instance.ensure_live()?;
         let mut stdout = String::new();
         let mut stderr = String::new();
 
@@ -170,6 +172,7 @@ impl ProcessHandle {
 
     /// Send data to the process's standard input.
     pub async fn send_stdin(&mut self, data: &[u8]) -> Result<()> {
+        self.envd_instance.ensure_live()?;
         let selector = ProcessSelector {
             selector: Some(process_selector::Selector::Pid(self.pid)),
         };
@@ -190,6 +193,7 @@ impl ProcessHandle {
 
     /// Send a signal to the process (e.g. SIGTERM, SIGKILL).
     pub async fn send_signal(&mut self, signal: Signal) -> Result<()> {
+        self.envd_instance.ensure_live()?;
         let selector = ProcessSelector {
             selector: Some(process_selector::Selector::Pid(self.pid)),
         };
@@ -242,10 +246,6 @@ pub struct Executor {
 }
 
 impl Executor {
-    pub(crate) fn for_endpoint(address: String, token: Option<super::EnvdAccessToken>) -> Self {
-        Self::new(EnvdInstance::new(address, token))
-    }
-
     pub(super) fn new(envd_instance: EnvdInstance) -> Self {
         Self {
             envd_instance,
@@ -347,6 +347,7 @@ impl Executor {
         let pid = Self::wait_for_start_event(&mut stream).boxed().await?;
 
         Ok(ProcessHandle {
+            envd_instance: self.envd_instance.clone(),
             pid,
             client,
             stream,

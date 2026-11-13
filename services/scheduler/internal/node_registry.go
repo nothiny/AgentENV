@@ -184,9 +184,10 @@ func (r *AtomicNodeRegistry) heartbeatLocked(req *schedulerv1.HeartbeatRequest, 
 		return Node{}, "", ErrNodeNotInRegistry
 	}
 
-	prevCPU, existed := "", false
+	prevCPU, existed, prevFirecracker := "", false, false
 	if prev, ok := r.observed[req.GetNodeId()]; ok {
 		existed = true
+		prevFirecracker = supportsSandboxBackend(prev.node.GetSnapshot(), "firecracker", nil)
 		prevCPU = prev.node.GetMachineInfo().GetCpuConfigJson()
 		if machineInfo != nil && machineInfo.CpuConfigJson == "" {
 			machineInfo.CpuConfigJson = prevCPU
@@ -219,7 +220,7 @@ func (r *AtomicNodeRegistry) heartbeatLocked(req *schedulerv1.HeartbeatRequest, 
 	r.observed[req.GetNodeId()] = record
 
 	clusterID := req.GetClusterId()
-	if !existed || (machineInfo != nil && machineInfo.GetCpuConfigJson() != prevCPU) {
+	if !existed || prevFirecracker != supportsSandboxBackend(record.node.GetSnapshot(), "firecracker", nil) || (machineInfo != nil && machineInfo.GetCpuConfigJson() != prevCPU) {
 		r.invalidateIntersectionLocked(clusterID)
 	}
 	if _, computed := r.cpuIntersection[clusterID]; !computed {
@@ -230,7 +231,7 @@ func (r *AtomicNodeRegistry) heartbeatLocked(req *schedulerv1.HeartbeatRequest, 
 		}
 	}
 
-	if intersection, ok := r.cpuIntersection[clusterID]; ok && !r.intersectionSent[req.GetNodeId()] {
+	if intersection, ok := r.cpuIntersection[clusterID]; ok && !r.intersectionSent[req.GetNodeId()] && supportsSandboxBackend(record.node.GetSnapshot(), "firecracker", nil) {
 		// A discarded response must not count as delivered: pulls leave the
 		// one-shot intersection pending for the node's next real heartbeat
 		// (#341 review, yingdi-shan).
@@ -254,7 +255,7 @@ func (r *AtomicNodeRegistry) invalidateIntersectionLocked(clusterID string) {
 func (r *AtomicNodeRegistry) allConfigsReadyLocked(clusterID string) bool {
 	total, withConfig := 0, 0
 	for _, rec := range r.observed {
-		if rec.node.GetClusterId() != clusterID {
+		if rec.node.GetClusterId() != clusterID || !supportsSandboxBackend(rec.node.GetSnapshot(), "firecracker", nil) {
 			continue
 		}
 		total++
@@ -268,7 +269,7 @@ func (r *AtomicNodeRegistry) allConfigsReadyLocked(clusterID string) bool {
 func (r *AtomicNodeRegistry) computeIntersectionLocked(clusterID string) string {
 	var jsons []string
 	for _, rec := range r.observed {
-		if rec.node.GetClusterId() != clusterID {
+		if rec.node.GetClusterId() != clusterID || !supportsSandboxBackend(rec.node.GetSnapshot(), "firecracker", nil) {
 			continue
 		}
 		if j := rec.node.GetMachineInfo().GetCpuConfigJson(); j != "" {

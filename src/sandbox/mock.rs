@@ -17,8 +17,9 @@ use async_trait::async_trait;
 use tokio::time::sleep;
 
 use super::backend::{
-    CapturedSandboxSnapshot, PausedSandboxState, SandboxBackend, SandboxBackendFactory,
-    SandboxCaptureResult, SandboxForkResult, SandboxForkSpec, SandboxRuntimeInfo,
+    CapturedSandboxSnapshot, ForkCapability, PauseCapability, PausedSandboxState, SandboxBackend,
+    SandboxBackendFactory, SandboxCaptureResult, SandboxForkResult, SandboxForkSpec,
+    SandboxRuntimeInfo, SnapshotCapability, VolumeCapability,
 };
 use super::{FreshSandboxBuildSpec, SandboxCaptureError, SandboxLaunchConfig};
 use crate::sandbox::CustomExtensionParams;
@@ -47,6 +48,8 @@ pub enum MockOperation {
     BuildFromSnapshot,
     Start,
     StartNowait,
+    SetFrozen,
+    InspectResident,
     WaitForReady,
     Pause,
     Resume,
@@ -74,19 +77,44 @@ pub struct MockBehavior {
     actions: Mutex<HashMap<MockOperation, VecDeque<MockAction>>>,
     on_operation: Mutex<HashMap<MockOperation, Arc<dyn Fn() + Send + Sync>>>,
     runtime_info: Mutex<SandboxRuntimeInfo>,
-    envd: Mutex<Option<Arc<dyn super::EnvdApi>>>,
+    envd: Mutex<Option<Arc<dyn super::SandboxInteraction>>>,
     source_config_paths: Mutex<Vec<std::path::PathBuf>>,
     stop_calls: AtomicUsize,
     update_network_calls: AtomicUsize,
+    resident: Option<(super::ResidentIdentity, Mutex<super::ResidentStatus>)>,
+    disabled_capabilities: Vec<crate::sandbox::BackendCapability>,
 }
 
 impl MockBehavior {
-    pub fn set_envd(&self, envd: Arc<dyn super::EnvdApi>) {
+    pub fn set_envd(&self, envd: Arc<dyn super::SandboxInteraction>) {
         *self.envd.lock().unwrap() = Some(envd);
     }
 
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn resident() -> Self {
+        Self {
+            resident: Some((
+                super::ResidentIdentity {
+                    backend: "mock".into(),
+                    instance: uuid::Uuid::new_v4(),
+                    fingerprint: None,
+                },
+                Mutex::new(super::ResidentStatus::Missing),
+            )),
+            ..Self::default()
+        }
+    }
+
+    pub fn without_capabilities(
+        disabled_capabilities: Vec<crate::sandbox::BackendCapability>,
+    ) -> Self {
+        Self {
+            disabled_capabilities,
+            ..Self::default()
+        }
     }
 
     pub fn push_action(&self, operation: MockOperation, action: MockAction) {
@@ -274,7 +302,7 @@ impl MockSandboxBackend {
 
 #[async_trait]
 impl SandboxBackend for MockSandboxBackend {
-    fn envd(&self) -> Option<Arc<dyn super::EnvdApi>> {
+    fn interaction(&self) -> Option<Arc<dyn super::SandboxInteraction>> {
         self.behavior.envd.lock().unwrap().clone()
     }
 
@@ -283,114 +311,24 @@ impl SandboxBackend for MockSandboxBackend {
     }
 
     async fn start_nowait(&mut self) -> Result<()> {
-        self.behavior.apply_async(MockOperation::StartNowait).await
+        self.behavior
+            .apply_async(MockOperation::StartNowait)
+            .await?;
+        if let Some((_, status)) = &self.behavior.resident {
+            *status.lock().unwrap() = super::ResidentStatus::Running;
+        }
+        Ok(())
     }
 
     async fn wait_for_ready(&self) -> Result<()> {
         self.behavior.apply_async(MockOperation::WaitForReady).await
     }
 
-    async fn pause(
-        &mut self,
-        _artifact_root: Option<&Path>,
-    ) -> SandboxCaptureResult<Arc<dyn PausedSandboxState>> {
-        let pause_result = self
-            .behavior
-            .apply_capture_result(MockOperation::Pause)
-            .await;
-        if let Err(pause_err) = pause_result {
-            if pause_err.is_terminal() {
-                return Err(pause_err);
-            }
-            if let Err(resume_err) = self.behavior.apply_async(MockOperation::Resume).await {
-                return Err(SandboxCaptureError::terminal(anyhow!(
-                    "pause failed and sandbox could not be resumed: pause error: {pause_err}; resume error: {resume_err:#}"
-                )));
-            }
-            return Err(pause_err);
-        }
-        Ok(Arc::new(MockSnapshot))
-    }
-
-    async fn resume(&mut self) -> Result<()> {
-        self.behavior.apply_async(MockOperation::Resume).await
-    }
-
-    async fn snapshot(&mut self) -> SandboxCaptureResult<CapturedSandboxSnapshot> {
-        self.behavior
-            .apply_capture_result(MockOperation::Snapshot)
-            .await?;
-        Ok(CapturedSandboxSnapshot::new(
-            crate::snapshot::SandboxSnapshotManifest::for_test(4096, &[]),
-            MockCapturedSnapshot,
-        ))
-    }
-
-    async fn capture_to_dir(
-        &mut self,
-        _at: &std::path::Path,
-    ) -> SandboxCaptureResult<(
-        crate::sandbox::SandboxSnapshotManifest,
-        Option<Box<dyn std::any::Any + Send>>,
-    )> {
-        self.behavior
-            .apply_capture_result(MockOperation::CaptureToDir)
-            .await?;
-        Ok((
-            crate::sandbox::SandboxSnapshotManifest::for_test(4096, &[]),
-            None,
-        ))
-    }
-
-    async fn snapshot_volumes(&mut self) -> SandboxCaptureResult<()> {
-        self.behavior
-            .apply_capture_result(MockOperation::SnapshotVolumes)
-            .await
-    }
-
-    async fn fork(
-        &mut self,
-        spec: &[SandboxForkSpec],
-    ) -> SandboxCaptureResult<Vec<SandboxForkResult>> {
-        self.behavior
-            .apply_capture_result(MockOperation::Fork)
-            .await?;
-        Ok(spec
-            .iter()
-            .map(|_| {
-                self.behavior
-                    .apply_sync(MockOperation::ForkChild)
-                    .map(|()| {
-                        Box::new(Self::new_with_host_ip(
-                            Arc::clone(&self.behavior),
-                            self.host_ip,
-                        )) as Box<dyn SandboxBackend>
-                    })
-            })
-            .collect())
-    }
-
     async fn stop(&mut self) -> Result<()> {
         self.behavior.apply_async(MockOperation::Stop).await?;
-        self.volumes_frozen = false;
-        Ok(())
-    }
-
-    async fn freeze_and_snapshot_volumes(&mut self) -> SandboxCaptureResult<()> {
-        assert!(!self.volumes_frozen, "volumes already frozen");
-        let result = self.snapshot_volumes().await;
-        self.volumes_frozen = result
-            .as_ref()
-            .err()
-            .is_none_or(|error| error.is_terminal());
-        result
-    }
-
-    async fn thaw_volumes(&mut self) -> Result<()> {
-        anyhow::ensure!(self.volumes_frozen, "volumes are not frozen");
-        self.behavior
-            .apply_async(MockOperation::ThawVolumes)
-            .await?;
+        if let Some((_, status)) = &self.behavior.resident {
+            *status.lock().unwrap() = super::ResidentStatus::Missing;
+        }
         self.volumes_frozen = false;
         Ok(())
     }
@@ -417,6 +355,189 @@ impl SandboxBackend for MockSandboxBackend {
     }
 
     fn update_custom_extension_params(&mut self, _params: Option<CustomExtensionParams>) {}
+    fn resident_ops(&mut self) -> Option<&mut dyn super::ResidentCapability> {
+        if self.behavior.resident.is_some() {
+            Some(self)
+        } else {
+            None
+        }
+    }
+
+    fn pause_ops(&mut self) -> Option<&mut dyn PauseCapability> {
+        if self
+            .behavior
+            .disabled_capabilities
+            .contains(&crate::sandbox::BackendCapability::Pause)
+        {
+            return None;
+        }
+        Some(self)
+    }
+    fn snapshot_ops(&mut self) -> Option<&mut dyn SnapshotCapability> {
+        if self
+            .behavior
+            .disabled_capabilities
+            .contains(&crate::sandbox::BackendCapability::Snapshot)
+        {
+            return None;
+        }
+        Some(self)
+    }
+    fn fork_ops(&mut self) -> Option<&mut dyn ForkCapability> {
+        if self
+            .behavior
+            .disabled_capabilities
+            .contains(&crate::sandbox::BackendCapability::Fork)
+        {
+            return None;
+        }
+        Some(self)
+    }
+    fn volume_ops(&mut self) -> Option<&mut dyn VolumeCapability> {
+        if self
+            .behavior
+            .disabled_capabilities
+            .contains(&crate::sandbox::BackendCapability::Volumes)
+        {
+            return None;
+        }
+        Some(self)
+    }
+}
+
+#[async_trait]
+impl super::ResidentCapability for MockSandboxBackend {
+    fn resident_identity(&self) -> super::ResidentIdentity {
+        self.behavior.resident.as_ref().unwrap().0.clone()
+    }
+
+    async fn set_frozen(&mut self, frozen: bool) -> Result<()> {
+        self.behavior.apply_async(MockOperation::SetFrozen).await?;
+        *self.behavior.resident.as_ref().unwrap().1.lock().unwrap() = if frozen {
+            super::ResidentStatus::Frozen
+        } else {
+            super::ResidentStatus::Running
+        };
+        Ok(())
+    }
+
+    async fn resident_status(&mut self) -> Result<super::ResidentStatus> {
+        self.behavior
+            .apply_async(MockOperation::InspectResident)
+            .await?;
+        Ok(*self.behavior.resident.as_ref().unwrap().1.lock().unwrap())
+    }
+}
+
+#[async_trait]
+impl PauseCapability for MockSandboxBackend {
+    async fn perform_pause(
+        &mut self,
+        _artifact_root: Option<&Path>,
+    ) -> SandboxCaptureResult<Arc<dyn PausedSandboxState>> {
+        let pause_result = self
+            .behavior
+            .apply_capture_result(MockOperation::Pause)
+            .await;
+        if let Err(pause_err) = pause_result {
+            if pause_err.is_terminal() {
+                return Err(pause_err);
+            }
+            if let Err(resume_err) = self.behavior.apply_async(MockOperation::Resume).await {
+                return Err(SandboxCaptureError::terminal(anyhow!(
+                    "pause failed and sandbox could not be resumed: pause error: {pause_err}; resume error: {resume_err:#}"
+                )));
+            }
+            return Err(pause_err);
+        }
+        Ok(Arc::new(MockSnapshot))
+    }
+
+    async fn perform_resume(&mut self) -> Result<()> {
+        self.behavior.apply_async(MockOperation::Resume).await
+    }
+}
+
+#[async_trait]
+impl SnapshotCapability for MockSandboxBackend {
+    async fn perform_snapshot(&mut self) -> SandboxCaptureResult<CapturedSandboxSnapshot> {
+        self.behavior
+            .apply_capture_result(MockOperation::Snapshot)
+            .await?;
+        Ok(CapturedSandboxSnapshot::new(
+            crate::snapshot::SandboxSnapshotManifest::for_test(4096, &[]),
+            MockCapturedSnapshot,
+        ))
+    }
+
+    async fn perform_capture_to_dir(
+        &mut self,
+        _at: &std::path::Path,
+    ) -> SandboxCaptureResult<(
+        crate::sandbox::SandboxSnapshotManifest,
+        Option<Box<dyn std::any::Any + Send>>,
+    )> {
+        self.behavior
+            .apply_capture_result(MockOperation::CaptureToDir)
+            .await?;
+        Ok((
+            crate::sandbox::SandboxSnapshotManifest::for_test(4096, &[]),
+            None,
+        ))
+    }
+}
+
+#[async_trait]
+impl ForkCapability for MockSandboxBackend {
+    async fn perform_fork(
+        &mut self,
+        spec: &[SandboxForkSpec],
+    ) -> SandboxCaptureResult<Vec<SandboxForkResult>> {
+        self.behavior
+            .apply_capture_result(MockOperation::Fork)
+            .await?;
+        Ok(spec
+            .iter()
+            .map(|_| {
+                self.behavior
+                    .apply_sync(MockOperation::ForkChild)
+                    .map(|()| {
+                        Box::new(Self::new_with_host_ip(
+                            Arc::clone(&self.behavior),
+                            self.host_ip,
+                        )) as Box<dyn SandboxBackend>
+                    })
+            })
+            .collect())
+    }
+}
+
+#[async_trait]
+impl VolumeCapability for MockSandboxBackend {
+    async fn perform_snapshot_volumes(&mut self) -> SandboxCaptureResult<()> {
+        self.behavior
+            .apply_capture_result(MockOperation::SnapshotVolumes)
+            .await
+    }
+
+    async fn perform_freeze_and_snapshot_volumes(&mut self) -> SandboxCaptureResult<()> {
+        assert!(!self.volumes_frozen, "volumes already frozen");
+        let result = self.snapshot_volumes().await;
+        self.volumes_frozen = result
+            .as_ref()
+            .err()
+            .is_none_or(|error| error.is_terminal());
+        result
+    }
+
+    async fn perform_thaw_volumes(&mut self) -> Result<()> {
+        anyhow::ensure!(self.volumes_frozen, "volumes are not frozen");
+        self.behavior
+            .apply_async(MockOperation::ThawVolumes)
+            .await?;
+        self.volumes_frozen = false;
+        Ok(())
+    }
 }
 
 // ── MockBackendFactory ────────────────────────────────────────────────────────
@@ -453,7 +574,31 @@ impl Default for MockBackendFactory {
     }
 }
 
+#[async_trait]
 impl SandboxBackendFactory for MockBackendFactory {
+    async fn reconnect_resident(
+        &self,
+        _id: crate::types::SandboxId,
+        identity: &super::ResidentIdentity,
+        _token: Option<super::EnvdAccessToken>,
+    ) -> Result<Option<Box<dyn SandboxBackend>>> {
+        let Some((expected, status)) = &self.behavior.resident else {
+            return Ok(None);
+        };
+        anyhow::ensure!(identity == expected, "incorrect resident identity");
+        if *status.lock().unwrap() == super::ResidentStatus::Missing {
+            return Ok(None);
+        }
+        Ok(Some(Box::new(MockSandboxBackend::new_with_host_ip(
+            self.behavior.clone(),
+            self.host_ip,
+        ))))
+    }
+
+    fn capability_limit(&self) -> &'static [crate::sandbox::BackendCapability] {
+        crate::sandbox::BackendCapability::ALL
+    }
+
     fn build(
         &self,
         _build_spec: FreshSandboxBuildSpec,

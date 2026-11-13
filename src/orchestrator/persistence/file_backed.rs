@@ -9,14 +9,14 @@ use tokio::sync::OnceCell;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
-use super::{PersistenceResult, SandboxPersistenceError, SandboxPersister};
+use super::{PersistenceResult, ResidentRecord, SandboxPersistenceError, SandboxPersister};
 use crate::local_store::{LocalKvStore, LocalStoreDurability};
 use crate::orchestrator::{store::SandboxMetadata, SandboxState};
 use crate::sandbox::{PausedSandboxState, SandboxBackendFactory};
 use crate::types::SandboxId;
 use crate::virtualization::VirtualizationMode;
 
-const RECORD_VERSION: u32 = 1;
+const RECORD_VERSION: u32 = 2;
 const RECORD_DB_DIR: &str = "records.db";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -31,10 +31,24 @@ enum PersistedPausedLifecycle {
 struct PersistedPausedRecord {
     version: u32,
     lifecycle: PersistedPausedLifecycle,
+    #[serde(default = "legacy_backend")]
+    backend: String,
+    #[serde(default = "legacy_schema")]
+    schema: u32,
     metadata: SandboxMetadata,
     artifact_root: PathBuf,
     state: Value,
 }
+
+fn legacy_backend() -> String {
+    crate::snapshot::FIRECRACKER_BACKEND.into()
+}
+
+fn legacy_schema() -> u32 {
+    1
+}
+
+const RESIDENT_PREFIX: &str = "resident/";
 
 impl PersistedPausedRecord {
     fn into_metadata<F>(mut self, factory: &F) -> PersistenceResult<SandboxMetadata>
@@ -44,11 +58,12 @@ impl PersistedPausedRecord {
         ensure_supported_version(self.version)?;
 
         let paused_state = factory
-            .decode_paused_state(self.artifact_root, self.state)
+            .decode_checkpoint(&self.backend, self.schema, self.artifact_root, self.state)
             .map_err(|source| SandboxPersistenceError::InvalidRecord {
                 reason: "failed to decode paused sandbox state".to_string(),
                 source: Some(source),
             })?;
+        self.metadata.backend.clone_from(&self.backend);
         self.metadata.state = SandboxState::Paused;
         self.metadata.paused_state = Some(paused_state);
 
@@ -56,6 +71,7 @@ impl PersistedPausedRecord {
     }
 
     fn into_metadata_without_runtime_state(mut self) -> SandboxMetadata {
+        self.metadata.backend.clone_from(&self.backend);
         self.metadata.state = SandboxState::Paused;
         self.metadata.paused_state = None;
         self.metadata
@@ -63,8 +79,21 @@ impl PersistedPausedRecord {
 }
 
 fn decode_record(bytes: &[u8]) -> PersistenceResult<PersistedPausedRecord> {
-    let record: PersistedPausedRecord =
+    let value: Value =
         serde_json::from_slice(bytes).map_err(|source| SandboxPersistenceError::InvalidRecord {
+            reason: "failed to deserialize record".into(),
+            source: Some(source.into()),
+        })?;
+    if value.get("version").and_then(Value::as_u64) == Some(u64::from(RECORD_VERSION))
+        && (value.get("backend").is_none() || value.get("schema").is_none())
+    {
+        return Err(SandboxPersistenceError::InvalidRecord {
+            reason: "versioned checkpoint is missing backend or payload schema".into(),
+            source: None,
+        });
+    }
+    let record: PersistedPausedRecord =
+        serde_json::from_value(value).map_err(|source| SandboxPersistenceError::InvalidRecord {
             reason: "failed to deserialize record".to_string(),
             source: Some(source.into()),
         })?;
@@ -73,7 +102,7 @@ fn decode_record(bytes: &[u8]) -> PersistenceResult<PersistedPausedRecord> {
 }
 
 fn ensure_supported_version(version: u32) -> PersistenceResult<()> {
-    if version == RECORD_VERSION {
+    if matches!(version, 1 | RECORD_VERSION) {
         Ok(())
     } else {
         Err(SandboxPersistenceError::InvalidRecord {
@@ -260,12 +289,24 @@ impl SandboxPersister for FileBackedSandboxPersister {
         let mut retained_artifacts = HashSet::new();
 
         for (key, bytes) in records {
+            if key.starts_with(RESIDENT_PREFIX.as_bytes()) {
+                continue;
+            }
             let sandbox_id_from_key = std::str::from_utf8(&key)
                 .ok()
                 .and_then(|value| SandboxId::parse_str(value).ok());
             let record = match decode_record(&bytes) {
                 Ok(record) => record,
                 Err(err) => {
+                    if serde_json::from_slice::<Value>(&bytes)
+                        .ok()
+                        .and_then(|value| value.get("version").and_then(Value::as_u64))
+                        .is_some_and(|version| version != 1)
+                    {
+                        retained_artifacts.extend(sandbox_id_from_key);
+                        warn!(error = %err, "retaining unsupported checkpoint record");
+                        continue;
+                    }
                     warn!(record_key = %String::from_utf8_lossy(&key), error = %err, "discarding invalid paused sandbox record");
                     if let Some(sandbox_id) = sandbox_id_from_key {
                         let _ = self.remove_record(&sandbox_id).await;
@@ -273,15 +314,30 @@ impl SandboxPersister for FileBackedSandboxPersister {
                     continue;
                 }
             };
+            if sandbox_id_from_key != Some(record.metadata.id) {
+                retained_artifacts.extend(sandbox_id_from_key);
+                warn!("retaining checkpoint with mismatched record identity");
+                continue;
+            }
             let sandbox_id = record.metadata.id;
 
+            let legacy =
+                record.backend == crate::snapshot::FIRECRACKER_BACKEND && record.schema == 1;
+            if !legacy && record.lifecycle == PersistedPausedLifecycle::Resuming {
+                retained_artifacts.insert(sandbox_id);
+                warn!(%sandbox_id, "retaining interrupted checkpoint restore for recovery");
+                sandboxes.push(record.into_metadata_without_runtime_state());
+                continue;
+            }
             if record.lifecycle == PersistedPausedLifecycle::Resuming {
                 warn!(sandbox_id = %sandbox_id, "discarding paused sandbox record left in resuming state");
                 self.cleanup_invalid_record(&sandbox_id).await?;
                 continue;
             }
 
-            if record.metadata.virtualization_mode != self.virtualization_mode {
+            if record.backend == crate::snapshot::FIRECRACKER_BACKEND
+                && record.metadata.virtualization_mode != self.virtualization_mode
+            {
                 warn!(
                     sandbox_id = %sandbox_id,
                     record_mode = %record.metadata.virtualization_mode,
@@ -293,12 +349,18 @@ impl SandboxPersister for FileBackedSandboxPersister {
                 continue;
             }
 
+            let record_version = record.version;
             match record.into_metadata(factory) {
                 Ok(metadata) => {
                     retained_artifacts.insert(sandbox_id);
                     sandboxes.push(metadata);
                 }
                 Err(err) => {
+                    if record_version != 1 {
+                        retained_artifacts.insert(sandbox_id);
+                        warn!(%sandbox_id, error = %err, "retaining checkpoint that cannot be decoded");
+                        continue;
+                    }
                     warn!(sandbox_id = %sandbox_id, error = %err, "discarding unusable paused sandbox record");
                     self.cleanup_invalid_record(&sandbox_id).await?;
                 }
@@ -314,6 +376,86 @@ impl SandboxPersister for FileBackedSandboxPersister {
         );
 
         Ok(sandboxes)
+    }
+
+    async fn load_residents(&self) -> PersistenceResult<Vec<ResidentRecord>> {
+        let entries = self
+            .db()
+            .await?
+            .entries()
+            .await
+            .map_err(|error| SandboxPersistenceError::store("scan resident records", error))?;
+        let mut records = Vec::new();
+        for (key, bytes) in entries {
+            if !key.starts_with(RESIDENT_PREFIX.as_bytes()) {
+                continue;
+            }
+            match serde_json::from_slice::<ResidentRecord>(&bytes) {
+                Ok(record)
+                    if record.version == ResidentRecord::VERSION
+                        && key == format!("{RESIDENT_PREFIX}{}", record.metadata.id).as_bytes() =>
+                {
+                    records.push(record)
+                }
+                _ => warn!("retaining unsupported or malformed resident record"),
+            }
+        }
+        Ok(records)
+    }
+
+    async fn sandbox_roster_complete(
+        &self,
+        checkpoints: &[SandboxMetadata],
+    ) -> PersistenceResult<bool> {
+        let entries = self
+            .db()
+            .await?
+            .entries()
+            .await
+            .map_err(|error| SandboxPersistenceError::store("check sandbox roster", error))?;
+        let known_checkpoints: HashSet<_> = checkpoints
+            .iter()
+            .map(|metadata| metadata.id.to_string())
+            .collect();
+        Ok(entries.iter().all(|(key, bytes)| {
+            if key.starts_with(RESIDENT_PREFIX.as_bytes()) {
+                return serde_json::from_slice::<ResidentRecord>(bytes).is_ok_and(|record| {
+                    record.version == ResidentRecord::VERSION
+                        && key.as_slice()
+                            == format!("{RESIDENT_PREFIX}{}", record.metadata.id).as_bytes()
+                });
+            }
+            std::str::from_utf8(key).is_ok_and(|key| known_checkpoints.contains(key))
+        }))
+    }
+
+    async fn has_resident_records(&self) -> PersistenceResult<bool> {
+        let entries =
+            self.db().await?.entries().await.map_err(|error| {
+                SandboxPersistenceError::store("scan resident ownership", error)
+            })?;
+        Ok(entries
+            .iter()
+            .any(|(key, _)| key.starts_with(RESIDENT_PREFIX.as_bytes())))
+    }
+
+    async fn persist_resident(&self, record: &ResidentRecord) -> PersistenceResult<()> {
+        let bytes = serde_json::to_vec(record).map_err(|error| {
+            SandboxPersistenceError::store("encode resident record", error.into())
+        })?;
+        self.db()
+            .await?
+            .put(format!("{RESIDENT_PREFIX}{}", record.metadata.id), bytes)
+            .await
+            .map_err(|error| SandboxPersistenceError::store("persist resident record", error))
+    }
+
+    async fn delete_resident(&self, id: &SandboxId) -> PersistenceResult<()> {
+        self.db()
+            .await?
+            .delete(format!("{RESIDENT_PREFIX}{id}"))
+            .await
+            .map_err(|error| SandboxPersistenceError::store("delete resident record", error))
     }
 
     async fn allocate_artifact_root(
@@ -359,6 +501,8 @@ impl SandboxPersister for FileBackedSandboxPersister {
         };
         let record = PersistedPausedRecord {
             version: RECORD_VERSION,
+            backend: paused_state.backend().into(),
+            schema: paused_state.schema_version(),
             lifecycle: PersistedPausedLifecycle::Paused,
             metadata: metadata.clone(),
             artifact_root: artifact_root.to_path_buf(),
@@ -501,6 +645,84 @@ mod tests {
             .get(sandbox_id.to_string())
             .await?
             .is_some())
+    }
+
+    #[tokio::test]
+    async fn checkpoint_v1_and_unknown_versions_keep_their_artifacts() -> anyhow::Result<()> {
+        let temp = TempDir::new()?;
+        let persister = test_persister(temp.path());
+        let id = SandboxId::new();
+        let root = persister.allocate_artifact_root(&id).await?.unwrap();
+        let metadata = SandboxMetadata {
+            id,
+            ..Default::default()
+        };
+        persister
+            .persist_paused(&metadata, Some(&root), paused_state(&root).as_ref())
+            .await?;
+        let mut record = serde_json::to_value(persister.get_record(&id).await?)?;
+        record["version"] = 1.into();
+        record.as_object_mut().unwrap().remove("backend");
+        record.as_object_mut().unwrap().remove("schema");
+        persister
+            .db()
+            .await?
+            .put(id.to_string(), serde_json::to_vec(&record)?)
+            .await?;
+        assert_eq!(
+            persister.load_all(&MockBackendFactory::new()).await?[0].id,
+            id
+        );
+        for (version, backend, schema) in [
+            (99, "firecracker", 1),
+            (2, "future", 1),
+            (2, "firecracker", 99),
+        ] {
+            record["version"] = version.into();
+            record["backend"] = backend.into();
+            record["schema"] = schema.into();
+            persister
+                .db()
+                .await?
+                .put(id.to_string(), serde_json::to_vec(&record)?)
+                .await?;
+            assert!(persister
+                .load_all(&MockBackendFactory::new())
+                .await?
+                .is_empty());
+            assert!(has_record(&persister, &id).await?);
+            assert!(root.exists());
+            assert!(!persister.sandbox_roster_complete(&[]).await?);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn resident_store_is_exclusive_and_retains_unsupported_records() -> anyhow::Result<()> {
+        let temp = TempDir::new()?;
+        let first = test_persister(temp.path());
+        let second = test_persister(temp.path());
+        let mut record = ResidentRecord {
+            version: ResidentRecord::VERSION,
+            metadata: SandboxMetadata::default(),
+            identity: crate::sandbox::ResidentIdentity {
+                backend: "mock".into(),
+                instance: Uuid::now_v7(),
+                fingerprint: None,
+            },
+        };
+        first.persist_resident(&record).await?;
+        assert!(second.load_residents().await.is_err());
+        assert_eq!(first.load_residents().await?[0].identity, record.identity);
+        assert!(first.sandbox_roster_complete(&[]).await?);
+        record.version = 99;
+        first.persist_resident(&record).await?;
+        assert!(first.load_residents().await?.is_empty());
+        assert!(!first.sandbox_roster_complete(&[]).await?);
+        drop(first);
+        let key = format!("{RESIDENT_PREFIX}{}", record.metadata.id);
+        assert!(second.db().await?.get(key).await?.is_some());
+        Ok(())
     }
 
     #[tokio::test]
@@ -861,6 +1083,10 @@ mod tests {
         persister
             .persist_paused(&metadata, Some(&snapshot_root), paused_state.as_ref())
             .await?;
+
+        let mut legacy = persister.get_record(&sandbox_id).await?;
+        legacy.version = 1;
+        persister.put_record(&legacy).await?;
 
         let loaded = persister.load_all(&RejectingFactory).await?;
 

@@ -11,7 +11,7 @@ use crate::virtualization::VirtualizationMode;
 
 pub use metrics::OrchestratorMetrics;
 pub use persistence::{
-    DisabledSandboxPersister, FileBackedSandboxPersister, PersistenceResult,
+    DisabledSandboxPersister, FileBackedSandboxPersister, PersistenceResult, ResidentRecord,
     SandboxPersistenceError, SandboxPersister,
 };
 pub use proxy::{ProxyLookupResult, ProxyTarget};
@@ -33,6 +33,8 @@ pub enum SandboxOperation {
     Build,
     Start,
     WaitReady,
+    Freeze,
+    Unfreeze,
     Pause,
     Resume,
     Snapshot,

@@ -185,7 +185,7 @@ impl TemplateBuildRunner {
         let launch_config =
             SandboxLaunchConfig::new(sandbox_id, context.build_snapshot_id.to_string())
                 .with_image_configs(&image_configs);
-        config = config.apply_launch_config(&launch_config);
+        config = config.apply_launch_config(&launch_config)?;
 
         let tools_drive_version = global.resolved_tools_version().to_string();
         self.run_template_build(

@@ -23,6 +23,17 @@ home_path = "/var/lib/aenv"
 # AENV_VIRTUALIZATION_MODE overrides this value.
 virtualization_mode = "kvm"
 
+# Runtime providers enabled on this node.
+enabled_sandbox_backends = ["firecracker"]
+
+[docker]
+# Experimental Docker-only nodes require a dedicated Engine and network.
+# owner = "docker-node-01"
+socket = "/var/run/docker.sock"
+network = "agentenv-isolated"
+max_sandboxes = 16
+allowed_images = []
+
 [firecracker]
 # Use an existing Firecracker executable instead of downloading one. It must
 # be a readable, non-empty, executable regular file.

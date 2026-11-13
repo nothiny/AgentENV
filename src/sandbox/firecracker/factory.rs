@@ -74,14 +74,58 @@ fn is_allowed_extra_boot_arg(arg: &str, allowed_prefixes: &[String]) -> bool {
         .any(|prefix| arg.starts_with(prefix))
 }
 
+#[async_trait::async_trait]
 impl SandboxBackendFactory for FirecrackerSandboxFactory {
+    async fn prepare_image(
+        &self,
+        resolver: &crate::image::ImageResolver,
+        image: &str,
+        options: Option<&crate::sandbox::BackendOptions>,
+    ) -> crate::image::ImageResult<crate::sandbox::PreparedSandboxImage> {
+        let options: crate::sandbox::FirecrackerImageOptions = options
+            .map(crate::sandbox::BackendOptions::decode_firecracker)
+            .transpose()
+            .map_err(|error| crate::image::ImageError::InvalidReference {
+                reason: error.to_string(),
+            })?
+            .unwrap_or_default();
+        let image = resolver.resolve(image).await?;
+        Ok(crate::sandbox::PreparedSandboxImage {
+            image_ref: image.image_ref,
+            context: image.base_context.into(),
+            raw_config: image.raw_config,
+            backend_options: Some(crate::sandbox::BackendOptions::firecracker(
+                crate::sandbox::FirecrackerFreshOptions {
+                    image_config_path: image.overlaybd_config_path,
+                    extra_drives: Vec::new(),
+                    extra_boot_args: options.extra_boot_args,
+                },
+            )),
+        })
+    }
+
+    fn requires_firecracker_host(&self) -> bool {
+        true
+    }
+
+    fn capability_limit(&self) -> &'static [crate::sandbox::BackendCapability] {
+        use crate::sandbox::BackendCapability::*;
+        &[Pause, Snapshot, Fork, Volumes]
+    }
+
     fn build(
         &self,
         build_spec: FreshSandboxBuildSpec,
         launch_config: SandboxLaunchConfig,
     ) -> Result<Box<dyn SandboxBackend>> {
+        let options: crate::sandbox::FirecrackerFreshOptions = build_spec
+            .backend_options
+            .as_ref()
+            .context("missing Firecracker fresh options")?
+            .decode_firecracker()?;
+        let launch_options = launch_config.firecracker_options()?;
         let user_image_config = OverlaybdConfig {
-            image_config_path: build_spec.image_config_path,
+            image_config_path: options.image_config_path,
             read_only: false,
             runtime_upper_mode: overlaybd::config::UpperMode::LogStructured,
         };
@@ -115,14 +159,18 @@ impl SandboxBackendFactory for FirecrackerSandboxFactory {
                     .context("requested rootfs size overflows bytes")?,
             )
         };
-        config.common.extra_drives = build_spec.extra_drives;
+        config.common.extra_drives = options.extra_drives;
+        config
+            .common
+            .extra_drives
+            .extend(launch_options.extra_drives);
         let allowed_extra_boot_args_prefixes = ConfigManager::global_config()
             .firecracker
             .allowed_extra_boot_args_prefixes
             .as_deref()
             .unwrap_or_default();
         if let Some(extra_boot_args) = filter_extra_boot_args(
-            build_spec.extra_boot_args.as_deref(),
+            options.extra_boot_args.as_deref(),
             allowed_extra_boot_args_prefixes,
         ) {
             config.boot_args = Some(match config.boot_args.take() {
@@ -138,7 +186,7 @@ impl SandboxBackendFactory for FirecrackerSandboxFactory {
             .then_some(build_spec.context.env_vars.clone());
         config.common.default_workdir = Some(build_spec.context.workdir.clone());
         config.common.default_user = build_spec.context.user.clone();
-        let config = config.apply_launch_config(&launch_config);
+        let config = config.apply_launch_config(&launch_config)?;
         let sandbox = FirecrackerSandbox::new_with_id(config, launch_config.sandbox_id)?;
         Ok(Box::new(sandbox))
     }

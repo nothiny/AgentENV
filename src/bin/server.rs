@@ -7,7 +7,10 @@ use agentenv::image::ImageResolver;
 use agentenv::observability::{ObservabilityReporter, ObservabilityService};
 use agentenv::orchestrator::Orchestrator;
 use agentenv::overlaybd::OverlaybdP2pRuntime;
-use agentenv::sandbox::{FirecrackerPool, FirecrackerSandboxFactory, UblkDeviceManager};
+use agentenv::sandbox::{
+    BackendAvailability, BackendId, BackendRegistry, FirecrackerPool, FirecrackerSandboxFactory,
+    UblkDeviceManager,
+};
 use agentenv::snapshot::SnapshotManager;
 use agentenv::template::TemplateBuilder;
 use agentenv::volume::{VolumeLimits, VolumeManager};
@@ -66,50 +69,93 @@ async fn main() -> anyhow::Result<()> {
     };
     let config = config_manager.config();
 
+    let identity = NodeIdentity::from_config(&config.node_identity);
+    let cluster_cpu_arc: Arc<RwLock<Option<String>>> = Arc::new(RwLock::new(None));
+    let mut backends = BackendRegistry::default();
+    for name in &config.enabled_sandbox_backends {
+        let id = BackendId::new(name)?;
+        match id.as_str() {
+            agentenv::snapshot::FIRECRACKER_BACKEND => backends.register(
+                id,
+                BackendAvailability::Ready,
+                FirecrackerSandboxFactory::with_cpu_config(Arc::clone(&cluster_cpu_arc)),
+            )?,
+            agentenv::sandbox::DOCKER_BACKEND => {
+                if !cli.setup_host && !cli.setup_only {
+                    let factory = agentenv::sandbox::DockerSandboxFactory::connect(
+                        &config.docker,
+                        config
+                            .docker
+                            .owner
+                            .clone()
+                            .ok_or_else(|| anyhow::anyhow!("docker.owner is required"))?,
+                        config.tools.control_plane_port,
+                    )
+                    .await?;
+                    backends.register(id, BackendAvailability::Ready, factory)?;
+                }
+            }
+            _ => anyhow::bail!("unknown sandbox backend {name}"),
+        }
+    }
+    let needs_firecracker = backends.requires_firecracker_host();
+
     if cli.setup_only {
-        agentenv::setup::ensure_provisioning(config).await?;
+        if needs_firecracker {
+            agentenv::setup::ensure_provisioning(config).await?;
+        }
         info!(target: "agentenv", "dependency setup complete (setup-only mode)");
         return Ok(());
     }
 
     if cli.setup_host {
-        agentenv::setup::ensure_host(config, &cli.runtime_user, &cli.runtime_group)?;
+        if needs_firecracker {
+            agentenv::setup::ensure_host(config, &cli.runtime_user, &cli.runtime_group)?;
+        }
         info!(target: "agentenv", "host setup complete");
         return Ok(());
     }
 
-    agentenv::privileges::require_runtime_capabilities()?;
+    let _node_lock = agentenv::setup::lock_runtime_node(&config.home_path)?;
+    if needs_firecracker {
+        agentenv::privileges::require_runtime_capabilities()?;
+    }
     agentenv::privileges::clear_ambient_capabilities()?;
 
     let api_key = ApiKey::resolve(config)?;
 
     let addr = std::env::var("API_ADDR").unwrap_or_else(|_| "0.0.0.0:8000".to_string());
-    let identity = NodeIdentity::from_config(&config.node_identity);
     let p2p_transport = agentenv::p2p::transport_from_config(config, &identity).await?;
     let p2p_local_endpoint = p2p_transport.local_endpoint();
     agentenv::image::initialize_image_cache_p2p_transport(Arc::clone(&p2p_transport));
-    let overlaybd_p2p =
-        OverlaybdP2pRuntime::start_from_app_config(config, Arc::clone(&p2p_transport)).await;
+    let overlaybd_p2p = if needs_firecracker {
+        let runtime =
+            OverlaybdP2pRuntime::start_from_app_config(config, Arc::clone(&p2p_transport)).await;
+        agentenv::setup::ensure_backend_environment(
+            config,
+            &backends,
+            runtime.read_facade_address(),
+        )
+        .await?;
+        UblkDeviceManager::init_global_from_config_with_p2p_publish_url(
+            config,
+            runtime.publish_address(),
+        )
+        .await?;
 
-    agentenv::setup::ensure_environment(config, overlaybd_p2p.read_facade_address()).await?;
-
-    // Initialize the global ublk device manager (spawns daemon if configured).
-    UblkDeviceManager::init_global_from_config_with_p2p_publish_url(
-        config,
-        overlaybd_p2p.publish_address(),
-    )
-    .await?;
-
-    if let Err(err) = FirecrackerPool::prime(std::time::Duration::from_secs(10)).await {
-        warn!(target: "agentenv", error = %err, "firecracker pool prime failed; continuing startup");
-    }
+        if let Err(err) = FirecrackerPool::prime(std::time::Duration::from_secs(10)).await {
+            warn!(target: "agentenv", error = %err, "firecracker pool prime failed; continuing startup");
+        }
+        runtime
+    } else {
+        OverlaybdP2pRuntime::disabled()
+    };
 
     let snapshot_p2p_transport = config
         .snapshot
         .p2p_enabled
         .then(|| Arc::clone(&p2p_transport));
     let snapshot_manager = Arc::new(SnapshotManager::new(snapshot_p2p_transport)?);
-    let cluster_cpu_arc: Arc<RwLock<Option<String>>> = Arc::new(RwLock::new(None));
     let template_builder = Arc::new(TemplateBuilder::with_cpu_config(Arc::clone(
         &cluster_cpu_arc,
     )));
@@ -125,9 +171,8 @@ async fn main() -> anyhow::Result<()> {
         )
         .await?,
     );
-    let factory = FirecrackerSandboxFactory::with_cpu_config(Arc::clone(&cluster_cpu_arc));
     let orchestrator = Orchestrator::with_file_backed_store_factory_and_volumes(
-        factory,
+        backends,
         Arc::clone(&volume_manager),
     )
     .await?;
@@ -216,8 +261,10 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
             info!(target: "agentenv", "shutting down ublk daemon");
-            if let Err(err) = UblkDeviceManager::global().shutdown_daemon().await {
-                warn!(target: "agentenv", error = %err, "error occurred while shutting down ublk daemon");
+            if needs_firecracker {
+                if let Err(err) = UblkDeviceManager::global().shutdown_daemon().await {
+                    warn!(target: "agentenv", error = %err, "error occurred while shutting down ublk daemon");
+                }
             }
             info!(target: "agentenv", "shutting down overlaybd p2p runtime");
             if let Err(err) = overlaybd_p2p.shutdown().await {

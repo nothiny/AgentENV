@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -16,6 +17,8 @@ import (
 // structured fields and then restored so the full body remains available for
 // the upstream request.
 // It only returns error when it's a fatal error and the request cannot be proceeded.
+var errCreateBodyTooLarge = errors.New("sandbox create request exceeds scheduling body limit")
+
 func buildScheduleHint(r *http.Request) (*schedulerv1.ScheduleRequestHint, error) {
 	if r.Method != http.MethodPost {
 		return nil, nil
@@ -26,6 +29,9 @@ func buildScheduleHint(r *http.Request) (*schedulerv1.ScheduleRequestHint, error
 		if err != nil {
 			return nil, err
 		}
+		if body == nil && r.Body != nil && r.Body != http.NoBody {
+			return nil, errCreateBodyTooLarge
+		}
 		return &schedulerv1.ScheduleRequestHint{
 			Kind: &schedulerv1.ScheduleRequestHint_NewColdSandbox{
 				NewColdSandbox: parseNewColdSandboxHint(body),
@@ -35,6 +41,9 @@ func buildScheduleHint(r *http.Request) (*schedulerv1.ScheduleRequestHint, error
 		body, err := captureRequestBody(r)
 		if err != nil {
 			return nil, err
+		}
+		if body == nil && r.Body != nil && r.Body != http.NoBody {
+			return nil, errCreateBodyTooLarge
 		}
 		return &schedulerv1.ScheduleRequestHint{
 			Kind: &schedulerv1.ScheduleRequestHint_NewSandbox{
@@ -109,7 +118,7 @@ type newColdSandboxBody struct {
 // request body. Malformed or partial bodies yield a best-effort hint rather
 // than an error, since scheduling hints are advisory.
 func parseNewColdSandboxHint(body []byte) *schedulerv1.NewColdSandboxHint {
-	hint := &schedulerv1.NewColdSandboxHint{}
+	hint := &schedulerv1.NewColdSandboxHint{Backend: requestedBackend(body)}
 	if len(body) == 0 {
 		return hint
 	}
@@ -141,7 +150,7 @@ type newSandboxBody struct {
 // body. Malformed or partial bodies yield a best-effort hint rather than an
 // error, since scheduling hints are advisory.
 func parseNewSandboxHint(body []byte) *schedulerv1.NewSandboxHint {
-	hint := &schedulerv1.NewSandboxHint{}
+	hint := &schedulerv1.NewSandboxHint{Backend: requestedBackend(body)}
 	if len(body) == 0 {
 		return hint
 	}
@@ -151,4 +160,14 @@ func parseNewSandboxHint(body []byte) *schedulerv1.NewSandboxHint {
 	}
 	hint.Metadata = parsed.Metadata
 	return hint
+}
+
+// Read backend separately from advisory fields and match serde's case-sensitive key.
+func requestedBackend(body []byte) string {
+	var fields map[string]json.RawMessage
+	var backend string
+	if json.Unmarshal(body, &fields) == nil {
+		_ = json.Unmarshal(fields["backend"], &backend)
+	}
+	return backend
 }
