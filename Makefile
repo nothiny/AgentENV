@@ -62,7 +62,7 @@ TARGET_PROFILE_DIR = $${CARGO_TARGET_DIR:-$$(pwd)/target}/$(PROFILE)
 	build-ublk install-ublk \
 	fmt clippy \
 	mutants coverage \
-	test test-unit test-integration prepare-agent-test-state test-agent test-agent-integration test-envd test-ublk \
+	test test-unit test-integration prepare-agent-test-state test-agent test-agent-integration test-docker-backend test-envd test-ublk \
 	test-e2e test-e2e-compose test-e2e-k8s test-e2e-all test-buildkit test-buildkit-users test-compose \
 	bench bench-snapshot bench-ublk bench-orchestrator-store \
 	ci-deps ci-deps-protoc \
@@ -125,13 +125,16 @@ test: test-agent test-envd test-ublk
 test-unit:
 	$(CARGO) test -p agentenv -p envd -p linux-cap --lib
 	$(CARGO) test -p aenv --bin aenv
-	$(CAPABILITY_TEST_ENV) $(CAPABILITY_RUNNER) $(CARGO) test -p agentenv --lib -- --ignored
+	$(CAPABILITY_TEST_ENV) $(CAPABILITY_RUNNER) $(CARGO) test -p agentenv --lib -- --ignored --skip sandbox::docker::tests::real_docker_envd_resumes_the_same_process
 	$(CAPABILITY_TEST_ENV) $(CAPABILITY_RUNNER) $(CARGO) test -p uvm-ublk -p uvm-ublk-daemon --lib
 	bash scripts/tests/verify-capability-runner.sh
 	bash scripts/tests/verify-install-service.sh
 	bash scripts/tests/verify-install-buildctl.sh
 
 test-integration: test-agent-integration test-envd test-ublk
+
+test-docker-backend:
+	CARGO="$(CARGO)" bash scripts/tests/docker-backend.sh
 
 prepare-agent-test-state:
 	$(CAPABILITY_TEST_ENV) $(CARGO) run --bin server -- --setup-only
@@ -141,7 +144,7 @@ test-agent: prepare-agent-test-state
 	export PATH="$(DEBUG_PROFILE_DIR):$$PATH"; \
 	export AENV_UBLK_DAEMON_BINARY_PATH="$(DEBUG_PROFILE_DIR)/uvm-ublk-daemon"; \
 	$(CAPABILITY_TEST_ENV) $(CAPABILITY_RUNNER) $(CARGO) test -p agentenv; \
-	$(CAPABILITY_TEST_ENV) $(CAPABILITY_RUNNER) $(CARGO) test -p agentenv --lib -- --ignored
+	$(CAPABILITY_TEST_ENV) $(CAPABILITY_RUNNER) $(CARGO) test -p agentenv --lib -- --ignored --skip sandbox::docker::tests::real_docker_envd_resumes_the_same_process
 
 test-agent-integration: prepare-agent-test-state
 	$(MAKE) build-ublk PROFILE=debug

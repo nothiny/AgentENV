@@ -1,0 +1,77 @@
+name: Docker backend tests
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'storage/**'
+      - 'thirdparty/envd/**'
+      - 'crates/**'
+      - 'images/docker-sandbox/**'
+      - 'config/**'
+      - 'scripts/tests/docker-backend.sh'
+      - 'Cargo.*'
+      - 'rust-toolchain.toml'
+      - 'Makefile'
+      - '.github/actions/**'
+      - '.github/workflows/docker-backend-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  docker-backend:
+    # The Engine and firewall rules live only on this disposable hosted VM.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/rust-ci-setup
+      - name: Start dedicated Docker Engine and provision test network
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo systemctl stop docker.socket docker.service
+          work="$RUNNER_TEMP/agentenv-docker"
+          mkdir -p "$work"
+          echo '{}' > "$work/daemon.json"
+          sudo systemd-run --unit=agentenv-test-docker \
+            "$(command -v dockerd)" --config-file="$work/daemon.json" \
+            --host="unix://$work/engine.sock" --group="$(id -gn)" --bridge=none \
+            --data-root="$work/data" --exec-root="$work/exec" --pidfile="$work/engine.pid"
+          export DOCKER_HOST="unix://$work/engine.sock"
+          for attempt in {1..30}; do
+            if docker info >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker info
+          docker network create --internal --subnet 10.240.1.0/24 --ip-range 10.240.1.0/25 \
+            --opt com.docker.network.bridge.name=aenv-ci \
+            --opt com.docker.network.bridge.gateway_mode_ipv4=isolated \
+            --opt com.docker.network.bridge.enable_icc=false aenv-ci
+          sudo iptables -I INPUT 1 -i aenv-ci -j DROP
+          sudo iptables -I INPUT 1 -i aenv-ci -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+          sudo ip addr add 10.240.1.254/24 dev aenv-ci
+          docker network create aenv-ci-build
+          docker run --detach --name aenv-test-registry --network aenv-ci-build \
+            -p 127.0.0.1::5000 registry:2
+          registry=$(docker port aenv-test-registry 5000/tcp)
+          for attempt in {1..20}; do
+            if curl -fsS "http://$registry/v2/" >/dev/null; then break; fi
+            sleep 1
+          done
+          docker buildx build --builder default --load \
+            -f images/docker-sandbox/Dockerfile -t "$registry/envd:test" images/docker-sandbox
+          docker push "$registry/envd:test"
+          image=$(docker image inspect --format '{{index .RepoDigests 0}}' "$registry/envd:test")
+          {
+            echo "AENV_TEST_DOCKER_SOCKET=$work/engine.sock"
+            echo "AENV_TEST_DOCKER_NETWORK=aenv-ci"
+            echo "AENV_TEST_DOCKER_IMAGE=$image"
+          } >> "$GITHUB_ENV"
+      - name: Verify Docker provider contract on a real Engine
+        run: make test-docker-backend
+      - name: Stop dedicated Engine
+        if: always()
+        run: sudo systemctl stop agentenv-test-docker.service
