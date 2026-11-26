@@ -193,6 +193,9 @@ pub(super) struct BundleSpec<'a> {
     pub drives: &'a [DriveBind],
     /// Whether the bundle is for restoring a CRIU dump rather than a start.
     pub restore: bool,
+    /// Whether the restore maps the dump's pages copy-on-write instead of
+    /// reading them (`share-pages`, a patched CRIU's option).
+    pub share_pages: bool,
     /// Whether to bind [`AUTH_DIR`] read-only at [`AUTH_MOUNT`]. Every new
     /// container has it; a restore has it when the dumped container did,
     /// since CRIU restores exactly the mounts it dumped.
@@ -221,8 +224,9 @@ pub(super) const ACCESS_TOKEN_HASH: &str = "access-token-hash";
 /// (`read unixpacket: EOF`), and this CRIU is built without nftables.
 pub(super) const CRIU_CONFIG: &str = "criu.conf";
 
-fn criu_config(cgroups_path: &str) -> String {
-    format!("tcp-close\ncgroup-root {cgroups_path}\n")
+fn criu_config(cgroups_path: &str, share_pages: bool) -> String {
+    let share = if share_pages { "share-pages\n" } else { "" };
+    format!("tcp-close\ncgroup-root {cgroups_path}\n{share}")
 }
 
 /// Writes `init.sh`, the /etc files and `config.json` into the work directory.
@@ -248,8 +252,11 @@ pub(super) fn write_bundle(spec: &BundleSpec<'_>) -> Result<()> {
     fs::write(dir.join("etc/hostname"), format!("{}\n", spec.hostname))
         .context("write hostname")?;
     if spec.restore {
-        fs::write(dir.join(CRIU_CONFIG), criu_config(spec.cgroups_path))
-            .context("write CRIU config")?;
+        fs::write(
+            dir.join(CRIU_CONFIG),
+            criu_config(spec.cgroups_path, spec.share_pages),
+        )
+        .context("write CRIU config")?;
     }
     if spec.auth {
         fs::create_dir_all(dir.join(AUTH_DIR)).context("create auth directory")?;
@@ -381,6 +388,7 @@ mod tests {
             cgroups_path: "/aenv-container/aenv-x",
             drives: DRIVES,
             restore: false,
+            share_pages: false,
             auth: true,
         }
     }
@@ -516,6 +524,15 @@ mod tests {
         assert_eq!(
             fs::read_to_string(temp.path().join(CRIU_CONFIG))?,
             "tcp-close\ncgroup-root /aenv-container/aenv-x\n"
+        );
+        write_bundle(&BundleSpec {
+            restore: true,
+            share_pages: true,
+            ..spec(temp.path())
+        })?;
+        assert_eq!(
+            fs::read_to_string(temp.path().join(CRIU_CONFIG))?,
+            "tcp-close\ncgroup-root /aenv-container/aenv-x\nshare-pages\n"
         );
         let config: Value = serde_json::from_slice(&fs::read(temp.path().join("config.json"))?)?;
         assert_eq!(

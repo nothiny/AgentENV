@@ -96,6 +96,11 @@ const CGROUP_PARENT: &str = "/aenv-container";
 const HOSTNAME: &str = "instance";
 const DEFAULT_PIDS_LIMIT: u32 = 4096;
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+/// How much longer a killed container may take to exit while every task it
+/// has left is blocked in I/O (an fsync to its volume, say): `SIGKILL` only
+/// lands once that I/O completes.
+const STOP_IO_GRACE: Duration = Duration::from_secs(60);
+const STOP_IO_POLL: Duration = Duration::from_millis(200);
 /// How often a resume checks whether CRIU has finished restoring.
 const RESTORE_POLL: Duration = Duration::from_millis(10);
 /// Where a dump keeps the pre-dump it builds on, relative to its own
@@ -151,20 +156,45 @@ impl ContainerSandboxFactory {
     pub fn from_config(config: &AppConfig) -> Self {
         let paths = ContainerPaths::from_config(config);
         let runtime = config.container.runtime.clone();
-        match pause_support(&runtime) {
+        let mut oci = OciRuntime::new(runtime.clone(), &paths.runtime_root);
+        // The CRIU every check below probes is the one the runtime runs.
+        let mut criu = PathBuf::from("criu");
+        let mut custom_criu = false;
+        if let Some(path) = &config.container.criu_path {
+            match oci.use_criu(path, &config.runtime_path.join("container/criu-bin")) {
+                Ok(linked) => {
+                    criu = linked;
+                    custom_criu = true;
+                }
+                Err(err) => warn!(
+                    criu = %path.display(),
+                    error = %format_args!("{err:#}"),
+                    "cannot use container.criu_path; using the criu on PATH"
+                ),
+            }
+        }
+        match pause_support(&runtime, &criu) {
             Ok(()) => crate::types::set_container_pause_available(true),
             Err(reason) => {
                 warn!(runtime = %runtime, %reason, "container sandboxes cannot pause on this node; timeouts delete them");
                 crate::types::set_container_pause_available(false);
             }
         }
+        let shared_pages = config.container.shared_pages
+            && if custom_criu {
+                shared_pages_support(&criu)
+            } else {
+                warn!("container.shared_pages needs a usable container.criu_path; launches copy their memory");
+                false
+            };
+        crate::types::set_container_shared_pages(shared_pages);
         let restores = NodeRestores::new(
             config.container.restore_concurrency,
             paths.dump_cache_base.clone(),
             config.container.dump_cache_mb.saturating_mul(1 << 20),
         );
         Self {
-            runtime: OciRuntime::new(runtime, &paths.runtime_root),
+            runtime: oci,
             paths,
             restores,
         }
@@ -220,11 +250,11 @@ impl ContainerSandboxFactory {
 /// runc's CRIU options (`--tcp-established`, `--file-locks`, a CRIU config
 /// annotation), which runc and crun take and runsc does not, and CRIU must
 /// be installed.
-fn pause_support(runtime: &str) -> std::result::Result<(), String> {
+fn pause_support(runtime: &str, criu: &Path) -> std::result::Result<(), String> {
     if !runtime_checkpoints_with_criu(runtime) {
         return Err(format!("{runtime} does not checkpoint with CRIU"));
     }
-    match std::process::Command::new("criu").arg("--version").output() {
+    match std::process::Command::new(criu).arg("--version").output() {
         Ok(output) if output.status.success() => {}
         Ok(output) => return Err(format!("criu --version failed: {}", output.status)),
         Err(err) => return Err(format!("criu is not available: {err}")),
@@ -255,6 +285,32 @@ fn pause_support(runtime: &str) -> std::result::Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Whether the CRIU at `criu` maps restored pages copy-on-write
+/// (`--share-pages`, images/criu's patch). Logs why not.
+fn shared_pages_support(criu: &Path) -> bool {
+    match std::process::Command::new(criu)
+        .args(["check", "--share-pages"])
+        .output()
+    {
+        Ok(output) if output.status.success() => {
+            info!(criu = %criu.display(), "launches from container snapshots share their memory pages");
+            true
+        }
+        Ok(output) => {
+            warn!(
+                criu = %criu.display(),
+                error = %String::from_utf8_lossy(&output.stderr).trim(),
+                "this CRIU cannot share pages (not built with images/criu's patch?); launches copy their memory"
+            );
+            false
+        }
+        Err(err) => {
+            warn!(criu = %criu.display(), error = %err, "cannot run container.criu_path; launches copy their memory");
+            false
+        }
+    }
 }
 
 fn runtime_checkpoints_with_criu(runtime: &str) -> bool {
@@ -524,6 +580,7 @@ impl SandboxBackendFactory for ContainerSandboxFactory {
         sandbox.auth_mount = section.auth_mount;
         sandbox.new_identity = true;
         sandbox.snapshot_hold = Some(snapshot.clone());
+        sandbox.shared_pages = crate::types::container_shared_pages();
         Ok(Box::new(sandbox))
     }
 
@@ -650,6 +707,10 @@ pub struct ContainerSandbox {
     /// has the permit.
     dump_lease: Mutex<Option<DumpLease>>,
     timings: Mutex<StartTimings>,
+    /// Its memory maps a snapshot dump's pages copy-on-write: it holds the
+    /// dump for its whole life, and cannot itself be captured, since its
+    /// dump would name the node's cached dump files.
+    shared_pages: bool,
 }
 
 /// How long the phases of starting a sandbox took, logged once it is ready.
@@ -662,6 +723,48 @@ struct StartTimings {
     /// Getting the unpacked snapshot dump, and how.
     dump: Option<(Duration, DumpSource)>,
     spawn: Option<Duration>,
+}
+
+/// A task of a container's cgroup, as `/proc/<pid>/stat` and `wchan` show it.
+#[derive(Debug)]
+#[allow(dead_code)] // Read through `Debug` in the log.
+struct TaskState {
+    pid: u32,
+    state: char,
+    wchan: String,
+}
+
+impl TaskState {
+    /// In uninterruptible sleep (`D`), or already a zombie (`Z`) or dead.
+    fn dying_or_blocked(&self) -> bool {
+        matches!(self.state, 'D' | 'Z' | 'X' | 'x')
+    }
+}
+
+/// The state of every task in the cgroup at `cgroup`, as far as readable.
+fn cgroup_task_states(cgroup: &Path) -> Vec<TaskState> {
+    let Ok(pids) = std::fs::read_to_string(cgroup.join("cgroup.threads"))
+        .or_else(|_| std::fs::read_to_string(cgroup.join("cgroup.procs")))
+    else {
+        return Vec::new();
+    };
+    pids.lines()
+        .filter_map(|line| line.trim().parse::<u32>().ok())
+        .filter_map(|pid| {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            Some(TaskState {
+                pid,
+                state: stat_state(&stat)?,
+                wchan: std::fs::read_to_string(format!("/proc/{pid}/wchan")).unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
+/// The state letter of a `/proc/<pid>/stat` line: the field after the
+/// command name, which is in parentheses and may itself hold `)`.
+fn stat_state(stat: &str) -> Option<char> {
+    stat[stat.rfind(')')? + 1..].trim_start().chars().next()
 }
 
 fn millis(duration: Option<Duration>) -> i64 {
@@ -743,6 +846,7 @@ impl ContainerSandbox {
             restore_permit: Mutex::new(None),
             dump_lease: Mutex::new(None),
             timings: Mutex::new(StartTimings::default()),
+            shared_pages: false,
         }
     }
 
@@ -1122,6 +1226,12 @@ impl ContainerSandbox {
     /// launch) takes a new access token from the source's envd only through
     /// the auth directory and the patched envd.
     fn check_capture(&self, restored: &str) -> Result<()> {
+        if self.shared_pages {
+            bail!(
+                "its memory maps a snapshot's dump on this node (container.shared_pages), \
+                 which a capture would depend on"
+            );
+        }
         if let Some(attached) = self.writable_attached_drive() {
             bail!(
                 "it has writable attached drive '{}'",
@@ -1637,6 +1747,7 @@ impl ContainerSandbox {
             cgroups_path: &cgroups_path,
             drives: &self.drive_binds(),
             restore: self.restore.is_some(),
+            share_pages: self.shared_pages && self.restore.is_some(),
             auth: self.auth_mount,
         })?;
         if self.new_identity {
@@ -1731,8 +1842,11 @@ impl ContainerSandbox {
             }
             self.wait_restored().await?;
             // CRIU has read the dump and filled the memory: the next restore
-            // may go.
-            self.release_restore_turn();
+            // may go. Shared pages keep mapping the dump.
+            self.restore_permit.lock().unwrap().take();
+            if !self.shared_pages {
+                self.dump_lease.lock().unwrap().take();
+            }
             *restored.lock().unwrap() = Some(started.elapsed());
             // The runtime reports the container running just before CRIU
             // stops dropping its packets: retry dropped probes quickly.
@@ -1810,6 +1924,7 @@ impl ContainerSandbox {
         info!(
             container = %self.container_id,
             restored = self.restore.is_some(),
+            shared_pages = self.shared_pages,
             queued_ms = millis(timings.queued),
             storage_ms = millis(timings.storage),
             network_ms = millis(timings.network),
@@ -1831,6 +1946,34 @@ impl ContainerSandbox {
         self.restore_permit.lock().unwrap().take();
     }
 
+    /// Waits, up to [`STOP_IO_GRACE`], for a killed container whose tasks
+    /// are all in uninterruptible sleep, i.e. finishing I/O before the kill
+    /// can land. Returns whether it exited. Gives up at once if a task is
+    /// doing anything else, since then the kill is not just delayed.
+    async fn wait_out_blocked_io(&self, exited: &mut watch::Receiver<ExitState>) -> bool {
+        let started = Instant::now();
+        let mut logged = false;
+        while started.elapsed() < STOP_IO_GRACE {
+            if exited.borrow().is_some() {
+                return true;
+            }
+            let tasks = cgroup_task_states(&self.cgroup_dir());
+            if tasks.is_empty() || tasks.iter().any(|task| !task.dying_or_blocked()) {
+                return exited.borrow().is_some();
+            }
+            if !logged {
+                logged = true;
+                warn!(
+                    container = %self.container_id,
+                    tasks = ?tasks,
+                    "killed container is blocked in I/O; waiting for it to exit"
+                );
+            }
+            let _ = tokio::time::timeout(STOP_IO_POLL, exited.wait_for(Option::is_some)).await;
+        }
+        exited.borrow().is_some()
+    }
+
     async fn stop_inner(&mut self) -> Result<()> {
         self.release_restore_turn();
         if let Some(envd) = self.envd.take() {
@@ -1839,12 +1982,22 @@ impl ContainerSandbox {
         let mut failures = Vec::new();
         if let Some(mut exited) = self.exited.take() {
             if exited.borrow().is_none() {
+                // A delete seals the volumes and keeps them frozen. A process
+                // writing to one is stuck until they thaw: it neither dies
+                // nor lets runc freeze its cgroup to signal it (`kill --all`
+                // then waits out its freezer timeout). They are sealed, so
+                // what it writes from here goes to the upper layer that is
+                // discarded with them.
+                if let Err(err) = self.thaw_frozen() {
+                    failures.push(format!("{err:#}"));
+                }
                 if let Err(err) = self.runtime.kill(&self.container_id, "KILL").await {
                     failures.push(format!("kill: {err:#}"));
                 }
                 if tokio::time::timeout(STOP_TIMEOUT, exited.wait_for(Option::is_some))
                     .await
                     .is_err()
+                    && !self.wait_out_blocked_io(&mut exited).await
                 {
                     failures.push(format!(
                         "container did not exit within {}s",
@@ -1964,6 +2117,13 @@ impl SandboxBackend for ContainerSandbox {
         let root = artifact_root
             .context("pausing a container sandbox needs an artifact root")
             .map_err(SandboxCaptureError::recoverable)?;
+        if self.shared_pages {
+            return Err(SandboxCaptureError::recoverable(anyhow!(
+                "container sandbox {} maps a snapshot's dump on this node \
+                 (container.shared_pages) and cannot be paused",
+                self.id
+            )));
+        }
         if self.has_exited() {
             // Nothing is left to keep running: the sandbox must be cleaned up,
             // not put back.
@@ -2261,6 +2421,24 @@ mod tests {
         assert!(runtime_checkpoints_with_criu("/usr/sbin/crun"));
         assert!(!runtime_checkpoints_with_criu("runsc"));
         assert!(!runtime_checkpoints_with_criu("/usr/local/bin/runsc"));
+    }
+
+    #[test]
+    fn a_task_state_is_read_past_its_command_name() {
+        assert_eq!(stat_state("42 (genlog) D 1 42 42 0 -1"), Some('D'));
+        assert_eq!(stat_state("7 (a) b (c)) S 1 7"), Some('S'));
+        assert_eq!(stat_state("garbage"), None);
+        let blocked = TaskState {
+            pid: 1,
+            state: 'D',
+            wchan: String::new(),
+        };
+        assert!(blocked.dying_or_blocked());
+        let running = TaskState {
+            state: 'R',
+            ..blocked
+        };
+        assert!(!running.dying_or_blocked());
     }
 
     #[tokio::test]

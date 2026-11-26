@@ -1106,6 +1106,16 @@ impl ApiImpl {
                  drives and volumes; omit attachedDrives and volumeMounts",
             )));
         }
+        // Launches that share the dump's pages cannot be captured: they are
+        // deleted, not paused, on timeout.
+        let shares_pages = container_snapshot && crate::types::container_shared_pages();
+        if shares_pages && body.auto_pause == Some(true) {
+            return Ok(SandboxesPostResponse::Status400_BadRequest(Self::error(
+                400,
+                "this node launches container snapshots with shared memory pages \
+                 (container.shared_pages), which cannot be paused; omit autoPause",
+            )));
+        }
         let attached_drives = attached_drives.unwrap_or_default();
         let requested_drive_count =
             attached_drives.len() + body.volume_mounts.as_ref().map_or(0, Vec::len);
@@ -1196,6 +1206,7 @@ impl ApiImpl {
             timeout: duration_from_secs(body.timeout),
             timeout_action: match body.auto_pause {
                 Some(false) => SandboxTimeoutAction::Delete,
+                _ if shares_pages => SandboxTimeoutAction::Delete,
                 _ => SandboxTimeoutAction::Pause,
             },
             auto_resume: body.auto_resume.as_ref().is_some_and(|cfg| cfg.enabled),

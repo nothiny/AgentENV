@@ -66,6 +66,26 @@ pub(super) fn remove_netns(path: &Path) -> Result<()> {
     }
 }
 
+fn ip_in(netns: &Path, args: &[&str]) -> Result<()> {
+    let mut net = std::ffi::OsString::from("--net=");
+    net.push(netns);
+    let output = Command::new("nsenter")
+        .arg(&net)
+        .arg("ip")
+        .args(args)
+        .output()
+        .context("spawn nsenter ip")?;
+    if !output.status.success() {
+        bail!(
+            "ip {} in {}: {}",
+            args.join(" "),
+            netns.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
 /// Runs `commands` as one `ip -batch` in `netns`: one process instead of
 /// one per command. `ip` stops at the first failing command.
 fn ip_batch_in(netns: &Path, commands: &[String]) -> Result<()> {
@@ -107,15 +127,18 @@ pub(super) fn attach_guest(slot_netns: &Path, guest_netns: &Path, link: GuestLin
     let addr = format!("{}/{}", link.guest_ip, link.prefix);
     let tap_ip = link.tap_ip.to_string();
 
-    // `ip -batch` splits on whitespace: the netns path must not have any.
-    if guest_str.contains(char::is_whitespace) {
-        bail!("guest netns path {guest_str:?} has whitespace");
-    }
+    ip_batch_in(slot_netns, &["link del tap0".to_owned()])?;
+    // On its own, as arguments: `ip -batch` would split a netns path with
+    // spaces in it (it derives from the state directory).
+    ip_in(
+        slot_netns,
+        &[
+            "link", "add", "tap0", "type", "veth", "peer", "name", "eth0", "netns", guest_str,
+        ],
+    )?;
     ip_batch_in(
         slot_netns,
         &[
-            "link del tap0".to_owned(),
-            format!("link add tap0 type veth peer name eth0 netns {guest_str}"),
             format!("addr add {tap} dev tap0"),
             "link set tap0 up".to_owned(),
         ],

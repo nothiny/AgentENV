@@ -61,6 +61,20 @@ pub fn set_container_pause_available(available: bool) {
     CONTAINER_CRIU.store(available, Ordering::Relaxed);
 }
 
+/// Whether sandboxes launched from container snapshots on this node map the
+/// dump's memory copy-on-write (`container.shared_pages` with a CRIU that
+/// supports it), set once at startup. Such sandboxes cannot be captured, so
+/// they are deleted rather than paused on timeout.
+static CONTAINER_SHARED_PAGES: AtomicBool = AtomicBool::new(false);
+
+pub fn set_container_shared_pages(enabled: bool) {
+    CONTAINER_SHARED_PAGES.store(enabled, Ordering::Relaxed);
+}
+
+pub fn container_shared_pages() -> bool {
+    CONTAINER_SHARED_PAGES.load(Ordering::Relaxed)
+}
+
 impl SandboxBackendKind {
     pub const ALL: [Self; 2] = [Self::Firecracker, Self::Container];
 

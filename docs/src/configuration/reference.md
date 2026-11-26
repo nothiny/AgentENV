@@ -44,6 +44,8 @@ Read only when `"container"` is in `enabled_backends`.
 | `dump_cache_mb` | integer | `16384` | MiB of snapshot process dumps kept unpacked for launches from the same snapshot to share. Dumps in use are always kept; idle ones beyond this are removed, least recently used first |
 | `pre_dump_min_mb` | integer | `256` | A capture (memory snapshot, full fork, pause) of processes using at least this many MiB of anonymous memory first pre-dumps them while they run, so the dump while they are frozen writes only the pages changed since. `0` pre-dumps always |
 | `dump_compression` | `"none"` or `"zstd"` | `"none"` | How memory snapshots archive their process dump. `zstd` (fast level, multi-threaded) writes and stores less at some CPU cost; launches read either |
+| `shared_pages` | boolean | `false` | Prototype: sandboxes launched from container snapshots map the dump's memory copy-on-write from the node's unpacked dump instead of copying it, so launches of one snapshot share its pages. Needs `criu_path`; checked at startup with `criu check --share-pages`. Such sandboxes cannot be snapshotted, forked or paused, and are deleted on timeout. A process that drops pages with `MADV_DONTNEED` reads the snapshot's contents back, not zeros |
+| `criu_path` | string | unset | A CRIU to checkpoint and restore with instead of the one on `PATH`, such as one built by `images/criu/build.sh` |
 
 ## `[firecracker]`
 

@@ -43,6 +43,12 @@ dump_cache_mb = 16384
 pre_dump_min_mb = 256
 # How snapshot process dumps are archived: "none" or "zstd".
 dump_compression = "none"
+# Prototype: launches from container snapshots map the dump's memory
+# copy-on-write instead of copying it, so they share its pages. Needs a CRIU
+# built with images/criu's patch, named by criu_path. Such sandboxes cannot be
+# snapshotted, forked or paused, and are deleted on timeout.
+shared_pages = false
+# criu_path = "/opt/criu-shared/criu"
 
 [firecracker]
 # Use an existing Firecracker executable instead of downloading one. It must

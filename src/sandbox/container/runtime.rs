@@ -18,6 +18,9 @@ const STATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 pub(super) struct OciRuntime {
     binary: String,
     root: PathBuf,
+    /// A directory whose `criu` the runtime runs instead of the one on
+    /// `PATH`: runc and crun both look `criu` up there.
+    criu_dir: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -36,7 +39,40 @@ impl OciRuntime {
         Self {
             binary: binary.into(),
             root: root.into(),
+            criu_dir: None,
         }
+    }
+
+    /// Runs the CRIU at `criu`, whatever its file name, for checkpoints and
+    /// restores: runc and crun look `criu` up on `PATH`, so `dir` gets a
+    /// `criu` link to it and goes first on theirs. Returns the link, which
+    /// is what they run.
+    pub(super) fn use_criu(&mut self, criu: &Path, dir: &Path) -> Result<PathBuf> {
+        let target =
+            std::fs::canonicalize(criu).with_context(|| format!("resolve {}", criu.display()))?;
+        std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+        let link = dir.join("criu");
+        match std::fs::remove_file(&link) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err).with_context(|| format!("remove {}", link.display())),
+        }
+        std::os::unix::fs::symlink(&target, &link)
+            .with_context(|| format!("link {} to {}", link.display(), target.display()))?;
+        self.criu_dir = Some(dir.to_path_buf());
+        Ok(link)
+    }
+
+    #[cfg(test)]
+    fn criu_dir(&self) -> Option<&Path> {
+        self.criu_dir.as_deref()
+    }
+
+    fn is_crun(&self) -> bool {
+        Path::new(&self.binary)
+            .file_name()
+            .and_then(|name| name.to_str())
+            == Some("crun")
     }
 
     /// The runtime's command name, as configured.
@@ -47,6 +83,14 @@ impl OciRuntime {
     fn command(&self) -> Command {
         let mut command = Command::new(&self.binary);
         command.arg("--root").arg(&self.root);
+        if let Some(dir) = &self.criu_dir {
+            let mut path = std::ffi::OsString::from(dir);
+            if let Some(inherited) = std::env::var_os("PATH") {
+                path.push(":");
+                path.push(inherited);
+            }
+            command.env("PATH", path);
+        }
         command
     }
 
@@ -85,6 +129,12 @@ impl OciRuntime {
             .arg("--bundle")
             .arg(bundle)
             .arg(id);
+        // crun drives CRIU through libcriu and does not pass the bundle's
+        // `org.criu.config` file; CRIU reads the one CRIU_CONFIG_FILE names.
+        let config = bundle.join(super::bundle::CRIU_CONFIG);
+        if self.is_crun() && config.exists() {
+            command.env("CRIU_CONFIG_FILE", config);
+        }
         self.spawn_foreground(command, "restore", id)
     }
 
@@ -337,6 +387,26 @@ fn parse_list(stdout: &[u8]) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_criu_of_any_name_runs_as_criu() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let patched = temp.path().join("opt/criu-patched");
+        std::fs::create_dir_all(patched.parent().unwrap())?;
+        std::fs::write(&patched, b"")?;
+        let mut runtime = OciRuntime::new("runc", temp.path().join("root"));
+        let dir = temp.path().join("run/criu-bin");
+        let link = runtime.use_criu(&patched, &dir)?;
+        assert_eq!(link, dir.join("criu"));
+        assert_eq!(std::fs::read_link(&link)?, std::fs::canonicalize(&patched)?);
+        assert_eq!(runtime.criu_dir(), Some(dir.as_path()));
+        // A restart links it again.
+        runtime.use_criu(&patched, &dir)?;
+        assert!(runtime
+            .use_criu(&temp.path().join("missing"), &dir)
+            .is_err());
+        Ok(())
+    }
 
     #[test]
     fn a_runtime_named_by_path_is_the_same_runtime() -> Result<()> {

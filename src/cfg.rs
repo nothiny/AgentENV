@@ -174,6 +174,15 @@ pub struct ContainerConfig {
     /// How snapshot process dumps are archived: `none` or `zstd`.
     #[config(default = "none")]
     pub dump_compression: DumpCompression,
+    /// Prototype: sandboxes launched from container snapshots map the
+    /// dump's memory copy-on-write instead of copying it, so launches of one
+    /// snapshot share its pages. Needs `criu_path`. Such sandboxes cannot be
+    /// snapshotted, forked or paused.
+    #[config(default = false)]
+    pub shared_pages: bool,
+    /// A CRIU to checkpoint and restore with instead of the one on `PATH`,
+    /// e.g. one built with images/criu's patches.
+    pub criu_path: Option<PathBuf>,
 }
 
 /// How a container snapshot's process dump is archived.
@@ -1142,6 +1151,12 @@ impl AppConfig {
         if self.container.restore_concurrency == 0 {
             bail!("container.restore_concurrency must be greater than 0");
         }
+        if self.backend_enabled(SandboxBackendKind::Container)
+            && self.container.shared_pages
+            && self.container.criu_path.is_none()
+        {
+            bail!("container.shared_pages needs container.criu_path, a CRIU with share-pages");
+        }
         Ok(())
     }
 
@@ -1863,6 +1878,13 @@ mod tests {
         config.container.restore_concurrency = 0;
         let err = config.validate_enabled_backends().unwrap_err();
         assert!(err.to_string().contains("restore_concurrency"), "{err:#}");
+        config.container.restore_concurrency = 8;
+        config.enabled_backends = vec![SandboxBackendKind::Container];
+        config.container.shared_pages = true;
+        let err = config.validate_enabled_backends().unwrap_err();
+        assert!(err.to_string().contains("criu_path"), "{err:#}");
+        config.container.criu_path = Some(PathBuf::from("/opt/criu/criu"));
+        config.validate_enabled_backends().unwrap();
     }
 
     #[test]

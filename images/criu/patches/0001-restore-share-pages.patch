@@ -1,0 +1,279 @@
+diff --git a/criu/config.c b/criu/config.c
+index 1322a49..74d69b8 100644
+--- a/criu/config.c
++++ b/criu/config.c
+@@ -703,6 +703,7 @@ int parse_options(int argc, char **argv, bool *usage_error, bool *has_exec_cmd,
+ 		BOOL_OPT("mntns-compat-mode", &opts.mntns_compat_mode),
+ 		BOOL_OPT("unprivileged", &opts.unprivileged),
+ 		BOOL_OPT("ghost-fiemap", &opts.ghost_fiemap),
++		BOOL_OPT("share-pages", &opts.share_pages),
+ 		{},
+ 	};
+ 
+diff --git a/criu/cr-restore.c b/criu/cr-restore.c
+index 1f4881d..d53a60d 100644
+--- a/criu/cr-restore.c
++++ b/criu/cr-restore.c
+@@ -3461,6 +3461,7 @@ static int sigreturn_restore(pid_t pid, struct task_restore_args *task_args, uns
+ 	task_args->thread_args = thread_args;
+ 
+ 	task_args->auto_dedup = opts.auto_dedup;
++	task_args->share_pages = opts.share_pages;
+ 
+ 	/*
+ 	 * In the restorer we need to know if it is SELinux or not. For SELinux
+diff --git a/criu/include/cr_options.h b/criu/include/cr_options.h
+index ab0bd8f..5f9994e 100644
+--- a/criu/include/cr_options.h
++++ b/criu/include/cr_options.h
+@@ -180,6 +180,8 @@ struct cr_options {
+ 	bool aufs; /* auto-detected, not via cli */
+ 	bool overlayfs;
+ 	int ghost_fiemap;
++	/* Map whole private VMAs MAP_PRIVATE from the page images on restore */
++	int share_pages;
+ #ifdef CONFIG_BINFMT_MISC_VIRTUALIZED
+ 	bool has_binfmt_misc; /* auto-detected */
+ #endif
+diff --git a/criu/include/pagemap.h b/criu/include/pagemap.h
+index 3ae15de..9608491 100644
+--- a/criu/include/pagemap.h
++++ b/criu/include/pagemap.h
+@@ -106,6 +106,14 @@ extern int open_page_read_at(int dfd, unsigned long id, struct page_read *pr, in
+ struct task_restore_args;
+ 
+ int pagemap_enqueue_iovec(struct page_read *pr, void *buf, unsigned long len, struct list_head *to);
++/*
++ * Finds the nr pages at vaddr, from the current pagemap entry on, as one
++ * contiguous range of one local pages image, following the parent when
++ * they are all in it. Returns 1 with its fd and offset, 0 otherwise (zero,
++ * lazily restored or remote pages, holes, or pages split between images). Does not
++ * move the page read, though it may seek its parent forward.
++ */
++int page_read_file_range(struct page_read *pr, unsigned long vaddr, unsigned long nr, int *fd, off_t *off);
+ int pagemap_render_iovec(struct list_head *from, struct task_restore_args *ta);
+ 
+ /*
+diff --git a/criu/include/restorer.h b/criu/include/restorer.h
+index a4fb7ea..875d23d 100644
+--- a/criu/include/restorer.h
++++ b/criu/include/restorer.h
+@@ -225,6 +225,8 @@ struct task_restore_args {
+ 
+ 	bool can_map_vdso;
+ 	bool auto_dedup;
++	/* --share-pages: map page runs from vma_ios_fd instead of reading them */
++	bool share_pages;
+ 	unsigned long vdso_rt_size;
+ 	struct vdso_maps vdso_maps_rt;	 /* runtime vdso symbols */
+ 	unsigned long vdso_rt_parked_at; /* safe place to keep vdso */
+diff --git a/criu/mem.c b/criu/mem.c
+index c9578ef..1aa9162 100644
+--- a/criu/mem.c
++++ b/criu/mem.c
+@@ -1089,6 +1089,8 @@ static int restore_priv_vma_content(struct pstree_item *t, struct page_read *pr)
+ 	unsigned int nr_compared = 0;
+ 	unsigned int nr_enqueued = 0;
+ 	unsigned int nr_lazy = 0;
++	unsigned int nr_mapped = 0;
++	unsigned long mapped_end = 0;
+ 	unsigned long va;
+ 
+ 	vma = list_first_entry(vmas, struct vma_area, list);
+@@ -1145,6 +1147,55 @@ static int restore_priv_vma_content(struct pstree_item *t, struct page_read *pr)
+ 				goto err_addr;
+ 			}
+ 
++			/* The rest of a VMA mapped from its image below. */
++			if (va < mapped_end) {
++				unsigned long len = min_t(unsigned long, (nr_pages - i) * PAGE_SIZE, mapped_end - va);
++
++				pr->skip_pages(pr, len);
++				va += len;
++				i += (len >> PAGE_SHIFT) - 1;
++				continue;
++			}
++
++			/*
++			 * --share-pages: a premapped private VMA whose every page
++			 * is in one contiguous run of one pages image is mapped
++			 * from it MAP_PRIVATE instead of read: restores of one
++			 * dump share its page cache, and a page is copied only
++			 * when written. The premapped area is replaced whole, so
++			 * it stays one VMA for the restorer to move.
++			 *
++			 * Only in a task with no children to restore: a child
++			 * inherits premapped VMAs and drops the pages it did not
++			 * have with MADV_DONTNEED, which on a file mapping reads
++			 * this dump back instead of zeros.
++			 */
++			if (opts.share_pages && va == vma->e->start && vma_area_is(vma, VMA_PREMMAPED) &&
++			    !vma_inherited(vma) && list_empty(&t->children)) {
++				unsigned long vma_pages = vma_entry_len(vma->e) / PAGE_SIZE;
++				int fd;
++				off_t foff;
++
++				if (page_read_file_range(pr, va, vma_pages, &fd, &foff) > 0 && !(foff & (PAGE_SIZE - 1))) {
++					void *at = decode_pointer(vma->premmaped_addr);
++					/* As premap_private_vma() maps it; the restorer drops PROT_WRITE. */
++					void *m = mmap(at, vma_pages * PAGE_SIZE, vma->e->prot | PROT_WRITE,
++						       MAP_PRIVATE | MAP_FIXED, fd, foff);
++
++					if (m == at) {
++						pr_debug("Mapped %lu pages at %lx from image offset %lx\n", vma_pages, va,
++							 (long)foff);
++						bitmap_set(vma->page_bitmap, 0, vma_pages);
++						nr_mapped += vma_pages;
++						mapped_end = vma->e->end;
++						/* Skip this page, and the rest, above. */
++						i--;
++						continue;
++					}
++					pr_perror("Can't map %lu pages at %lx; reading them", vma_pages, va);
++				}
++			}
++
+ 			if (!vma_area_is(vma, VMA_PREMMAPED)) {
+ 				unsigned long len = min_t(unsigned long, (nr_pages - i) * PAGE_SIZE, vma->e->end - va);
+ 
+@@ -1263,6 +1314,7 @@ err_read:
+ 	pr_info("nr_dropped_pages:  %d\n", nr_dropped);
+ 	pr_info("nr_enqueued:       %d\n", nr_enqueued);
+ 	pr_info("nr_lazy:           %d\n", nr_lazy);
++	pr_info("nr_mapped:         %d\n", nr_mapped);
+ 
+ 	return 0;
+ 
+diff --git a/criu/pagemap.c b/criu/pagemap.c
+index 85bb922..c0235e9 100644
+--- a/criu/pagemap.c
++++ b/criu/pagemap.c
+@@ -231,6 +231,54 @@ static int read_parent_page(struct page_read *pr, unsigned long vaddr, int nr, v
+ 	return 0;
+ }
+ 
++static int maybe_read_page_local(struct page_read *pr, unsigned long vaddr, int nr, void *buf, unsigned flags);
++
++int page_read_file_range(struct page_read *pr, unsigned long vaddr, unsigned long nr, int *fd, off_t *off)
++{
++	PagemapEntry *pe = pr->pe;
++	unsigned long next = vaddr, end = vaddr + nr * PAGE_SIZE;
++	bool parent;
++	int i;
++
++	if (!pe || vaddr < pe->vaddr || vaddr < pr->cvaddr || vaddr >= pe->vaddr + pagemap_len(pe))
++		return 0;
++
++	/*
++	 * Consecutive entries from the current one must cover the range, all
++	 * in the parent or all present here: present pages of consecutive
++	 * entries follow each other in the pages image.
++	 */
++	parent = pagemap_in_parent(pe);
++	for (i = pr->curr_pme; i < pr->nr_pmes && next < end; i++) {
++		PagemapEntry *e = pr->pmes[i];
++
++		if (e->vaddr > next || e->vaddr + pagemap_len(e) <= next)
++			return 0;
++		if (pagemap_in_parent(e) != parent)
++			return 0;
++		if (!parent && (!pagemap_present(e) || (opts.lazy_pages && pagemap_lazy(e))))
++			return 0;
++		next = e->vaddr + pagemap_len(e);
++	}
++	if (next < end)
++		return 0;
++
++	if (parent) {
++		struct page_read *ppr = pr->parent;
++
++		if (!ppr || ppr->seek_pagemap(ppr, vaddr) <= 0)
++			return 0;
++		return page_read_file_range(ppr, vaddr, nr, fd, off);
++	}
++
++	if (pr->maybe_read_page != maybe_read_page_local)
++		return 0;
++
++	*fd = img_raw_fd(pr->pi);
++	*off = pr->pi_off + (vaddr - pr->cvaddr);
++	return 1;
++}
++
+ static int read_local_page(struct page_read *pr, unsigned long vaddr, unsigned long len, void *buf)
+ {
+ 	int fd;
+diff --git a/criu/pie/restorer.c b/criu/pie/restorer.c
+index 348ce66..41ec88f 100644
+--- a/criu/pie/restorer.c
++++ b/criu/pie/restorer.c
+@@ -1503,6 +1503,47 @@ static int fd_poll(int inotify_fd)
+ 	return sys_ppoll(&pfd, 1, &tmo, NULL, sizeof(sigset_t));
+ }
+ 
++/*
++ * Runs shorter than this are read: mapping each would split VMAs into many
++ * (against vm.max_map_count) for little shared memory.
++ */
++#define SHARE_PAGES_MIN (64 * PAGE_SIZE)
++
++/*
++ * --share-pages: maps the page run [base, base + len) MAP_PRIVATE from the
++ * pages image at off, over the VMA the restorer has already mapped there:
++ * restores of one dump share its page cache, and a page is copied only when
++ * written. Holes around it stay anonymous. Returns whether it did.
++ */
++static bool share_page_run(struct task_restore_args *args, unsigned long base, unsigned long len, loff_t off)
++{
++	VmaEntry *vma = NULL;
++	unsigned long m;
++	int i, prot;
++
++	if (len < SHARE_PAGES_MIN || (base | len | off) & (PAGE_SIZE - 1))
++		return false;
++
++	for (i = 0; i < args->vmas_n; i++) {
++		VmaEntry *e = args->vmas + i;
++
++		if (base >= e->start && base + len <= e->end) {
++			vma = e;
++			break;
++		}
++	}
++	if (!vma || !vma_entry_is(vma, VMA_AREA_REGULAR) || (vma->flags & (MAP_GROWSDOWN | MAP_HUGETLB)))
++		return false;
++
++	prot = vma->prot | PROT_WRITE;
++	m = sys_mmap((void *)base, len, prot, MAP_PRIVATE | MAP_FIXED, args->vma_ios_fd, off);
++	if (m != base) {
++		pr_info("share-pages: mapping %lx (%lu bytes) failed (%ld); reading it\n", base, len, (long)m);
++		return false;
++	}
++	return true;
++}
++
+ /*
+  * Call preadv() but limit size of the read. Zero `max_to_read` skips the limit.
+  */
+@@ -1824,12 +1865,20 @@ __visible long __export_restore_task(struct task_restore_args *args)
+ 		ssize_t r;
+ 
+ 		while (nr) {
++			if (args->share_pages &&
++			    share_page_run(args, (unsigned long)iovs->iov_base, iovs->iov_len, rio->off)) {
++				rio->off += iovs->iov_len;
++				iovs++;
++				nr--;
++				continue;
++			}
+ 			pr_debug("Preadv %lx:%d... (%d iovs)\n", (unsigned long)iovs->iov_base, (int)iovs->iov_len, nr);
+ 			/*
+ 			 * If we're requested to punch holes in the file after reading we do
+ 			 * it to save memory. Limit the reads then to an arbitrary block size.
+ 			 */
+-			r = preadv_limited(args->vma_ios_fd, iovs, nr, rio->off,
++			/* With --share-pages, one iov at a time: the next may be mapped. */
++			r = preadv_limited(args->vma_ios_fd, iovs, args->share_pages ? 1 : nr, rio->off,
+ 					   args->auto_dedup ? AUTO_DEDUP_OVERHEAD_BYTES : 0);
+ 			if (r < 0) {
+ 				pr_err("Can't read pages data (%d)\n", (int)r);

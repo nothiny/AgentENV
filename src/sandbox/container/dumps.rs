@@ -256,7 +256,18 @@ impl DumpCache {
                 if let Some(entry) = entries.remove(&key) {
                     total -= size;
                     if let Some((path, _)) = entry.dump.get() {
-                        removed.push(path.clone());
+                        // Out of the way under the lock: once it is released,
+                        // a launch may unpack this snapshot again at the
+                        // same path, which a late removal would delete.
+                        let doomed = self
+                            .root
+                            .join(format!(".evicted-{}", uuid::Uuid::now_v7().simple()));
+                        match std::fs::rename(path, &doomed) {
+                            Ok(()) => removed.push(doomed),
+                            Err(err) => {
+                                warn!(dump = %path.display(), error = %err, "failed to move an evicted snapshot dump aside; it stays until the server restarts")
+                            }
+                        }
                     }
                 }
             }
@@ -426,6 +437,24 @@ mod tests {
         drop(cache.acquire("other", &other).await?);
         assert_eq!(cache.cached(), ["other"]);
         assert!(!temp.path().join("cache/kept").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_evicted_dump_unpacks_again_at_its_path() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let a = archive(temp.path(), "a", 1 << 20).await?;
+        let cache = cache(temp.path(), 0);
+        drop(cache.acquire("a", &a).await?);
+        assert!(cache.cached().is_empty());
+        // Unpacked again where the evicted one was; nothing else is left.
+        let lease = cache.acquire("a", &a).await?;
+        assert_eq!(lease.source(), DumpSource::Miss);
+        assert!(lease.path().join("pages-1.img").exists());
+        let names: Vec<_> = std::fs::read_dir(temp.path().join("cache"))?
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["a"]);
         Ok(())
     }
 
