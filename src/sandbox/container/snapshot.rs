@@ -11,8 +11,9 @@
 //! - [`ContainerSnapshotSection`] records what a restore must rebuild.
 //!
 //! A sandbox launched from the snapshot is a new container (own ID, token,
-//! rootfs upper, volumes, network slot, cgroup) that unpacks the images and
-//! `runc restore`s them. CRIU restores exactly the mounts it dumped, so the
+//! rootfs upper, volumes, network slot, cgroup) that `runc restore`s the
+//! images. Launches on one node share one unpacked copy of them (see
+//! [`super::dumps`]). CRIU restores exactly the mounts it dumped, so the
 //! launch's drives must bind at the same paths, read-only where they were.
 
 use std::path::{Path, PathBuf};

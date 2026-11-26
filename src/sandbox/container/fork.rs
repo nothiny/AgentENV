@@ -20,12 +20,14 @@
 //! only after that succeeds.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use futures::StreamExt;
 use tracing::{info, warn};
 
+use super::dumps::NodeRestores;
 use super::layers::LayerRefs;
 use super::runtime::OciRuntime;
 use super::{ContainerPaths, ContainerSandbox, Restore};
@@ -39,11 +41,6 @@ use crate::types::ExtraDrive;
 
 /// The tools image patch that lets a restored envd take a new access token.
 pub(super) const ACCESS_TOKEN_PATCH: &str = "0001-envd-access-token-hash-file";
-
-/// Children restored from one capture at a time. Each restore reads the
-/// whole dump and allocates its memory, so an unbounded batch of 100 would
-/// mostly contend.
-const RESTORE_CONCURRENCY: usize = 8;
 
 /// A capture's own directory, removed when the capture is dropped.
 #[derive(Debug)]
@@ -104,6 +101,8 @@ pub(super) struct ContainerForkCapture {
     pub custom_extension_params: Option<CustomExtensionParams>,
     pub runtime: OciRuntime,
     pub paths: ContainerPaths,
+    /// The node's restore bound, which every child takes a turn of.
+    pub restores: Arc<NodeRestores>,
 }
 
 impl Drop for ContainerForkCapture {
@@ -172,6 +171,7 @@ impl ContainerForkCapture {
             launch,
             self.runtime.clone(),
             &self.paths,
+            Arc::clone(&self.restores),
             layers,
         );
         child.restore = Some(Restore {
@@ -179,7 +179,7 @@ impl ContainerForkCapture {
             tools: super::RestoreTools::Config(self.tools_image_config.clone()),
             rootfs_virtual_size: self.rootfs_virtual_size,
             envd_port: self.envd_port,
-            archive: None,
+            dump: None,
         });
         child.auth_mount = self.auth_mount;
         child.new_identity = true;
@@ -218,10 +218,12 @@ impl ContainerForkCapture {
 impl SandboxForkCapture for ContainerForkCapture {
     async fn spawn(&self, spec: &[SandboxForkSpec]) -> Vec<SandboxForkResult> {
         // By index: a closure over `&SandboxForkSpec` trips async-trait's
-        // Send check on higher-ranked lifetimes.
+        // Send check on higher-ranked lifetimes. No more children start than
+        // the node restores at once; each still takes its own turn, shared
+        // with launches and other forks.
         futures::stream::iter(0..spec.len())
             .map(|index| self.start_child(&spec[index]))
-            .buffered(RESTORE_CONCURRENCY)
+            .buffered(self.restores.concurrency)
             .collect()
             .await
     }

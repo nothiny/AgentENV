@@ -24,7 +24,8 @@
 //! A full fork dumps the processes once and restores the dump into every
 //! child (see [`fork`]). A memory snapshot is captured the same way and
 //! stored by the snapshot pipeline; sandboxes launched from it restore its
-//! dump (see [`snapshot`]).
+//! dump (see [`snapshot`]). Restores take turns at a node-wide bound, and
+//! launches from one snapshot share its unpacked dump (see [`dumps`]).
 //!
 //! Capture and fork both seal the rootfs: freeze its host mount, turn the
 //! writable upper into a read-only layer the live device restacks onto, and
@@ -37,6 +38,7 @@
 //! does, and thaw it.
 
 mod bundle;
+mod dumps;
 mod fork;
 mod guest;
 mod layers;
@@ -50,18 +52,19 @@ mod subpath;
 use std::any::Any;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use async_trait::async_trait;
 use nix::mount::{mount, umount2, MntFlags, MsFlags};
 use serde_json::Value;
-use tokio::sync::watch;
+use tokio::sync::{watch, OwnedSemaphorePermit};
 use tracing::{debug, info, warn};
 use uvm_ublk_daemon::CreateOverlaybdRuntimeDeviceRequest;
 
 use self::bundle::{BundleSpec, DriveBind};
+use self::dumps::{DumpLease, DumpSource, NodeRestores};
 use self::netns::GuestLink;
 use self::paused::ContainerPausedState;
 use self::runtime::OciRuntime;
@@ -109,6 +112,8 @@ struct ContainerPaths {
     layers_base: PathBuf,
     /// Process dumps of full forks, each kept while its children restore.
     captures_base: PathBuf,
+    /// Snapshot dumps unpacked for the sandboxes launched from them.
+    dump_cache_base: PathBuf,
 }
 
 impl ContainerPaths {
@@ -118,6 +123,7 @@ impl ContainerPaths {
             runtime_root: config.runtime_path.join("container/runtime"),
             layers_base: sealed_layers_base(config),
             captures_base: config.home_path.join("container/fork-captures"),
+            dump_cache_base: config.home_path.join("container/dump-cache"),
         }
     }
 }
@@ -131,6 +137,7 @@ pub(crate) fn sealed_layers_base(config: &AppConfig) -> PathBuf {
 pub struct ContainerSandboxFactory {
     runtime: OciRuntime,
     paths: ContainerPaths,
+    restores: Arc<NodeRestores>,
 }
 
 impl ContainerSandboxFactory {
@@ -146,9 +153,15 @@ impl ContainerSandboxFactory {
                 crate::types::set_container_pause_available(false);
             }
         }
+        let restores = NodeRestores::new(
+            config.container.restore_concurrency,
+            paths.dump_cache_base.clone(),
+            config.container.dump_cache_mb.saturating_mul(1 << 20),
+        );
         Self {
             runtime: OciRuntime::new(runtime, &paths.runtime_root),
             paths,
+            restores,
         }
     }
 
@@ -167,11 +180,11 @@ impl ContainerSandboxFactory {
             }
         }
         let entries = match std::fs::read_dir(&self.paths.work_base) {
-            Ok(entries) => entries,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return finish(failures),
+            Ok(entries) => Some(entries),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
             Err(err) => return Err(err).context("read container work directory"),
         };
-        for entry in entries.flatten() {
+        for entry in entries.into_iter().flatten().flatten() {
             let dir = entry.path();
             info!(work_dir = %dir.display(), "removing container work directory left by a previous run");
             if let Err(err) = remove_work_dir(&dir) {
@@ -179,11 +192,13 @@ impl ContainerSandboxFactory {
             }
         }
         // No sandbox stacks on a sealed layer once every work directory is
-        // gone, and no fork is restoring from a capture.
+        // gone, no fork is restoring from a capture, and no launch from an
+        // unpacked dump.
         if failures.is_empty() {
             for (dir, what) in [
                 (&self.paths.layers_base, "sealed layers"),
                 (&self.paths.captures_base, "fork captures"),
+                (&self.paths.dump_cache_base, "unpacked snapshot dumps"),
             ] {
                 match std::fs::remove_dir_all(dir) {
                     Ok(()) => {}
@@ -429,6 +444,7 @@ impl SandboxBackendFactory for ContainerSandboxFactory {
             launch_config,
             self.runtime.clone(),
             &self.paths,
+            Arc::clone(&self.restores),
             layers::LayerRefs::default(),
         )))
     }
@@ -483,14 +499,19 @@ impl SandboxBackendFactory for ContainerSandboxFactory {
             launch,
             self.runtime.clone(),
             &self.paths,
+            Arc::clone(&self.restores),
             layers::LayerRefs::default(),
         );
         sandbox.restore = Some(Restore {
-            criu_dir: sandbox.work_dir.join("criu-images"),
+            // Set to the shared unpacked dump when the sandbox starts.
+            criu_dir: PathBuf::new(),
             tools: RestoreTools::Release(section.tools_version.clone()),
             rootfs_virtual_size: Some(manifest.rootfs.virtual_size),
             envd_port: section.envd_port,
-            archive: Some(manifest.vm_state.path.clone()),
+            dump: Some(SnapshotDump {
+                key: snapshot.record().id.to_string(),
+                archive: manifest.vm_state.path.clone(),
+            }),
         });
         sandbox.auth_mount = section.auth_mount;
         sandbox.new_identity = true;
@@ -553,6 +574,7 @@ impl SandboxBackendFactory for ContainerSandboxFactory {
             launch,
             self.runtime.clone(),
             &self.paths,
+            Arc::clone(&self.restores),
             layers::LayerRefs::default(),
         );
         sandbox.restore = Some(Restore {
@@ -560,7 +582,7 @@ impl SandboxBackendFactory for ContainerSandboxFactory {
             tools: RestoreTools::Config(state.tools_image_config.clone()),
             rootfs_virtual_size: state.rootfs_virtual_size,
             envd_port: state.envd_port,
-            archive: None,
+            dump: None,
         });
         sandbox.auth_mount = state.auth_mount;
         Ok(Box::new(sandbox))
@@ -611,6 +633,31 @@ pub struct ContainerSandbox {
     /// The snapshot a launch restores, held until the sandbox stops: it
     /// keeps the cached artifacts the restore reads.
     snapshot_hold: Option<RunnableSnapshot>,
+    /// The node's restore bound and dump cache.
+    restores: Arc<NodeRestores>,
+    /// A restore's turn at the node's bound, from start until the runtime
+    /// reports the container running.
+    restore_permit: Mutex<Option<OwnedSemaphorePermit>>,
+    /// A launch's hold on its snapshot's unpacked dump, for as long as it
+    /// has the permit.
+    dump_lease: Mutex<Option<DumpLease>>,
+    timings: Mutex<StartTimings>,
+}
+
+/// How long the phases of starting a sandbox took, logged once it is ready.
+#[derive(Clone, Copy, Debug, Default)]
+struct StartTimings {
+    /// Waiting for a restore permit.
+    queued: Option<Duration>,
+    storage: Option<Duration>,
+    network: Option<Duration>,
+    /// Getting the unpacked snapshot dump, and how.
+    dump: Option<(Duration, DumpSource)>,
+    spawn: Option<Duration>,
+}
+
+fn millis(duration: Option<Duration>) -> i64 {
+    duration.map_or(-1, |duration| duration.as_millis() as i64)
 }
 
 /// The exact tools image a restore needs.
@@ -631,10 +678,18 @@ struct Restore {
     tools: RestoreTools,
     rootfs_virtual_size: Option<u64>,
     envd_port: u16,
-    /// A tar of the CRIU images that start unpacks into `criu_dir`, which
-    /// is removed once the sandbox is ready. Set for a launch from a
-    /// snapshot.
-    archive: Option<PathBuf>,
+    /// A launch from a snapshot: the dump `criu_dir` is set to when the
+    /// sandbox starts.
+    dump: Option<SnapshotDump>,
+}
+
+/// A snapshot's CRIU images, shared by the launches from it on this node.
+#[derive(Clone, Debug)]
+struct SnapshotDump {
+    /// The snapshot's id, which names its unpacked dump.
+    key: String,
+    /// The tar of the images.
+    archive: PathBuf,
 }
 
 impl ContainerSandbox {
@@ -643,6 +698,7 @@ impl ContainerSandbox {
         launch: SandboxLaunchConfig,
         runtime: OciRuntime,
         paths: &ContainerPaths,
+        restores: Arc<NodeRestores>,
         layers: layers::LayerRefs,
     ) -> Self {
         let id = launch.sandbox_id;
@@ -675,6 +731,10 @@ impl ContainerSandbox {
             auth_mount: true,
             new_identity: false,
             snapshot_hold: None,
+            restores,
+            restore_permit: Mutex::new(None),
+            dump_lease: Mutex::new(None),
+            timings: Mutex::new(StartTimings::default()),
         }
     }
 
@@ -940,6 +1000,7 @@ impl ContainerSandbox {
             custom_extension_params: self.custom_extension_params.clone(),
             runtime: self.runtime.clone(),
             paths: self.paths.clone(),
+            restores: Arc::clone(&self.restores),
         })
     }
 
@@ -1170,6 +1231,7 @@ impl ContainerSandbox {
             launch,
             self.runtime.clone(),
             &self.paths,
+            Arc::clone(&self.restores),
             self.layers.inherit(),
         )
     }
@@ -1473,10 +1535,24 @@ impl ContainerSandbox {
 
     async fn start_inner(&mut self) -> Result<()> {
         let config = ConfigManager::global_config();
+        let mut timings = StartTimings::default();
+        if self.restore.is_some() {
+            let queued = Instant::now();
+            let permit = Arc::clone(&self.restores.gate)
+                .acquire_owned()
+                .await
+                .context("the node's restore gate is closed")?;
+            *self.restore_permit.get_mut().unwrap() = Some(permit);
+            timings.queued = Some(queued.elapsed());
+        }
         std::fs::create_dir_all(&self.work_dir)
             .with_context(|| format!("create {}", self.work_dir.display()))?;
+        let phase = Instant::now();
         self.attach_storage(config).await?;
+        timings.storage = Some(phase.elapsed());
+        let phase = Instant::now();
         let link = self.attach_network().await?;
+        timings.network = Some(phase.elapsed());
         let dns = self
             .slot
             .as_ref()
@@ -1501,13 +1577,25 @@ impl ContainerSandbox {
         }
         if let Some(Restore {
             criu_dir,
-            archive: Some(archive),
+            dump: Some(dump),
             ..
-        }) = &self.restore
+        }) = &mut self.restore
         {
-            snapshot::unpack(archive.clone(), criu_dir.clone()).await?;
+            let phase = Instant::now();
+            let lease = self
+                .restores
+                .dumps
+                .acquire(&dump.key, &dump.archive)
+                .await
+                .context("unpack the snapshot's process dump")?;
+            *criu_dir = lease.path().to_path_buf();
+            timings.dump = Some((phase.elapsed(), lease.source()));
+            *self.dump_lease.get_mut().unwrap() = Some(lease);
         }
+        let phase = Instant::now();
         self.start_runtime()?;
+        timings.spawn = Some(phase.elapsed());
+        *self.timings.get_mut().unwrap() = timings;
 
         let host_ip = self.host_interaction_ip().context("network slot missing")?;
         self.envd = Some(EnvdInstance::new(
@@ -1566,7 +1654,8 @@ impl ContainerSandbox {
         let envd = self.envd.as_ref().context("container has not started")?;
         let mut exited = self.exited.clone().context("container has not started")?;
         let timeout = Duration::from_secs(config.envd.init_timeout_secs);
-        let started = std::time::Instant::now();
+        let started = Instant::now();
+        let restored = Mutex::new(None);
         // One deadline covers waiting for the restore and for envd.
         let ready = tokio::time::timeout(timeout, async {
             let poll = Duration::from_millis(config.envd.poll_ms);
@@ -1574,7 +1663,10 @@ impl ContainerSandbox {
                 return envd.wait_for_ready(timeout, poll).await;
             }
             self.wait_restored().await?;
-            debug!(container = %self.container_id, elapsed = ?started.elapsed(), "container restored");
+            // CRIU has read the dump and filled the memory: the next restore
+            // may go.
+            self.release_restore_turn();
+            *restored.lock().unwrap() = Some(started.elapsed());
             // The runtime reports the container running just before CRIU
             // stops dropping its packets: retry dropped probes quickly.
             let remaining = timeout.saturating_sub(started.elapsed());
@@ -1621,7 +1713,7 @@ impl ContainerSandbox {
         if let Some(launch_env) = &self.launch.env_vars {
             env_vars.extend(launch_env.clone());
         }
-        debug!(container = %self.container_id, elapsed = ?started.elapsed(), "envd answers");
+        let answered = started.elapsed();
         let init = envd
             .init(
                 (!env_vars.is_empty()).then_some(env_vars),
@@ -1643,22 +1735,37 @@ impl ContainerSandbox {
         } else {
             init.context("initialize envd")?;
         }
-        if let Some(Restore {
-            criu_dir,
-            archive: Some(_),
-            ..
-        }) = &self.restore
-        {
-            // The processes are restored; the unpacked images are not needed.
-            if let Err(err) = std::fs::remove_dir_all(criu_dir) {
-                warn!(dump = %criu_dir.display(), error = %err, "failed to remove unpacked CRIU images");
-            }
-        }
-        debug!(container = %self.container_id, elapsed = ?started.elapsed(), "envd initialized");
+        let restored = *restored.lock().unwrap();
+        let timings = *self.timings.lock().unwrap();
+        let (dump_ms, dump_cache) = timings.dump.map_or((-1, "none"), |(elapsed, source)| {
+            (elapsed.as_millis() as i64, source.as_str())
+        });
+        info!(
+            container = %self.container_id,
+            restored = self.restore.is_some(),
+            queued_ms = millis(timings.queued),
+            storage_ms = millis(timings.storage),
+            network_ms = millis(timings.network),
+            dump_ms,
+            dump_cache,
+            spawn_ms = millis(timings.spawn),
+            restore_ms = millis(restored),
+            envd_ms = millis(Some(answered.saturating_sub(restored.unwrap_or_default()))),
+            init_ms = millis(Some(started.elapsed().saturating_sub(answered))),
+            "container ready"
+        );
         Ok(())
     }
 
+    /// Gives up this sandbox's restore permit and dump lease, if it holds
+    /// them.
+    fn release_restore_turn(&self) {
+        self.dump_lease.lock().unwrap().take();
+        self.restore_permit.lock().unwrap().take();
+    }
+
     async fn stop_inner(&mut self) -> Result<()> {
+        self.release_restore_turn();
         if let Some(envd) = self.envd.take() {
             envd.invalidate();
         }
@@ -2072,7 +2179,9 @@ mod tests {
                 runtime_root: temp.path().join("missing-root"),
                 layers_base: temp.path().join("missing-layers"),
                 captures_base: temp.path().join("missing-captures"),
+                dump_cache_base: temp.path().join("missing-dumps"),
             },
+            restores: NodeRestores::new(1, temp.path().join("missing-dumps"), 0),
         };
         factory.reconcile().await
     }
@@ -2091,14 +2200,18 @@ mod tests {
                 runtime_root: temp.path().join("missing-root"),
                 layers_base: temp.path().join("layers"),
                 captures_base: temp.path().join("captures"),
+                dump_cache_base: temp.path().join("dumps"),
             },
+            restores: NodeRestores::new(1, temp.path().join("dumps"), 0),
         };
         std::fs::create_dir_all(temp.path().join("layers/old"))?;
         std::fs::create_dir_all(temp.path().join("captures/old/criu"))?;
+        std::fs::create_dir_all(temp.path().join("dumps/old"))?;
         factory.reconcile().await?;
         assert!(!leftover.exists());
         assert!(!temp.path().join("layers").exists());
         assert!(!temp.path().join("captures").exists());
+        assert!(!temp.path().join("dumps").exists());
         Ok(())
     }
 }

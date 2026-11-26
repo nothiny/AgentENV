@@ -11,6 +11,8 @@
 #   3. A non-secure launch from the same snapshot works without a token.
 #   4. The snapshot outlives its source.
 #   5. A launch that mounts other volumes is refused.
+#   6. Concurrent launches take turns at the node's restore bound (4 here)
+#      and share the one unpacked dump; a restart clears the dump cache.
 #
 # Needs a debug build, criu, and a tools image with the access-token-hash-file
 # envd patch. Run as root inside the dev container after building the server,
@@ -33,6 +35,9 @@ RUNTIME=${SNAP_RUNTIME:-runc}
 LOG=/state/snapshot-server.log
 RUNTIME_ROOT=/run/yzd-aenv-ct/container/runtime
 CAPTURES=$AENV_HOME_PATH/container/fork-captures
+DUMPS=$AENV_HOME_PATH/container/dump-cache
+RESTORE_CONCURRENCY=4
+CONCURRENT=12
 VOLUME=snap-vol-$$
 FAILURES=0
 SERVER_PID=
@@ -43,7 +48,7 @@ check() { local label=$1; shift; if "$@"; then pass "$label"; else fail "$label"
 
 start_server() {
     sed 's/^enabled_backends = .*/enabled_backends = ["container"]/' "$BASE" > /tmp/snapshot.toml
-    printf '\n[container]\nruntime = "%s"\n' "$RUNTIME" >> /tmp/snapshot.toml
+    printf '\n[container]\nruntime = "%s"\nrestore_concurrency = %d\n' "$RUNTIME" "$RESTORE_CONCURRENCY" >> /tmp/snapshot.toml
     if [ -n "${SNAP_TOOLS_VERSION:-}" ]; then
         sed -i "/^\[tools\]/a version = \"$SNAP_TOOLS_VERSION\"\nurl = \"$SNAP_TOOLS_URL\"" /tmp/snapshot.toml
     fi
@@ -91,6 +96,10 @@ envd_accepts() { # id token -> yes/no
     in_box "$1" "/agentenv/bin/busybox wget -q -O /dev/null --header 'X-Access-Token: $2' http://127.0.0.1:$ENVD_PORT/envs && echo yes || echo no" | tail -1
 }
 captures() { find "$CAPTURES" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l; }
+dumps() { find "$DUMPS" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l; }
+# The server's "container ready" lines, without colours.
+ready_lines() { sed 's/\x1b\[[0-9;]*m//g' "$LOG" | grep 'container ready'; }
+field() { grep -o " $1=[^ ]*" | cut -d= -f2 | tr -d '"'; }
 sandbox_mounts() { grep -c "/container/sandboxes/" /proc/self/mountinfo; }
 runtime_containers() { "$RUNTIME" --root "$RUNTIME_ROOT" list -q 2>/dev/null | grep -c '^aenv-'; }
 volume_ids() { call GET /volumes; jq -r '(arrays // .volumes // [])[] | .volumeID' <<<"$BODY_OUT" | sort; }
@@ -138,7 +147,8 @@ check "its volume is as captured" test "$(in_box "$A" 'cat /data/v')" = before
 check "its envd takes its own token" test "$(envd_accepts "$A" "$A_TOKEN")" = yes
 check "and refuses the source's" test "$(envd_accepts "$A" "$S_TOKEN")" = no
 check "the source's envd refuses the launch's token" test "$(envd_accepts "$S" "$A_TOKEN")" = no
-check "the unpacked dump is gone" test ! -e "$AENV_HOME_PATH/container/sandboxes/$A/criu-images"
+check "it unpacked no dump of its own" test ! -e "$AENV_HOME_PATH/container/sandboxes/$A/criu-images"
+check "the node keeps one unpacked dump" test "$(dumps)" = 1 -a -d "$DUMPS/$SNAPSHOT"
 in_box "$A" 'echo launched > /data/v && sync' >/dev/null
 check "its volume writes stay out of the source" test "$(in_box "$S" 'cat /data/v')" = after
 
@@ -149,6 +159,7 @@ check "launch without a token (HTTP $STATUS)" test "$STATUS" = 201 -a -n "$B" -a
 check "it runs the source's process" test "$(counter_pid "$B")" = "$S_PID"
 check "its envd takes no token" test "$(envd_accepts "$B" "")" = yes
 check "and its volume is its own copy as captured" test "$(in_box "$B" 'cat /data/v')" = before
+check "it reused the unpacked dump" test "$(ready_lines | grep "aenv-$B" | field dump_cache)" = hit
 
 # --- 4. the snapshot outlives its source ------------------------------------------
 call DELETE "/sandboxes/$S"
@@ -162,8 +173,43 @@ check "it runs the source's process" test "$(counter_pid "$C")" = "$S_PID"
 launch ",\"volumeMounts\":[{\"name\":\"$VOLUME\",\"path\":\"/other\"}]"
 check "a launch with other volumes is refused (HTTP $STATUS)" test "$STATUS" = 400
 
+# --- 6. concurrent launches ---------------------------------------------------------
+PAR=$(mktemp -d /state/snapshot-par.XXXXXX)
+CURLS=()
+for i in $(seq 1 "$CONCURRENT"); do
+    curl -s -o "$PAR/$i.json" -w '%{http_code}' -X POST "$API/sandboxes" -H "X-API-Key: $KEY" \
+        -H 'Content-Type: application/json' \
+        -d "{\"templateID\":\"$SNAPSHOT\",\"timeout\":600,\"secure\":true}" > "$PAR/$i.status" &
+    CURLS+=($!)
+done
+# Not a bare `wait`: that would wait for the server too.
+wait "${CURLS[@]}"
+OK=0
+for f in "$PAR"/*.status; do [ "$(cat "$f")" = 201 ] && OK=$((OK + 1)); done
+mapfile -t PAR_IDS < <(jq -r '.sandboxID // empty' "$PAR"/*.json)
+check "$CONCURRENT concurrent launches all succeed ($OK)" test "$OK" = "$CONCURRENT" -a "${#PAR_IDS[@]}" = "$CONCURRENT"
+SAME=0
+for id in "${PAR_IDS[@]}"; do [ "$(counter_pid "$id")" = "$S_PID" ] && SAME=$((SAME + 1)); done
+check "each runs the source's process ($SAME)" test "$SAME" = "$CONCURRENT"
+MAX_QUEUED=0
+for id in "${PAR_IDS[@]}"; do
+    q=$(ready_lines | grep "aenv-$id" | field queued_ms)
+    [ "${q:-0}" -gt "$MAX_QUEUED" ] && MAX_QUEUED=$q
+done
+check "some waited their turn at the bound of $RESTORE_CONCURRENCY (longest ${MAX_QUEUED} ms)" test "$MAX_QUEUED" -gt 50
+UNPACKS=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG" | grep 'snapshot dump unpacked' | grep -cF "$SNAPSHOT")
+MISSES=$(ready_lines | field dump_cache | grep -c '^miss$')
+check "the dump was unpacked once for all $((CONCURRENT + 3)) launches ($UNPACKS unpacked, $MISSES misses)" \
+    test "$UNPACKS" = 1 -a "$MISSES" = 1
+echo "      phases of the concurrent launches (ms):"
+for id in "${PAR_IDS[@]}"; do
+    ready_lines | grep "aenv-$id" | grep -o ' \(queued\|storage\|network\|dump\|spawn\|restore\|envd\|init\)_ms=[^ ]*\| dump_cache=[^ ]*' | tr -d '\n' | sed 's/^/       /'
+    echo
+done
+rm -rf "$PAR"
+
 # --- cleanup ---------------------------------------------------------------------
-for id in "$A" "$B" "$C"; do call DELETE "/sandboxes/$id"; done
+for id in "$A" "$B" "$C" "${PAR_IDS[@]}"; do call DELETE "/sandboxes/$id"; done
 call DELETE "/snapshots/$SNAPSHOT"
 check "delete the snapshot (HTTP $STATUS)" test "$STATUS" = 204 -o "$STATUS" = 200
 for volume in $(comm -13 <(echo "$VOLUMES_BEFORE") <(volume_ids)); do
@@ -172,6 +218,10 @@ done
 check "no runtime containers left" test "$(runtime_containers)" = 0
 check "no sandbox mounts left" test "$(sandbox_mounts)" = 0
 check "no capture left" test "$(captures)" = 0
+stop_server
+# The idle dump stays until it is evicted or the server restarts.
+start_server
+check "a restart clears the dump cache" test "$(dumps)" = 0
 stop_server
 
 echo

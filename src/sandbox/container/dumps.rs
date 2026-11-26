@@ -1,0 +1,400 @@
+//! What restores on one node share: a bound on how many run at once, and
+//! the snapshot dumps they restore from, unpacked once.
+//!
+//! Each restore reads its whole dump and fills its memory from it. Launched
+//! without a bound, a batch of them mostly contends: at 32 at once, each
+//! unpacking its own copy of a 1 GiB dump, the node spends its time
+//! throttled on writeback of files that are deleted right after. So
+//! restores take a permit of the node's [`NodeRestores::gate`] until the
+//! runtime reports their container running, and launches from one snapshot
+//! share one unpacked dump in the [`DumpCache`]: CRIU only reads the images
+//! (its logs go to each sandbox's own work path), as the children of one full
+//! fork already share their capture.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use anyhow::{bail, Context, Result};
+use tokio::sync::{OnceCell, Semaphore};
+use tracing::{info, warn};
+
+/// The node's restore bound and dump cache.
+pub(super) struct NodeRestores {
+    /// One permit per restore preparing or restoring.
+    pub gate: Arc<Semaphore>,
+    /// How many permits the gate has.
+    pub concurrency: usize,
+    pub dumps: Arc<DumpCache>,
+}
+
+impl NodeRestores {
+    pub(super) fn new(concurrency: usize, dump_root: PathBuf, dump_capacity: u64) -> Arc<Self> {
+        Arc::new(Self {
+            gate: Arc::new(Semaphore::new(concurrency)),
+            concurrency,
+            dumps: Arc::new(DumpCache::new(dump_root, dump_capacity)),
+        })
+    }
+}
+
+/// How a launch got its unpacked dump.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DumpSource {
+    /// It was unpacked already.
+    Hit,
+    /// This launch unpacked it.
+    Miss,
+    /// Another launch was unpacking it, and this one waited.
+    Shared,
+}
+
+impl DumpSource {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Hit => "hit",
+            Self::Miss => "miss",
+            Self::Shared => "shared",
+        }
+    }
+}
+
+/// Snapshot dumps unpacked on this node, one directory each, kept while a
+/// launch restores from them and afterwards as space allows.
+pub(super) struct DumpCache {
+    root: PathBuf,
+    /// Bytes of idle dumps to keep; dumps in use are never removed.
+    capacity: u64,
+    entries: Mutex<HashMap<String, Arc<Entry>>>,
+}
+
+struct Entry {
+    /// The unpacked directory and its size, once unpacked. A failed unpack
+    /// leaves it empty for the next launch to retry.
+    dump: OnceCell<(PathBuf, u64)>,
+    usage: Mutex<Usage>,
+}
+
+struct Usage {
+    holders: usize,
+    last_used: Instant,
+}
+
+/// A launch's hold on an unpacked dump: it is not removed while held.
+pub(super) struct DumpLease {
+    cache: Arc<DumpCache>,
+    entry: Arc<Entry>,
+    path: PathBuf,
+    source: DumpSource,
+}
+
+impl DumpLease {
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(super) fn source(&self) -> DumpSource {
+        self.source
+    }
+}
+
+impl Drop for DumpLease {
+    fn drop(&mut self) {
+        {
+            let mut usage = self.entry.usage.lock().unwrap();
+            usage.holders -= 1;
+            usage.last_used = Instant::now();
+        }
+        self.cache.evict();
+    }
+}
+
+/// Removes the entry's hold if acquiring fails before a lease exists.
+struct Hold<'a>(&'a Entry);
+
+impl Drop for Hold<'_> {
+    fn drop(&mut self) {
+        self.0.usage.lock().unwrap().holders -= 1;
+    }
+}
+
+impl DumpCache {
+    pub(super) fn new(root: PathBuf, capacity: u64) -> Self {
+        Self {
+            root,
+            capacity,
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// The dump of snapshot `key`, unpacked from `archive` unless it is
+    /// already. Concurrent launches of one snapshot unpack it once.
+    pub(super) async fn acquire(self: &Arc<Self>, key: &str, archive: &Path) -> Result<DumpLease> {
+        if key.is_empty()
+            || !key
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            bail!("snapshot id {key:?} cannot name a dump directory");
+        }
+        let entry = {
+            let mut entries = self.entries.lock().unwrap();
+            let entry = Arc::clone(entries.entry(key.to_owned()).or_insert_with(|| {
+                Arc::new(Entry {
+                    dump: OnceCell::new(),
+                    usage: Mutex::new(Usage {
+                        holders: 0,
+                        last_used: Instant::now(),
+                    }),
+                })
+            }));
+            // Under the map's lock, so eviction never sees it idle.
+            entry.usage.lock().unwrap().holders += 1;
+            entry
+        };
+        let hold = Hold(&entry);
+        let mut source = if entry.dump.initialized() {
+            DumpSource::Hit
+        } else {
+            DumpSource::Shared
+        };
+        let unpacked = entry
+            .dump
+            .get_or_try_init(|| {
+                source = DumpSource::Miss;
+                self.unpack(key, archive)
+            })
+            .await;
+        let path = match unpacked {
+            Ok((path, _)) => path.clone(),
+            Err(err) => return Err(err),
+        };
+        std::mem::forget(hold);
+        let lease = DumpLease {
+            cache: Arc::clone(self),
+            entry,
+            path,
+            source,
+        };
+        if source == DumpSource::Miss {
+            self.evict();
+        }
+        Ok(lease)
+    }
+
+    async fn unpack(&self, key: &str, archive: &Path) -> Result<(PathBuf, u64)> {
+        let started = Instant::now();
+        let size = std::fs::metadata(archive)
+            .with_context(|| format!("read {}", archive.display()))?
+            .len();
+        let dir = self.root.join(key);
+        let staging = self
+            .root
+            .join(format!("{key}.tmp-{}", uuid::Uuid::now_v7().simple()));
+        // A dump left by an earlier entry whose removal failed.
+        remove_dir(&dir)?;
+        if let Err(err) = super::snapshot::unpack(archive.to_path_buf(), staging.clone()).await {
+            if let Err(cleanup) = remove_dir(&staging) {
+                warn!(dump = %staging.display(), error = %format_args!("{cleanup:#}"), "failed to remove a partly unpacked dump");
+            }
+            return Err(err);
+        }
+        std::fs::rename(&staging, &dir)
+            .with_context(|| format!("move {} to {}", staging.display(), dir.display()))?;
+        info!(
+            snapshot = key,
+            bytes = size,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "snapshot dump unpacked"
+        );
+        Ok((dir, size))
+    }
+
+    /// Removes idle dumps, least recently used first, until the rest fit.
+    fn evict(&self) {
+        let removed = {
+            let mut entries = self.entries.lock().unwrap();
+            let mut total = 0;
+            let mut idle = Vec::new();
+            for (key, entry) in entries.iter() {
+                let Some((_, size)) = entry.dump.get() else {
+                    continue;
+                };
+                total += size;
+                let usage = entry.usage.lock().unwrap();
+                if usage.holders == 0 {
+                    idle.push((usage.last_used, key.clone(), *size));
+                }
+            }
+            idle.sort();
+            let mut removed = Vec::new();
+            for (_, key, size) in idle {
+                if total <= self.capacity {
+                    break;
+                }
+                if let Some(entry) = entries.remove(&key) {
+                    total -= size;
+                    if let Some((path, _)) = entry.dump.get() {
+                        removed.push(path.clone());
+                    }
+                }
+            }
+            removed
+        };
+        for path in removed {
+            match remove_dir(&path) {
+                Ok(()) => info!(dump = %path.display(), "snapshot dump evicted"),
+                Err(err) => {
+                    warn!(dump = %path.display(), error = %format_args!("{err:#}"), "failed to remove an evicted snapshot dump")
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn cached(&self) -> Vec<String> {
+        let entries = self.entries.lock().unwrap();
+        let mut keys: Vec<_> = entries
+            .iter()
+            .filter(|(_, entry)| entry.dump.initialized())
+            .map(|(key, _)| key.clone())
+            .collect();
+        keys.sort();
+        keys
+    }
+}
+
+fn remove_dir(path: &Path) -> Result<()> {
+    match std::fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err).with_context(|| format!("remove {}", path.display())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An archive of a dump with one `size`-byte file.
+    async fn archive(dir: &Path, name: &str, size: usize) -> Result<PathBuf> {
+        let images = dir.join(format!("{name}-images"));
+        std::fs::create_dir_all(&images)?;
+        std::fs::write(images.join("pages-1.img"), vec![1u8; size])?;
+        let archive = dir.join(format!("{name}.tar"));
+        super::super::snapshot::pack(images, archive.clone()).await?;
+        Ok(archive)
+    }
+
+    fn cache(dir: &Path, capacity: u64) -> Arc<DumpCache> {
+        Arc::new(DumpCache::new(dir.join("cache"), capacity))
+    }
+
+    #[tokio::test]
+    async fn concurrent_launches_unpack_a_dump_once() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let archive = archive(temp.path(), "a", 1 << 20).await?;
+        let cache = cache(temp.path(), u64::MAX);
+        let leases =
+            futures::future::try_join_all((0..16).map(|_| cache.acquire("snap_a", &archive)))
+                .await?;
+        let misses = leases
+            .iter()
+            .filter(|lease| lease.source() == DumpSource::Miss)
+            .count();
+        assert_eq!(misses, 1);
+        assert!(leases.iter().all(|lease| lease.path() == leases[0].path()));
+        assert_eq!(
+            std::fs::read(leases[0].path().join("pages-1.img"))?.len(),
+            1 << 20
+        );
+        drop(leases);
+        let again = cache.acquire("snap_a", &archive).await?;
+        assert_eq!(again.source(), DumpSource::Hit);
+        // Nothing but the dump itself is left in the cache directory.
+        let names: Vec<_> = std::fs::read_dir(temp.path().join("cache"))?
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["snap_a"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_failed_unpack_is_retried() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cache = cache(temp.path(), u64::MAX);
+        let missing = temp.path().join("b.tar");
+        assert!(cache.acquire("snap_b", &missing).await.is_err());
+        assert!(cache.cached().is_empty());
+        let archive = archive(temp.path(), "b", 4096).await?;
+        let lease = cache.acquire("snap_b", &archive).await?;
+        assert_eq!(lease.source(), DumpSource::Miss);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn idle_dumps_beyond_capacity_go_least_recently_used_first() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let a = archive(temp.path(), "a", 1 << 20).await?;
+        let b = archive(temp.path(), "b", 1 << 20).await?;
+        let c = archive(temp.path(), "c", 1 << 20).await?;
+        let size = std::fs::metadata(&a)?.len();
+        // Room for two.
+        let cache = cache(temp.path(), 2 * size + 1);
+        let lease_a = cache.acquire("a", &a).await?;
+        let path_a = lease_a.path().to_path_buf();
+        drop(cache.acquire("b", &b).await?);
+        drop(lease_a);
+        // b was used before a; c pushes it out.
+        let lease_c = cache.acquire("c", &c).await?;
+        assert_eq!(cache.cached(), ["a", "c"]);
+        assert!(path_a.exists());
+        assert!(!temp.path().join("cache/b").exists());
+        drop(lease_c);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dumps_in_use_are_kept_over_capacity() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let a = archive(temp.path(), "a", 1 << 20).await?;
+        let b = archive(temp.path(), "b", 1 << 20).await?;
+        let cache = cache(temp.path(), 0);
+        let lease_a = cache.acquire("a", &a).await?;
+        let lease_b = cache.acquire("b", &b).await?;
+        assert_eq!(cache.cached(), ["a", "b"]);
+        assert!(lease_a.path().exists() && lease_b.path().exists());
+        // Released, each goes.
+        drop(lease_a);
+        assert_eq!(cache.cached(), ["b"]);
+        drop(lease_b);
+        assert!(cache.cached().is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_odd_snapshot_id_is_refused() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cache = cache(temp.path(), u64::MAX);
+        let archive = archive(temp.path(), "a", 16).await?;
+        assert!(cache.acquire("../a", &archive).await.is_err());
+        assert!(cache.acquire("", &archive).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_gate_holds_back_restores_beyond_its_permits() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let restores = NodeRestores::new(2, temp.path().join("cache"), 0);
+        let first = Arc::clone(&restores.gate).acquire_owned().await?;
+        let _second = Arc::clone(&restores.gate).acquire_owned().await?;
+        let third = Arc::clone(&restores.gate);
+        let waiting = tokio::spawn(async move { third.acquire_owned().await });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!waiting.is_finished());
+        drop(first);
+        let _third = tokio::time::timeout(std::time::Duration::from_secs(5), waiting).await???;
+        Ok(())
+    }
+}

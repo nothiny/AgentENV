@@ -156,6 +156,16 @@ pub struct ContainerConfig {
     /// OCI runtime executable: `runc`, `crun`, `runsc`, or an absolute path.
     #[config(default = "runc")]
     pub runtime: String,
+    /// Restores (snapshot launches, full fork children, resumes) that may
+    /// prepare and restore at once on this node; the rest wait. Each one
+    /// reads its whole dump and fills its memory.
+    #[config(default = 8usize)]
+    pub restore_concurrency: usize,
+    /// Space for snapshot dumps unpacked on this node, shared by the
+    /// sandboxes launched from them. Idle dumps beyond it are removed, least
+    /// recently used first.
+    #[config(default = 16384u64)]
+    pub dump_cache_mb: u64,
 }
 
 #[derive(Debug, Deserialize, Clone, Config)]
@@ -1110,6 +1120,9 @@ impl AppConfig {
         {
             bail!("container.runtime must not be empty when the container backend is enabled");
         }
+        if self.container.restore_concurrency == 0 {
+            bail!("container.restore_concurrency must be greater than 0");
+        }
         Ok(())
     }
 
@@ -1818,6 +1831,17 @@ mod tests {
             access_token_hash_seed: Some("cluster-secret".to_string()),
         };
         assert!(!format!("{config:?}").contains("cluster-secret"));
+    }
+
+    #[test]
+    fn container_restores_need_at_least_one_turn() {
+        let mut config = AppConfig::default();
+        assert_eq!(config.container.restore_concurrency, 8);
+        assert_eq!(config.container.dump_cache_mb, 16384);
+        config.validate_enabled_backends().unwrap();
+        config.container.restore_concurrency = 0;
+        let err = config.validate_enabled_backends().unwrap_err();
+        assert!(err.to_string().contains("restore_concurrency"), "{err:#}");
     }
 
     #[test]

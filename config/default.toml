@@ -31,6 +31,12 @@ enabled_backends = ["firecracker"]
 # OCI runtime used by the container backend: "runc", "crun", "runsc", or an
 # absolute path. Read only when "container" is in enabled_backends.
 runtime = "runc"
+# Restores (launches from snapshots, full fork children, resumes) that may
+# prepare and restore at once; the rest wait their turn.
+restore_concurrency = 8
+# MiB of snapshot dumps kept unpacked for launches to share; idle ones beyond
+# this are removed, least recently used first.
+dump_cache_mb = 16384
 
 [firecracker]
 # Use an existing Firecracker executable instead of downloading one. It must
