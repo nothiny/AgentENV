@@ -6,9 +6,10 @@
 //! A slot modified this way is destroyed on release rather than pooled.
 
 use std::fs::{self, File};
+use std::io::Write;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::thread;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -65,20 +66,32 @@ pub(super) fn remove_netns(path: &Path) -> Result<()> {
     }
 }
 
-fn ip_in(netns: &Path, args: &[&str]) -> Result<()> {
+/// Runs `commands` as one `ip -batch` in `netns`: one process instead of
+/// one per command. `ip` stops at the first failing command.
+fn ip_batch_in(netns: &Path, commands: &[String]) -> Result<()> {
     let mut net = std::ffi::OsString::from("--net=");
     net.push(netns);
-    let output = Command::new("nsenter")
+    let mut child = Command::new("nsenter")
         .arg(&net)
-        .arg("ip")
-        .args(args)
-        .output()
+        .args(["ip", "-batch", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
         .context("spawn nsenter ip")?;
+    let script = commands.join("\n") + "\n";
+    child
+        .stdin
+        .take()
+        .context("ip batch has no stdin")?
+        .write_all(script.as_bytes())
+        .context("write ip batch")?;
+    let output = child.wait_with_output().context("wait for nsenter ip")?;
     if !output.status.success() {
         bail!(
-            "ip {} in {}: {}",
-            args.join(" "),
+            "ip -batch in {} ({}): {}",
             netns.display(),
+            commands.join("; "),
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
@@ -94,18 +107,26 @@ pub(super) fn attach_guest(slot_netns: &Path, guest_netns: &Path, link: GuestLin
     let addr = format!("{}/{}", link.guest_ip, link.prefix);
     let tap_ip = link.tap_ip.to_string();
 
-    ip_in(slot_netns, &["link", "del", "tap0"])?;
-    ip_in(
+    // `ip -batch` splits on whitespace: the netns path must not have any.
+    if guest_str.contains(char::is_whitespace) {
+        bail!("guest netns path {guest_str:?} has whitespace");
+    }
+    ip_batch_in(
         slot_netns,
         &[
-            "link", "add", "tap0", "type", "veth", "peer", "name", "eth0", "netns", guest_str,
+            "link del tap0".to_owned(),
+            format!("link add tap0 type veth peer name eth0 netns {guest_str}"),
+            format!("addr add {tap} dev tap0"),
+            "link set tap0 up".to_owned(),
         ],
     )?;
-    ip_in(slot_netns, &["addr", "add", &tap, "dev", "tap0"])?;
-    ip_in(slot_netns, &["link", "set", "tap0", "up"])?;
-    ip_in(&guest, &["link", "set", "lo", "up"])?;
-    ip_in(&guest, &["addr", "add", &addr, "dev", "eth0"])?;
-    ip_in(&guest, &["link", "set", "eth0", "up"])?;
-    ip_in(&guest, &["route", "add", "default", "via", &tap_ip])?;
-    Ok(())
+    ip_batch_in(
+        &guest,
+        &[
+            "link set lo up".to_owned(),
+            format!("addr add {addr} dev eth0"),
+            "link set eth0 up".to_owned(),
+            format!("route add default via {tap_ip}"),
+        ],
+    )
 }

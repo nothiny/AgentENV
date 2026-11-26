@@ -20,7 +20,7 @@
 #      container sandboxes on timeout.
 #
 # Each resume releases the dump it came from. PAUSE_RUNTIME=crun runs it all
-# under crun (default runc).
+# under crun (default runc); PAUSE_PRE_DUMP_MIN_MB=0 pre-dumps every pause.
 #
 # Needs a debug build (cases 1, 3 and 7 use AENV_FAILPOINTS) and criu. Run as root
 # inside the dev container after building the server, ublk daemon and CLI:
@@ -49,6 +49,9 @@ check() { local label=$1; shift; if "$@"; then pass "$label"; else fail "$label"
 start_server() { # FAILPOINTS [RUNTIME]
     sed 's/^enabled_backends = .*/enabled_backends = ["container"]/' "$BASE" > /tmp/pause.toml
     printf '\n[container]\nruntime = "%s"\n' "${2:-$RUNTIME}" >> /tmp/pause.toml
+    if [ -n "${PAUSE_PRE_DUMP_MIN_MB:-}" ]; then
+        printf 'pre_dump_min_mb = %d\n' "$PAUSE_PRE_DUMP_MIN_MB" >> /tmp/pause.toml
+    fi
     mkdir -p /run/yzd-aenv-ct
     echo "=== server with AENV_FAILPOINTS='$1'" >> "$LOG"
     AENV_FAILPOINTS=$1 AENV_CONFIG_PATH=/tmp/pause.toml API_ADDR=127.0.0.1:$PORT \
@@ -97,8 +100,9 @@ resume() { # id -> RESUME_MS
 ublk_devices() { find /dev -maxdepth 1 -name 'ublkb*' 2>/dev/null | wc -l; }
 sandbox_mounts() { grep -c "/container/sandboxes/" /proc/self/mountinfo; }
 runtime_containers() { "$RUNTIME" --root "$RUNTIME_ROOT" list -q 2>/dev/null | grep -c '^aenv-'; }
-dump_of() { find "$ARTIFACTS/$1" -name inventory.img 2>/dev/null | head -1; }
-dumps_of() { find "$ARTIFACTS/$1" -name inventory.img 2>/dev/null | wc -l; }
+# A dump's pre-dump (criu/pre) has an inventory of its own: not a dump.
+dump_of() { find "$ARTIFACTS/$1" -name inventory.img -not -path '*/pre/*' 2>/dev/null | head -1; }
+dumps_of() { find "$ARTIFACTS/$1" -name inventory.img -not -path '*/pre/*' 2>/dev/null | wc -l; }
 pause() { # id -> PAUSE_MS
     local start=$(date +%s%N)
     call POST "/sandboxes/$1/pause"

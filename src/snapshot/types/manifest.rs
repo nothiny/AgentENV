@@ -84,6 +84,11 @@ pub struct ContainerSnapshotSection {
     pub resources: crate::types::SandboxResources,
     /// The drives bound into the container, in attachment order.
     pub mounts: Vec<ContainerSnapshotMount>,
+    /// Names the dump for the nodes that keep it unpacked; the capturing
+    /// node keeps it from the capture. Sections written before it existed
+    /// have none, and their dump goes by the snapshot's ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dump_id: Option<String>,
 }
 
 /// A drive bound into a dumped container.
@@ -380,7 +385,16 @@ mod tests {
                 read_only: false,
                 volume: true,
             }],
+            dump_id: Some("01a2dump".into()),
         }
+    }
+
+    #[test]
+    fn a_container_section_without_a_dump_id_still_loads() {
+        let mut json = serde_json::to_value(container_section()).unwrap();
+        json.as_object_mut().unwrap().remove("dumpId");
+        let section: ContainerSnapshotSection = serde_json::from_value(json).unwrap();
+        assert_eq!(section.dump_id, None);
     }
 
     #[test]

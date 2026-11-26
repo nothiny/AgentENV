@@ -187,6 +187,7 @@ dependencies = [
  "uvm-ublk-daemon",
  "warm-pool",
  "which 8.0.2",
+ "zstd 0.13.3",
 ]
 
 [[package]]

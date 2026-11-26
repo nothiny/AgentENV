@@ -168,11 +168,35 @@ impl OciRuntime {
     /// connections are saved so the dump does not refuse them; a restore
     /// closes them. CRIU's log goes to `work_dir/dump.log`, and its errors
     /// into the returned error.
+    ///
+    /// With `parent`, a pre-dump's image directory relative to `image_dir`,
+    /// only the pages written since that pre-dump are dumped; the rest stay
+    /// in the parent, which a restore reads through CRIU's `parent` link.
     pub(super) async fn checkpoint(
         &self,
         id: &str,
         image_dir: &Path,
         work_dir: &Path,
+        parent: Option<&str>,
+    ) -> Result<()> {
+        self.dump(id, image_dir, work_dir, Dump::Final { parent })
+            .await
+    }
+
+    /// Dumps the memory of the running processes of `id` into `image_dir`
+    /// and starts tracking the pages they write, so a later
+    /// [`checkpoint`][Self::checkpoint] with this directory as its parent
+    /// writes only those while the processes are frozen.
+    pub(super) async fn pre_dump(&self, id: &str, image_dir: &Path, work_dir: &Path) -> Result<()> {
+        self.dump(id, image_dir, work_dir, Dump::Pre).await
+    }
+
+    async fn dump(
+        &self,
+        id: &str,
+        image_dir: &Path,
+        work_dir: &Path,
+        kind: Dump<'_>,
     ) -> Result<()> {
         std::fs::create_dir_all(image_dir)
             .with_context(|| format!("create {}", image_dir.display()))?;
@@ -180,19 +204,26 @@ impl OciRuntime {
             .with_context(|| format!("create {}", work_dir.display()))?;
         let image = image_dir.to_string_lossy();
         let work = work_dir.to_string_lossy();
-        let result = self
-            .strict(&[
-                "checkpoint",
-                "--leave-running",
-                "--tcp-established",
-                "--file-locks",
-                "--image-path",
-                &image,
-                "--work-path",
-                &work,
-                id,
-            ])
-            .await;
+        let mut args = vec!["checkpoint"];
+        match kind {
+            Dump::Pre => args.push("--pre-dump"),
+            Dump::Final { parent } => {
+                args.push("--leave-running");
+                if let Some(parent) = parent {
+                    args.extend(["--parent-path", parent]);
+                }
+            }
+        }
+        args.extend([
+            "--tcp-established",
+            "--file-locks",
+            "--image-path",
+            &image,
+            "--work-path",
+            &work,
+            id,
+        ]);
+        let result = self.strict(&args).await;
         result.map_err(|err| {
             let errors = criu_errors(&work_dir.join("dump.log"));
             if errors.is_empty() {
@@ -202,7 +233,18 @@ impl OciRuntime {
             }
         })
     }
+}
 
+/// What [`OciRuntime::dump`] writes.
+#[derive(Clone, Copy)]
+enum Dump<'a> {
+    /// Memory only, while the processes run.
+    Pre,
+    /// Everything; with a parent, only memory written since it.
+    Final { parent: Option<&'a str> },
+}
+
+impl OciRuntime {
     /// Runs a command whose failure is an error even if the container is gone.
     async fn strict(&self, args: &[&str]) -> Result<()> {
         let output = self

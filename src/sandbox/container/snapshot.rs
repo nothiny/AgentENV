@@ -3,7 +3,8 @@
 //! A snapshot is captured like a full fork, in one frozen window: the
 //! processes are dumped with CRIU, the writable volumes and the rootfs sealed.
 //! The snapshot pipeline then stores it like a Firecracker one:
-//! - `vm_state` is a tar of the CRIU images;
+//! - `vm_state` is a tar of the CRIU images, compressed with zstd if the
+//!   node's `container.dump_compression` says so;
 //! - the rootfs is the sealed OverlayBD stack;
 //! - read-only attached drives are attached drives;
 //! - volumes are published by the volume catalog;
@@ -16,52 +17,185 @@
 //! [`super::dumps`]). CRIU restores exactly the mounts it dumped, so the
 //! launch's drives must bind at the same paths, read-only where they were.
 
+use std::fs::File;
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 
+use crate::cfg::DumpCompression;
 use crate::snapshot::{ContainerSnapshotMount, ContainerSnapshotSection};
 use crate::types::ExtraDrive;
 
 /// The file in a tools image that names its release.
 pub(super) const TOOLS_VERSION_FILE: &str = "tools/agentenv/tools-drive-version";
 
-/// Tars the CRIU images in `dir` into `archive`.
-pub(super) async fn pack(dir: PathBuf, archive: PathBuf) -> Result<()> {
+/// The first bytes of a zstd frame.
+const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
+/// How much of the archive is written before its writeback is started.
+const WRITE_BEHIND_CHUNK: u64 = 32 << 20;
+const PACK_BUFFER: usize = 1 << 20;
+
+/// Archives the CRIU images in `dir`, a pre-dump under it included, into
+/// `archive`, durably, and returns the archive's size.
+pub(super) async fn pack(
+    dir: PathBuf,
+    archive: PathBuf,
+    compression: DumpCompression,
+) -> Result<u64> {
     tokio::task::spawn_blocking(move || {
-        let file = std::fs::File::create(&archive)
-            .with_context(|| format!("create {}", archive.display()))?;
-        let mut builder = tar::Builder::new(std::io::BufWriter::new(file));
-        builder.follow_symlinks(false);
-        builder
-            .append_dir_all(".", &dir)
-            .with_context(|| format!("archive {}", dir.display()))?;
-        builder
-            .into_inner()
-            .context("finish CRIU image archive")?
+        let file =
+            File::create(&archive).with_context(|| format!("create {}", archive.display()))?;
+        let writer = BufWriter::with_capacity(PACK_BUFFER, WriteBehind::new(file));
+        let writer = match compression {
+            DumpCompression::None => append_images(&dir, writer)?,
+            DumpCompression::Zstd => {
+                let mut encoder =
+                    zstd::stream::Encoder::new(writer, 1).context("start zstd compression")?;
+                let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+                encoder
+                    .multithread(workers as u32)
+                    .context("compress with several threads")?;
+                append_images(&dir, encoder)?
+                    .finish()
+                    .context("finish zstd compression")?
+            }
+        };
+        let file = writer
             .into_inner()
             .map_err(|err| err.into_error())
             .context("flush CRIU image archive")?
-            .sync_all()
-            .context("sync CRIU image archive")
+            .finish()
+            .context("sync CRIU image archive")?;
+        Ok(file.metadata().context("size CRIU image archive")?.len())
     })
     .await
     .context("join CRIU image archiving")?
 }
 
-/// Unpacks the CRIU images in `archive` into `dir`.
+fn append_images<W: Write>(dir: &Path, writer: W) -> Result<W> {
+    let mut builder = tar::Builder::new(writer);
+    builder.follow_symlinks(false);
+    builder
+        .append_dir_all(".", dir)
+        .with_context(|| format!("archive {}", dir.display()))?;
+    builder.into_inner().context("finish CRIU image archive")
+}
+
+/// Unpacks the CRIU images in `archive`, a plain or zstd-compressed tar,
+/// into `dir`.
 pub(super) async fn unpack(archive: PathBuf, dir: PathBuf) -> Result<()> {
     tokio::task::spawn_blocking(move || {
         std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
-        let file =
-            std::fs::File::open(&archive).with_context(|| format!("open {}", archive.display()))?;
-        let mut tar = tar::Archive::new(std::io::BufReader::new(file));
-        tar.set_preserve_permissions(true);
-        tar.unpack(&dir)
-            .with_context(|| format!("unpack {} into {}", archive.display(), dir.display()))
+        let file = File::open(&archive).with_context(|| format!("open {}", archive.display()))?;
+        let mut reader = BufReader::with_capacity(PACK_BUFFER, file);
+        let compressed = reader
+            .fill_buf()
+            .with_context(|| format!("read {}", archive.display()))?
+            .starts_with(&ZSTD_MAGIC);
+        let unpacked = if compressed {
+            let decoder =
+                zstd::stream::Decoder::with_buffer(reader).context("start zstd decompression")?;
+            unpack_tar(decoder, &dir)
+        } else {
+            unpack_tar(reader, &dir)
+        };
+        unpacked.with_context(|| format!("unpack {} into {}", archive.display(), dir.display()))
     })
     .await
     .context("join CRIU image unpacking")?
+}
+
+fn unpack_tar<R: Read>(reader: R, dir: &Path) -> Result<()> {
+    let mut tar = tar::Archive::new(reader);
+    tar.set_preserve_permissions(true);
+    tar.unpack(dir)?;
+    Ok(())
+}
+
+/// The bytes of the files under `dir`.
+pub(super) fn dir_bytes(dir: &Path) -> Result<u64> {
+    let mut total = 0;
+    for entry in std::fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            total += dir_bytes(&entry.path())?;
+        } else if kind.is_file() {
+            total += entry.metadata()?.len();
+        }
+    }
+    Ok(total)
+}
+
+/// A file written front to back whose writeback is started as it grows, a
+/// chunk at a time, and waited for a couple of chunks behind: writing it
+/// overlaps flushing it, and it never piles up as one burst of dirty pages
+/// that throttles every writer on the node.
+struct WriteBehind {
+    file: File,
+    written: u64,
+    /// Bytes whose writeback has been started.
+    flushing: u64,
+}
+
+impl WriteBehind {
+    fn new(file: File) -> Self {
+        Self {
+            file,
+            written: 0,
+            flushing: 0,
+        }
+    }
+
+    fn sync_range(&self, offset: u64, len: u64, flags: libc::c_uint) {
+        // Advisory: a file system without it still gets `sync_data`.
+        // SAFETY: the descriptor is this file's, open for the whole call.
+        unsafe {
+            libc::sync_file_range(
+                self.file.as_raw_fd(),
+                offset as libc::off64_t,
+                len as libc::off64_t,
+                flags,
+            );
+        }
+    }
+
+    /// Waits for everything written to be on disk.
+    fn finish(self) -> std::io::Result<File> {
+        self.file.sync_data()?;
+        Ok(self.file)
+    }
+}
+
+impl Write for WriteBehind {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let written = self.file.write(buf)?;
+        self.written += written as u64;
+        while self.written - self.flushing >= WRITE_BEHIND_CHUNK {
+            self.sync_range(
+                self.flushing,
+                WRITE_BEHIND_CHUNK,
+                libc::SYNC_FILE_RANGE_WRITE,
+            );
+            if self.flushing >= 2 * WRITE_BEHIND_CHUNK {
+                self.sync_range(
+                    self.flushing - 2 * WRITE_BEHIND_CHUNK,
+                    WRITE_BEHIND_CHUNK,
+                    libc::SYNC_FILE_RANGE_WAIT_BEFORE
+                        | libc::SYNC_FILE_RANGE_WRITE
+                        | libc::SYNC_FILE_RANGE_WAIT_AFTER,
+                );
+            }
+            self.flushing += WRITE_BEHIND_CHUNK;
+        }
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
 }
 
 /// The drives a sandbox launched from a container snapshot attaches, in the
@@ -192,6 +326,7 @@ mod tests {
             auth_mount: true,
             resources: SandboxResources::default(),
             mounts,
+            dump_id: None,
         }
     }
 
@@ -227,22 +362,83 @@ mod tests {
         assert!(format!("{err:#}").contains("writable"), "{err:#}");
     }
 
-    #[tokio::test]
-    async fn the_images_survive_packing() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let images = temp.path().join("criu");
-        std::fs::create_dir_all(&images)?;
+    /// A dump with a pre-dump it builds on, as CRIU lays it out.
+    fn images(dir: &Path) -> Result<PathBuf> {
+        let images = dir.join("criu");
+        std::fs::create_dir_all(images.join("pre"))?;
         std::fs::write(images.join("inventory.img"), b"inventory")?;
         std::fs::write(images.join("pages-1.img"), vec![7u8; 1 << 16])?;
-        let archive = temp.path().join("criu.tar");
-        pack(images.clone(), archive.clone()).await?;
-        let restored = temp.path().join("restored");
-        unpack(archive, restored.clone()).await?;
+        std::fs::write(images.join("pre/pages-1.img"), pattern(3 << 20))?;
+        std::os::unix::fs::symlink("pre", images.join("parent"))?;
+        Ok(images)
+    }
+
+    fn pattern(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i % 251) as u8).collect()
+    }
+
+    fn assert_restored(restored: &Path) -> Result<()> {
         assert_eq!(std::fs::read(restored.join("inventory.img"))?, b"inventory");
         assert_eq!(
             std::fs::read(restored.join("pages-1.img"))?,
             vec![7u8; 1 << 16]
         );
+        assert_eq!(
+            std::fs::read_link(restored.join("parent"))?,
+            Path::new("pre")
+        );
+        assert_eq!(
+            std::fs::read(restored.join("parent/pages-1.img"))?,
+            pattern(3 << 20)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_images_survive_packing() -> Result<()> {
+        for compression in [DumpCompression::None, DumpCompression::Zstd] {
+            let temp = tempfile::tempdir()?;
+            let images = images(temp.path())?;
+            let archive = temp.path().join("criu.tar");
+            let size = pack(images.clone(), archive.clone(), compression).await?;
+            assert_eq!(size, std::fs::metadata(&archive)?.len());
+            let magic = std::fs::read(&archive)?[..4] == ZSTD_MAGIC;
+            assert_eq!(magic, compression == DumpCompression::Zstd);
+            let restored = temp.path().join("restored");
+            unpack(archive, restored.clone()).await?;
+            assert_restored(&restored)?;
+            assert_eq!(dir_bytes(&restored)?, dir_bytes(&images)?);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_archive_packed_before_compression_still_unpacks() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let images = images(temp.path())?;
+        // As the first release packed it: a plain tar, no write-behind.
+        let archive = temp.path().join("criu.tar");
+        let mut builder = tar::Builder::new(File::create(&archive)?);
+        builder.follow_symlinks(false);
+        builder.append_dir_all(".", &images)?;
+        builder.into_inner()?.sync_all()?;
+        let restored = temp.path().join("restored");
+        unpack(archive, restored.clone()).await?;
+        assert_restored(&restored)
+    }
+
+    #[test]
+    fn write_behind_writes_every_byte_across_chunks() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("file");
+        let mut writer = WriteBehind::new(File::create(&path)?);
+        let data =
+            pattern((2 * WRITE_BEHIND_CHUNK as usize) + (3 * WRITE_BEHIND_CHUNK as usize) / 2);
+        for piece in data.chunks(1_000_003) {
+            writer.write_all(piece)?;
+        }
+        writer.finish()?;
+        assert_eq!(std::fs::read(&path)?, data);
         Ok(())
     }
 }

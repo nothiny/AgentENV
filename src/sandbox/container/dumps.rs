@@ -131,13 +131,7 @@ impl DumpCache {
     /// The dump of snapshot `key`, unpacked from `archive` unless it is
     /// already. Concurrent launches of one snapshot unpack it once.
     pub(super) async fn acquire(self: &Arc<Self>, key: &str, archive: &Path) -> Result<DumpLease> {
-        if key.is_empty()
-            || !key
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
-            bail!("snapshot id {key:?} cannot name a dump directory");
-        }
+        check_key(key)?;
         let entry = {
             let mut entries = self.entries.lock().unwrap();
             let entry = Arc::clone(entries.entry(key.to_owned()).or_insert_with(|| {
@@ -202,13 +196,39 @@ impl DumpCache {
         }
         std::fs::rename(&staging, &dir)
             .with_context(|| format!("move {} to {}", staging.display(), dir.display()))?;
+        let bytes = super::snapshot::dir_bytes(&dir)?;
         info!(
             snapshot = key,
-            bytes = size,
+            archive_bytes = size,
+            bytes,
             elapsed_ms = started.elapsed().as_millis() as u64,
             "snapshot dump unpacked"
         );
-        Ok((dir, size))
+        Ok((dir, bytes))
+    }
+
+    /// Takes the unpacked dump `dir` (moved, on the same file system) as
+    /// the dump of `key`, unused until a launch acquires it.
+    pub(super) fn adopt(&self, key: &str, dir: &Path) -> Result<()> {
+        check_key(key)?;
+        std::fs::create_dir_all(&self.root)
+            .with_context(|| format!("create {}", self.root.display()))?;
+        let target = self.root.join(key);
+        remove_dir(&target)?;
+        std::fs::rename(dir, &target)
+            .with_context(|| format!("move {} to {}", dir.display(), target.display()))?;
+        let bytes = super::snapshot::dir_bytes(&target)?;
+        let entry = Arc::new(Entry {
+            dump: OnceCell::new_with(Some((target, bytes))),
+            usage: Mutex::new(Usage {
+                holders: 0,
+                last_used: Instant::now(),
+            }),
+        });
+        self.entries.lock().unwrap().insert(key.to_owned(), entry);
+        info!(snapshot = key, bytes, "snapshot dump kept from its capture");
+        self.evict();
+        Ok(())
     }
 
     /// Removes idle dumps, least recently used first, until the rest fit.
@@ -265,6 +285,17 @@ impl DumpCache {
     }
 }
 
+fn check_key(key: &str) -> Result<()> {
+    if key.is_empty()
+        || !key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        bail!("snapshot id {key:?} cannot name a dump directory");
+    }
+    Ok(())
+}
+
 fn remove_dir(path: &Path) -> Result<()> {
     match std::fs::remove_dir_all(path) {
         Ok(()) => Ok(()),
@@ -283,7 +314,8 @@ mod tests {
         std::fs::create_dir_all(&images)?;
         std::fs::write(images.join("pages-1.img"), vec![1u8; size])?;
         let archive = dir.join(format!("{name}.tar"));
-        super::super::snapshot::pack(images, archive.clone()).await?;
+        super::super::snapshot::pack(images, archive.clone(), crate::cfg::DumpCompression::None)
+            .await?;
         Ok(archive)
     }
 
@@ -370,6 +402,30 @@ mod tests {
         assert_eq!(cache.cached(), ["b"]);
         drop(lease_b);
         assert!(cache.cached().is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_dump_kept_from_its_capture_is_a_hit_and_can_be_evicted() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let captured = temp.path().join("capture/criu");
+        std::fs::create_dir_all(&captured)?;
+        std::fs::write(captured.join("pages-1.img"), vec![1u8; 1 << 20])?;
+        let other = archive(temp.path(), "other", 1 << 20).await?;
+        let cache = cache(temp.path(), 1 << 20);
+        cache.adopt("kept", &captured)?;
+        assert!(!captured.exists());
+        let lease = cache.acquire("kept", Path::new("/nonexistent.tar")).await?;
+        assert_eq!(lease.source(), DumpSource::Hit);
+        assert_eq!(
+            std::fs::read(lease.path().join("pages-1.img"))?.len(),
+            1 << 20
+        );
+        drop(lease);
+        // Room for one: another snapshot's dump pushes the idle one out.
+        drop(cache.acquire("other", &other).await?);
+        assert_eq!(cache.cached(), ["other"]);
+        assert!(!temp.path().join("cache/kept").exists());
         Ok(())
     }
 

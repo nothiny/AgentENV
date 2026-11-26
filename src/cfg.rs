@@ -166,6 +166,25 @@ pub struct ContainerConfig {
     /// recently used first.
     #[config(default = 16384u64)]
     pub dump_cache_mb: u64,
+    /// Processes using at least this much anonymous memory are pre-dumped
+    /// while they still run before a capture freezes them, so the frozen
+    /// dump writes only what they change in between. 0 pre-dumps always.
+    #[config(default = 256u64)]
+    pub pre_dump_min_mb: u64,
+    /// How snapshot process dumps are archived: `none` or `zstd`.
+    #[config(default = "none")]
+    pub dump_compression: DumpCompression,
+}
+
+/// How a container snapshot's process dump is archived.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DumpCompression {
+    /// A plain tar.
+    #[default]
+    None,
+    /// A tar compressed with zstd at a fast level, on several threads.
+    Zstd,
 }
 
 #[derive(Debug, Deserialize, Clone, Config)]
@@ -1838,6 +1857,8 @@ mod tests {
         let mut config = AppConfig::default();
         assert_eq!(config.container.restore_concurrency, 8);
         assert_eq!(config.container.dump_cache_mb, 16384);
+        assert_eq!(config.container.pre_dump_min_mb, 256);
+        assert_eq!(config.container.dump_compression, DumpCompression::None);
         config.validate_enabled_backends().unwrap();
         config.container.restore_concurrency = 0;
         let err = config.validate_enabled_backends().unwrap_err();

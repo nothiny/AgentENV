@@ -215,6 +215,10 @@ pub(super) const ACCESS_TOKEN_HASH: &str = "access-token-hash";
 /// annotation. Connections saved by the dump come back closed, and the
 /// processes go into this container's cgroup rather than the one recorded
 /// in the dump.
+///
+/// CRIU still locks the new network namespace during the restore: under
+/// runc, `network-lock skip` makes CRIU drop its connection to runc
+/// (`read unixpacket: EOF`), and this CRIU is built without nftables.
 pub(super) const CRIU_CONFIG: &str = "criu.conf";
 
 fn criu_config(cgroups_path: &str) -> String {

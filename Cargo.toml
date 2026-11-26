@@ -118,6 +118,7 @@ iroh-blobs = "0.103.0"
 rand = "0.10"
 flate2 = "1"
 tar = "0.4"
+zstd = { version = "0.13", features = ["zstdmt"] }
 
 [build-dependencies]
 tonic-prost-build = "0.14.2"

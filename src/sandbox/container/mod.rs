@@ -98,8 +98,13 @@ const DEFAULT_PIDS_LIMIT: u32 = 4096;
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often a resume checks whether CRIU has finished restoring.
 const RESTORE_POLL: Duration = Duration::from_millis(10);
+/// Where a dump keeps the pre-dump it builds on, relative to its own
+/// directory (CRIU links it as `parent`).
+const PRE_DUMP_DIR: &str = "pre";
 /// The first envd probe after a restore; later ones back off to the usual.
-const RESTORE_FIRST_PROBE: Duration = Duration::from_millis(100);
+/// The runtime reports the container running a moment before its
+/// processes resume, so a short first probe retries soon after.
+const RESTORE_FIRST_PROBE: Duration = Duration::from_millis(20);
 
 /// Where container sandboxes keep their state, from the node config.
 #[derive(Clone, Debug)]
@@ -509,7 +514,10 @@ impl SandboxBackendFactory for ContainerSandboxFactory {
             rootfs_virtual_size: Some(manifest.rootfs.virtual_size),
             envd_port: section.envd_port,
             dump: Some(SnapshotDump {
-                key: snapshot.record().id.to_string(),
+                key: section
+                    .dump_id
+                    .clone()
+                    .unwrap_or_else(|| snapshot.record().id.to_string()),
                 archive: manifest.vm_state.path.clone(),
             }),
         });
@@ -820,10 +828,58 @@ impl ContainerSandbox {
         }
     }
 
+    /// Pre-dumps the processes into `<criu_dir>/pre` while they still run,
+    /// if they use at least `container.pre_dump_min_mb` of anonymous
+    /// memory, so the dump in the frozen window that follows only writes
+    /// the pages they change in between. Returns how long it took, or `None`
+    /// without a pre-dump: a failed one only costs a full dump.
+    async fn pre_dump(&self, criu_dir: &Path) -> Option<Duration> {
+        let min = ConfigManager::global_config()
+            .container
+            .pre_dump_min_mb
+            .saturating_mul(1 << 20);
+        if min > 0 {
+            match guest::anon_bytes(&self.cgroup_dir()) {
+                Ok(anon) if anon >= min => {}
+                Ok(_) => return None,
+                Err(err) => {
+                    debug!(container = %self.container_id, error = %format_args!("{err:#}"), "cannot size the processes' memory; dumping without a pre-dump");
+                    return None;
+                }
+            }
+        }
+        let started = Instant::now();
+        let dir = criu_dir.join(PRE_DUMP_DIR);
+        match self
+            .runtime
+            .pre_dump(
+                &self.container_id,
+                &dir,
+                &self.criu_work_dir().join(PRE_DUMP_DIR),
+            )
+            .await
+        {
+            Ok(()) => Some(started.elapsed()),
+            Err(err) => {
+                warn!(container = %self.container_id, error = %format_args!("{err:#}"), "pre-dump failed; dumping everything while frozen");
+                if let Err(err) = std::fs::remove_dir_all(&dir) {
+                    if err.kind() != std::io::ErrorKind::NotFound {
+                        warn!(dump = %dir.display(), error = %err, "failed to remove a failed pre-dump");
+                    }
+                }
+                None
+            }
+        }
+    }
+
     /// Dumps the frozen processes into `root` and seals the rootfs and drives
     /// there, in that order and in one frozen window, so the files match the
     /// memory image. The processes stay frozen; the file systems are thawed.
-    async fn capture_paused(&mut self, root: &Path) -> SandboxCaptureResult<ContainerPausedState> {
+    async fn capture_paused(
+        &mut self,
+        root: &Path,
+        parent: Option<&str>,
+    ) -> SandboxCaptureResult<ContainerPausedState> {
         let tools_image_config = self
             .tools
             .as_ref()
@@ -832,7 +888,7 @@ impl ContainerSandbox {
             .map_err(SandboxCaptureError::recoverable)?;
         let criu_dir = root.join("criu");
         self.runtime
-            .checkpoint(&self.container_id, &criu_dir, &self.criu_work_dir())
+            .checkpoint(&self.container_id, &criu_dir, &self.criu_work_dir(), parent)
             .await
             .context("dump container processes")
             .map_err(SandboxCaptureError::recoverable)?;
@@ -920,17 +976,21 @@ impl ContainerSandbox {
             )));
         }
         let criu_dir = dir.join("criu");
-        let started = std::time::Instant::now();
+        let pre_dump = self.pre_dump(&criu_dir).await;
+        let parent = pre_dump.map(|_| PRE_DUMP_DIR);
+        let frozen = Instant::now();
+        let mut dumped = None;
         self.runtime
             .pause(&self.container_id)
             .await
             .map_err(SandboxCaptureError::recoverable)?;
         let sealed = async {
             self.runtime
-                .checkpoint(&self.container_id, &criu_dir, &self.criu_work_dir())
+                .checkpoint(&self.container_id, &criu_dir, &self.criu_work_dir(), parent)
                 .await
                 .context("dump container processes")
                 .map_err(SandboxCaptureError::recoverable)?;
+            dumped = Some(frozen.elapsed());
             super::failpoint::fail(failpoint, None).map_err(SandboxCaptureError::recoverable)?;
             self.freeze_volumes()
                 .map_err(SandboxCaptureError::recoverable)?;
@@ -945,6 +1005,7 @@ impl ContainerSandbox {
         }
         .await;
         let resumed = self.thaw_paused().await;
+        let frozen = frozen.elapsed();
         let rootfs_image_config = match sealed {
             Ok(image_config) => {
                 resumed.map_err(SandboxCaptureError::terminal)?;
@@ -957,7 +1018,11 @@ impl ContainerSandbox {
         info!(
             container = %self.container_id,
             capture = %dir.display(),
-            elapsed = ?started.elapsed(),
+            pre_dump = pre_dump.is_some(),
+            pre_dump_ms = millis(pre_dump),
+            frozen_ms = millis(Some(frozen)),
+            dump_ms = millis(dumped),
+            seal_ms = millis(dumped.map(|dumped| frozen.saturating_sub(dumped))),
             "container captured for {purpose}"
         );
         Ok((criu_dir, rootfs_image_config))
@@ -1011,6 +1076,7 @@ impl ContainerSandbox {
         &self,
         archive: &Path,
         rootfs_image_config: PathBuf,
+        dump_id: &str,
     ) -> Result<crate::snapshot::SandboxSnapshotManifest> {
         let rootfs_virtual_size = self
             .rootfs_virtual_size
@@ -1036,6 +1102,7 @@ impl ContainerSandbox {
             auth_mount: self.auth_mount,
             resources: self.resources,
             mounts: snapshot::mounts_of(&sized),
+            dump_id: Some(dump_id.to_owned()),
         };
         crate::snapshot::SandboxSnapshotManifest::new(
             crate::snapshot::CONTAINER_BACKEND,
@@ -1905,13 +1972,25 @@ impl SandboxBackend for ContainerSandbox {
                 self.id
             )));
         }
+        let pre_dump = self.pre_dump(&root.join("criu")).await;
+        let frozen = Instant::now();
         self.runtime
             .pause(&self.container_id)
             .await
             .map_err(SandboxCaptureError::recoverable)?;
-        match self.capture_paused(root).await {
+        match self
+            .capture_paused(root, pre_dump.map(|_| PRE_DUMP_DIR))
+            .await
+        {
             Ok(state) => {
-                info!(container = %self.container_id, root = %root.display(), "container paused");
+                info!(
+                    container = %self.container_id,
+                    root = %root.display(),
+                    pre_dump = pre_dump.is_some(),
+                    pre_dump_ms = millis(pre_dump),
+                    capture_ms = millis(Some(frozen.elapsed())),
+                    "container paused"
+                );
                 Ok(Arc::new(state))
             }
             Err(err) => {
@@ -1947,11 +2026,26 @@ impl SandboxBackend for ContainerSandbox {
             .await?;
         let hold = layers::LayerHold::new(self.layers.inherit());
         let archive = dir.path().join("criu.tar");
+        let dump_id = uuid::Uuid::now_v7().simple().to_string();
+        let compression = ConfigManager::global_config().container.dump_compression;
         let manifest = async {
-            snapshot::pack(criu_dir.clone(), archive.clone()).await?;
-            std::fs::remove_dir_all(&criu_dir)
-                .with_context(|| format!("remove {}", criu_dir.display()))?;
-            self.snapshot_manifest(&archive, rootfs_image_config)
+            let started = Instant::now();
+            let bytes = snapshot::pack(criu_dir.clone(), archive.clone(), compression).await?;
+            info!(
+                container = %self.container_id,
+                pack_ms = started.elapsed().as_millis() as u64,
+                archive_bytes = bytes,
+                compression = ?compression,
+                "container snapshot dump archived"
+            );
+            let manifest = self.snapshot_manifest(&archive, rootfs_image_config, &dump_id)?;
+            // Launches on this node restore from the dump as it is.
+            if let Err(err) = self.restores.dumps.adopt(&dump_id, &criu_dir) {
+                warn!(dump = %criu_dir.display(), error = %format_args!("{err:#}"), "failed to keep the snapshot dump for launches; they will unpack it");
+                std::fs::remove_dir_all(&criu_dir)
+                    .with_context(|| format!("remove {}", criu_dir.display()))?;
+            }
+            Ok::<_, anyhow::Error>(manifest)
         }
         .await
         .map_err(SandboxCaptureError::recoverable)?;

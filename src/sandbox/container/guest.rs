@@ -68,6 +68,18 @@ fn page_cache_bytes(memory_stat: &str) -> Result<i64> {
         .context("parse memory.stat file")
 }
 
+/// The anonymous memory a container's processes use, from its cgroup's
+/// `memory.stat`: what a dump of them writes, roughly.
+pub(super) fn anon_bytes(cgroup: &Path) -> Result<u64> {
+    read_trimmed(&cgroup.join("memory.stat"))?
+        .lines()
+        .find_map(|line| line.strip_prefix("anon "))
+        .context("memory.stat has no anon entry")?
+        .trim()
+        .parse()
+        .context("parse memory.stat anon")
+}
+
 /// Percentage of `cpu_count` cores used during `window`.
 fn cpu_percent(before_usec: u64, after_usec: u64, window: Duration, cpu_count: u32) -> f32 {
     let capacity = window.as_micros() as f64 * f64::from(cpu_count.max(1));
