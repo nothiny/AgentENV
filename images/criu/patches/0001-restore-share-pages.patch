@@ -11,10 +11,18 @@ index 1322a49..74d69b8 100644
  	};
  
 diff --git a/criu/cr-restore.c b/criu/cr-restore.c
-index 1f4881d..d53a60d 100644
+index 1f4881d..fdf2ce1 100644
 --- a/criu/cr-restore.c
 +++ b/criu/cr-restore.c
-@@ -3461,6 +3461,7 @@ static int sigreturn_restore(pid_t pid, struct task_restore_args *task_args, uns
+@@ -3304,6 +3304,7 @@ static int sigreturn_restore(pid_t pid, struct task_restore_args *task_args, uns
+ 	RST_MEM_FIXUP_PPTR(task_args->helpers);
+ 	RST_MEM_FIXUP_PPTR(task_args->zombies);
+ 	RST_MEM_FIXUP_PPTR(task_args->vma_ios);
++	RST_MEM_FIXUP_PPTR(task_args->share_runs);
+ 	RST_MEM_FIXUP_PPTR(task_args->inotify_fds);
+ 
+ 	task_args->compatible_mode = core_is_compat(core);
+@@ -3461,6 +3462,7 @@ static int sigreturn_restore(pid_t pid, struct task_restore_args *task_args, uns
  	task_args->thread_args = thread_args;
  
  	task_args->auto_dedup = opts.auto_dedup;
@@ -23,20 +31,33 @@ index 1f4881d..d53a60d 100644
  	/*
  	 * In the restorer we need to know if it is SELinux or not. For SELinux
 diff --git a/criu/include/cr_options.h b/criu/include/cr_options.h
-index ab0bd8f..5f9994e 100644
+index ab0bd8f..31ae4a5 100644
 --- a/criu/include/cr_options.h
 +++ b/criu/include/cr_options.h
 @@ -180,6 +180,8 @@ struct cr_options {
  	bool aufs; /* auto-detected, not via cli */
  	bool overlayfs;
  	int ghost_fiemap;
-+	/* Map whole private VMAs MAP_PRIVATE from the page images on restore */
++	/* Map restored private pages MAP_PRIVATE from the page images */
 +	int share_pages;
  #ifdef CONFIG_BINFMT_MISC_VIRTUALIZED
  	bool has_binfmt_misc; /* auto-detected */
  #endif
+diff --git a/criu/include/image.h b/criu/include/image.h
+index afa7d5e..ad151a2 100644
+--- a/criu/include/image.h
++++ b/criu/include/image.h
+@@ -88,6 +88,8 @@
+ #define VMA_AREA_MEMFD	 (1 << 14)
+ #define VMA_AREA_SHSTK	 (1 << 15)
+ 
++/* Restore only: premapped with page runs mapped from the images (--share-pages) */
++#define VMA_SHARE_SPLIT	  (1 << 26)
+ #define VMA_EXT_PLUGIN	  (1 << 27)
+ #define VMA_CLOSE	  (1 << 28)
+ #define VMA_NO_PROT_WRITE (1 << 29)
 diff --git a/criu/include/pagemap.h b/criu/include/pagemap.h
-index 3ae15de..9608491 100644
+index 3ae15de..324ddbe 100644
 --- a/criu/include/pagemap.h
 +++ b/criu/include/pagemap.h
 @@ -106,6 +106,14 @@ extern int open_page_read_at(int dfd, unsigned long id, struct page_read *pr, in
@@ -47,18 +68,41 @@ index 3ae15de..9608491 100644
 + * Finds the nr pages at vaddr, from the current pagemap entry on, as one
 + * contiguous range of one local pages image, following the parent when
 + * they are all in it. Returns 1 with its fd and offset, 0 otherwise (zero,
-+ * lazily restored or remote pages, holes, or pages split between images). Does not
-+ * move the page read, though it may seek its parent forward.
++ * lazily restored or remote pages, holes, or pages split between images).
++ * Does not move the page read, though it may seek its parent forward.
 + */
 +int page_read_file_range(struct page_read *pr, unsigned long vaddr, unsigned long nr, int *fd, off_t *off);
  int pagemap_render_iovec(struct list_head *from, struct task_restore_args *ta);
  
  /*
 diff --git a/criu/include/restorer.h b/criu/include/restorer.h
-index a4fb7ea..875d23d 100644
+index a4fb7ea..065847c 100644
 --- a/criu/include/restorer.h
 +++ b/criu/include/restorer.h
-@@ -225,6 +225,8 @@ struct task_restore_args {
+@@ -141,6 +141,12 @@ struct restore_vma_io {
+ 
+ #define RIO_SIZE(niovs) (sizeof(struct restore_vma_io) + (niovs) * sizeof(struct iovec))
+ 
++/* A page run of a premapped VMA mapped from the images (--share-pages). */
++struct restore_share_run {
++	u64 start; /* final address */
++	u64 len;
++};
++
+ struct task_restore_args {
+ 	struct thread_restore_args *t; /* thread group leader */
+ 
+@@ -167,6 +173,9 @@ struct task_restore_args {
+ 	int vma_ios_fd;
+ 	struct restore_vma_io *vma_ios;
+ 	unsigned int vma_ios_n;
++	/* Sorted by start; the pieces VMA_SHARE_SPLIT VMAs are moved in */
++	struct restore_share_run *share_runs;
++	unsigned int share_runs_n;
+ 
+ 	struct restore_posix_timer *posix_timers;
+ 	unsigned int posix_timers_n;
+@@ -225,6 +234,8 @@ struct task_restore_args {
  
  	bool can_map_vdso;
  	bool auto_dedup;
@@ -67,76 +111,121 @@ index a4fb7ea..875d23d 100644
  	unsigned long vdso_rt_size;
  	struct vdso_maps vdso_maps_rt;	 /* runtime vdso symbols */
  	unsigned long vdso_rt_parked_at; /* safe place to keep vdso */
+diff --git a/criu/include/rst_info.h b/criu/include/rst_info.h
+index deb297e..b7fcc46 100644
+--- a/criu/include/rst_info.h
++++ b/criu/include/rst_info.h
+@@ -54,6 +54,8 @@ struct rst_info {
+ 	struct vm_area_list vmas;
+ 	MmEntry *mm;
+ 	struct list_head vma_io;
++	/* --share-pages: page runs of premapped VMAs mapped from the images */
++	struct list_head share_runs;
+ 	unsigned int pages_img_id;
+ 
+ 	u32 cg_set;
 diff --git a/criu/mem.c b/criu/mem.c
-index c9578ef..1aa9162 100644
+index c9578ef..23046ec 100644
 --- a/criu/mem.c
 +++ b/criu/mem.c
-@@ -1089,6 +1089,8 @@ static int restore_priv_vma_content(struct pstree_item *t, struct page_read *pr)
+@@ -1076,6 +1076,72 @@ static int premap_priv_vmas(struct pstree_item *t, struct vm_area_list *vmas, vo
+ 	return ret;
+ }
+ 
++struct share_run_item {
++	struct list_head l;
++	struct restore_share_run run;
++};
++
++/*
++ * Page runs shorter than this are read: mapping each splits the VMA, and
++ * many splits cost more (and press vm.max_map_count) than they share.
++ */
++#define SHARE_RUN_MIN_PAGES 64
++
++/*
++ * --share-pages maps page runs of a premapped VMA from the images only in a
++ * task with no children to restore: a child inherits premapped VMAs and
++ * drops the pages it did not have with MADV_DONTNEED, which on a file
++ * mapping reads the dump back instead of zeros.
++ */
++static bool can_share_premapped(struct pstree_item *t, struct vma_area *vma)
++{
++	return opts.share_pages && list_empty(&t->children) && !vma_inherited(vma) &&
++	       vma_entry_is(vma->e, VMA_AREA_REGULAR) &&
++	       !vma_entry_is(vma->e, VMA_AREA_AIORING) && !vma_entry_is(vma->e, VMA_AREA_SHSTK) &&
++	       !(vma->e->flags & (MAP_GROWSDOWN | MAP_HUGETLB));
++}
++
++/*
++ * Maps the nr pages at va, at p in the premapped VMA, MAP_PRIVATE from the
++ * image range they are in, if they are one: restores of one dump then share
++ * its page cache, and a page is copied only when written. Records the run
++ * for the restorer, which moves the VMA piece by piece. Returns whether it
++ * did; the caller reads the pages otherwise.
++ */
++static bool share_premapped_run(struct pstree_item *t, struct vma_area *vma, struct page_read *pr,
++				unsigned long va, unsigned long nr, void *p)
++{
++	struct share_run_item *item;
++	off_t foff;
++	void *m;
++	int fd;
++
++	if (nr < SHARE_RUN_MIN_PAGES || page_read_file_range(pr, va, nr, &fd, &foff) <= 0 ||
++	    (foff & (PAGE_SIZE - 1)))
++		return false;
++
++	item = xmalloc(sizeof(*item));
++	if (!item)
++		return false;
++
++	/* As premap_private_vma() maps it; the restorer drops PROT_WRITE. */
++	m = mmap(p, nr * PAGE_SIZE, vma->e->prot | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, fd, foff);
++	if (m != p) {
++		pr_perror("Can't map %lu pages at %lx; reading them", nr, va);
++		xfree(item);
++		if (m != MAP_FAILED)
++			munmap(m, nr * PAGE_SIZE);
++		return false;
++	}
++
++	pr_debug("Mapped %lu pages at %lx from image offset %lx\n", nr, va, (long)foff);
++	item->run.start = va;
++	item->run.len = nr * PAGE_SIZE;
++	list_add_tail(&item->l, &rsti(t)->share_runs);
++	vma->e->status |= VMA_SHARE_SPLIT;
++	return true;
++}
++
+ static int restore_priv_vma_content(struct pstree_item *t, struct page_read *pr)
+ {
+ 	struct vma_area *vma;
+@@ -1089,6 +1155,7 @@ static int restore_priv_vma_content(struct pstree_item *t, struct page_read *pr)
  	unsigned int nr_compared = 0;
  	unsigned int nr_enqueued = 0;
  	unsigned int nr_lazy = 0;
 +	unsigned int nr_mapped = 0;
-+	unsigned long mapped_end = 0;
  	unsigned long va;
  
  	vma = list_first_entry(vmas, struct vma_area, list);
-@@ -1145,6 +1147,55 @@ static int restore_priv_vma_content(struct pstree_item *t, struct page_read *pr)
- 				goto err_addr;
- 			}
+@@ -1207,6 +1274,15 @@ static int restore_priv_vma_content(struct pstree_item *t, struct page_read *pr)
  
-+			/* The rest of a VMA mapped from its image below. */
-+			if (va < mapped_end) {
-+				unsigned long len = min_t(unsigned long, (nr_pages - i) * PAGE_SIZE, mapped_end - va);
-+
-+				pr->skip_pages(pr, len);
-+				va += len;
-+				i += (len >> PAGE_SHIFT) - 1;
-+				continue;
-+			}
-+
-+			/*
-+			 * --share-pages: a premapped private VMA whose every page
-+			 * is in one contiguous run of one pages image is mapped
-+			 * from it MAP_PRIVATE instead of read: restores of one
-+			 * dump share its page cache, and a page is copied only
-+			 * when written. The premapped area is replaced whole, so
-+			 * it stays one VMA for the restorer to move.
-+			 *
-+			 * Only in a task with no children to restore: a child
-+			 * inherits premapped VMAs and drops the pages it did not
-+			 * have with MADV_DONTNEED, which on a file mapping reads
-+			 * this dump back instead of zeros.
-+			 */
-+			if (opts.share_pages && va == vma->e->start && vma_area_is(vma, VMA_PREMMAPED) &&
-+			    !vma_inherited(vma) && list_empty(&t->children)) {
-+				unsigned long vma_pages = vma_entry_len(vma->e) / PAGE_SIZE;
-+				int fd;
-+				off_t foff;
-+
-+				if (page_read_file_range(pr, va, vma_pages, &fd, &foff) > 0 && !(foff & (PAGE_SIZE - 1))) {
-+					void *at = decode_pointer(vma->premmaped_addr);
-+					/* As premap_private_vma() maps it; the restorer drops PROT_WRITE. */
-+					void *m = mmap(at, vma_pages * PAGE_SIZE, vma->e->prot | PROT_WRITE,
-+						       MAP_PRIVATE | MAP_FIXED, fd, foff);
-+
-+					if (m == at) {
-+						pr_debug("Mapped %lu pages at %lx from image offset %lx\n", vma_pages, va,
-+							 (long)foff);
-+						bitmap_set(vma->page_bitmap, 0, vma_pages);
-+						nr_mapped += vma_pages;
-+						mapped_end = vma->e->end;
-+						/* Skip this page, and the rest, above. */
-+						i--;
-+						continue;
-+					}
-+					pr_perror("Can't map %lu pages at %lx; reading them", vma_pages, va);
+ 				nr = min_t(int, nr_pages - i, (vma->e->end - va) / PAGE_SIZE);
+ 
++				if (can_share_premapped(t, vma) && share_premapped_run(t, vma, pr, va, nr, p)) {
++					pr->skip_pages(pr, nr * PAGE_SIZE);
++					va += nr * PAGE_SIZE;
++					nr_mapped += nr;
++					i += nr - 1;
++					bitmap_set(vma->page_bitmap, off + 1, nr - 1);
++					continue;
 +				}
-+			}
 +
- 			if (!vma_area_is(vma, VMA_PREMMAPED)) {
- 				unsigned long len = min_t(unsigned long, (nr_pages - i) * PAGE_SIZE, vma->e->end - va);
- 
-@@ -1263,6 +1314,7 @@ err_read:
+ 				ret = pr->read_pages(pr, va, nr, p, PR_ASYNC);
+ 				if (ret < 0)
+ 					goto err_read;
+@@ -1263,6 +1339,7 @@ err_read:
  	pr_info("nr_dropped_pages:  %d\n", nr_dropped);
  	pr_info("nr_enqueued:       %d\n", nr_enqueued);
  	pr_info("nr_lazy:           %d\n", nr_lazy);
@@ -144,6 +233,27 @@ index c9578ef..1aa9162 100644
  
  	return 0;
  
+@@ -1494,5 +1571,20 @@ int prepare_vmas(struct pstree_item *t, struct task_restore_args *ta)
+ 			vma_premmaped_start(vme) = vma->premmaped_addr;
+ 	}
+ 
++	ta->share_runs = (struct restore_share_run *)rst_mem_align_cpos(RM_PRIVATE);
++	ta->share_runs_n = 0;
++	{
++		struct share_run_item *item;
++
++		list_for_each_entry(item, &rsti(t)->share_runs, l) {
++			struct restore_share_run *run = rst_mem_alloc(sizeof(*run), RM_PRIVATE);
++
++			if (!run)
++				return -1;
++			*run = item->run;
++			ta->share_runs_n++;
++		}
++	}
++
+ 	return prepare_vma_ios(t, ta);
+ }
 diff --git a/criu/pagemap.c b/criu/pagemap.c
 index 85bb922..c0235e9 100644
 --- a/criu/pagemap.c
@@ -204,10 +314,10 @@ index 85bb922..c0235e9 100644
  {
  	int fd;
 diff --git a/criu/pie/restorer.c b/criu/pie/restorer.c
-index 348ce66..41ec88f 100644
+index 348ce66..dcc6d01 100644
 --- a/criu/pie/restorer.c
 +++ b/criu/pie/restorer.c
-@@ -1503,6 +1503,47 @@ static int fd_poll(int inotify_fd)
+@@ -1503,6 +1503,160 @@ static int fd_poll(int inotify_fd)
  	return sys_ppoll(&pfd, 1, &tmo, NULL, sizeof(sigset_t));
  }
  
@@ -217,50 +327,184 @@ index 348ce66..41ec88f 100644
 + */
 +#define SHARE_PAGES_MIN (64 * PAGE_SIZE)
 +
-+/*
-+ * --share-pages: maps the page run [base, base + len) MAP_PRIVATE from the
-+ * pages image at off, over the VMA the restorer has already mapped there:
-+ * restores of one dump share its page cache, and a page is copied only when
-+ * written. Holes around it stay anonymous. Returns whether it did.
-+ */
-+static bool share_page_run(struct task_restore_args *args, unsigned long base, unsigned long len, loff_t off)
++/* Bytes the restorer mapped from the images, for its log. */
++static unsigned long shared_bytes;
++
++static bool share_vma_ok(VmaEntry *vma)
 +{
-+	VmaEntry *vma = NULL;
-+	unsigned long m;
-+	int i, prot;
++	return vma_entry_is(vma, VMA_AREA_REGULAR) && !(vma->flags & (MAP_GROWSDOWN | MAP_HUGETLB));
++}
 +
-+	if (len < SHARE_PAGES_MIN || (base | len | off) & (PAGE_SIZE - 1))
-+		return false;
++/*
++ * --share-pages: restores the page run [base, base + len) at image offset
++ * off into the VMAs the restorer has mapped there. The part in each VMA is
++ * mapped MAP_PRIVATE from the image, with that VMA's protection plus write,
++ * when the VMA can take it and the part is long enough; the rest is read.
++ * Restores of one dump then share its page cache, and a page is copied
++ * only when written. A run often spans VMAs: CRIU merges contiguous pages
++ * into one iov.
++ */
++static int share_iov(struct task_restore_args *args, unsigned long base, unsigned long len, loff_t off,
++		     unsigned long *mapped)
++{
++	unsigned long end = base + len;
++	int i = 0;
 +
-+	for (i = 0; i < args->vmas_n; i++) {
-+		VmaEntry *e = args->vmas + i;
++	while (base < end) {
++		unsigned long piece_end = end, piece;
++		VmaEntry *vma = NULL;
 +
-+		if (base >= e->start && base + len <= e->end) {
-+			vma = e;
-+			break;
++		for (; i < args->vmas_n; i++) {
++			VmaEntry *e = args->vmas + i;
++
++			if (base < e->end) {
++				if (base >= e->start)
++					vma = e;
++				else if (e->start < piece_end)
++					piece_end = e->start;
++				break;
++			}
++		}
++		if (vma && vma->end < piece_end)
++			piece_end = vma->end;
++		piece = piece_end - base;
++
++		if (vma && share_vma_ok(vma) && piece >= SHARE_PAGES_MIN && !((base | piece | off) & (PAGE_SIZE - 1))) {
++			unsigned long m = sys_mmap((void *)base, piece, vma->prot | PROT_WRITE, MAP_PRIVATE | MAP_FIXED,
++						   args->vma_ios_fd, off);
++
++			if (m == base) {
++				*mapped += piece;
++				base += piece;
++				off += piece;
++				continue;
++			}
++			pr_info("share-pages: mapping %lx (%lu bytes) failed (%ld); reading it\n", base, piece, (long)m);
++		}
++
++		while (piece) {
++			long r = sys_pread(args->vma_ios_fd, (char *)base, piece, off);
++
++			if (r <= 0) {
++				pr_err("Can't read pages data at %lx (%ld)\n", base, r);
++				return -1;
++			}
++			base += r;
++			off += r;
++			piece -= r;
 +		}
 +	}
-+	if (!vma || !vma_entry_is(vma, VMA_AREA_REGULAR) || (vma->flags & (MAP_GROWSDOWN | MAP_HUGETLB)))
-+		return false;
++	return 0;
++}
 +
-+	prot = vma->prot | PROT_WRITE;
-+	m = sys_mmap((void *)base, len, prot, MAP_PRIVATE | MAP_FIXED, args->vma_ios_fd, off);
-+	if (m != base) {
-+		pr_info("share-pages: mapping %lx (%lu bytes) failed (%ld); reading it\n", base, len, (long)m);
-+		return false;
++/* Moves [from, from + len) of a VMA_SHARE_SPLIT VMA starting at start to to, piece by piece. */
++static int move_split_pieces(struct task_restore_args *args, unsigned long start, unsigned long len,
++			     unsigned long from, unsigned long to)
++{
++	unsigned long o = 0;
++	int i;
++
++	for (i = 0; i <= args->share_runs_n && o < len; i++) {
++		unsigned long piece_start, piece_len;
++
++		if (i < args->share_runs_n) {
++			struct restore_share_run *run = args->share_runs + i;
++
++			if (run->start < start + o || run->start >= start + len)
++				continue;
++			/* The anonymous gap before the run, then the run. */
++			if (run->start > start + o) {
++				piece_len = run->start - (start + o);
++				if (sys_mremap(from + o, piece_len, piece_len, MREMAP_MAYMOVE | MREMAP_FIXED, to + o) != to + o)
++					goto err;
++				o += piece_len;
++			}
++			piece_start = o;
++			piece_len = run->len;
++		} else {
++			piece_start = o;
++			piece_len = len - o;
++		}
++		if (sys_mremap(from + piece_start, piece_len, piece_len, MREMAP_MAYMOVE | MREMAP_FIXED, to + piece_start) !=
++		    to + piece_start)
++			goto err;
++		o = piece_start + piece_len;
 +	}
-+	return true;
++	return 0;
++err:
++	pr_err("share-pages: can't move a piece of %lx at offset %lx\n", start, o);
++	return -1;
++}
++
++/*
++ * vma_remap() for a VMA_SHARE_SPLIT VMA: its premapped area is several
++ * kernel VMAs (anonymous gaps and runs mapped from the images), which one
++ * mremap() cannot move. Every piece goes to a reserved temporary area, then
++ * to the target, so overlapping source and target are no problem.
++ */
++static int vma_remap_split(struct task_restore_args *args, VmaEntry *vma_entry)
++{
++	unsigned long src = vma_premmaped_start(vma_entry);
++	unsigned long dst = vma_entry->start;
++	unsigned long len = vma_entry_len(vma_entry);
++	unsigned long guard = 0, tmp;
++
++	pr_info("Remap %lx->%lx len %lx in pieces\n", src, dst, len);
++	if (src == dst)
++		return 0;
++
++	if (src - dst < len)
++		guard = dst;
++	else if (dst - src < len)
++		guard = dst + len - PAGE_SIZE;
++	/* Keeps the temporary area off the target, as vma_remap() does. */
++	if (guard) {
++		tmp = sys_mmap((void *)guard, PAGE_SIZE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, 0, 0);
++		if (tmp != guard) {
++			pr_err("Unable to map a guard page %lx (%lx)\n", guard, tmp);
++			return -1;
++		}
++	}
++	tmp = sys_mmap(NULL, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, 0, 0);
++	if (IS_ERR((void *)tmp)) {
++		pr_err("Unable to reserve memory (%lx)\n", tmp);
++		return -1;
++	}
++	if (move_split_pieces(args, dst, len, src, tmp))
++		return -1;
++	return move_split_pieces(args, dst, len, tmp, dst);
 +}
 +
  /*
   * Call preadv() but limit size of the read. Zero `max_to_read` skips the limit.
   */
-@@ -1824,12 +1865,20 @@ __visible long __export_restore_task(struct task_restore_args *args)
+@@ -1749,7 +1903,8 @@ __visible long __export_restore_task(struct task_restore_args *args)
+ 		if (vma_entry_is(vma_entry, VMA_AREA_SHSTK))
+ 			continue;
+ 
+-		if (vma_remap(vma_entry, args->uffd))
++		if ((vma_entry->status & VMA_SHARE_SPLIT) ? vma_remap_split(args, vma_entry) :
++							      vma_remap(vma_entry, args->uffd))
+ 			goto core_restore_end;
+ 	}
+ 
+@@ -1773,7 +1928,8 @@ __visible long __export_restore_task(struct task_restore_args *args)
+ 		if (vma_entry_is(vma_entry, VMA_AREA_SHSTK))
+ 			continue;
+ 
+-		if (vma_remap(vma_entry, args->uffd))
++		if ((vma_entry->status & VMA_SHARE_SPLIT) ? vma_remap_split(args, vma_entry) :
++							      vma_remap(vma_entry, args->uffd))
+ 			goto core_restore_end;
+ 	}
+ 
+@@ -1824,6 +1980,14 @@ __visible long __export_restore_task(struct task_restore_args *args)
  		ssize_t r;
  
  		while (nr) {
-+			if (args->share_pages &&
-+			    share_page_run(args, (unsigned long)iovs->iov_base, iovs->iov_len, rio->off)) {
++			if (args->share_pages) {
++				if (share_iov(args, (unsigned long)iovs->iov_base, iovs->iov_len, rio->off, &shared_bytes))
++					goto core_restore_end;
 +				rio->off += iovs->iov_len;
 +				iovs++;
 +				nr--;
@@ -269,11 +513,25 @@ index 348ce66..41ec88f 100644
  			pr_debug("Preadv %lx:%d... (%d iovs)\n", (unsigned long)iovs->iov_base, (int)iovs->iov_len, nr);
  			/*
  			 * If we're requested to punch holes in the file after reading we do
- 			 * it to save memory. Limit the reads then to an arbitrary block size.
- 			 */
--			r = preadv_limited(args->vma_ios_fd, iovs, nr, rio->off,
-+			/* With --share-pages, one iov at a time: the next may be mapped. */
-+			r = preadv_limited(args->vma_ios_fd, iovs, args->share_pages ? 1 : nr, rio->off,
- 					   args->auto_dedup ? AUTO_DEDUP_OVERHEAD_BYTES : 0);
- 			if (r < 0) {
- 				pr_err("Can't read pages data (%d)\n", (int)r);
+@@ -1866,6 +2030,9 @@ __visible long __export_restore_task(struct task_restore_args *args)
+ 		rio = ((void *)rio) + RIO_SIZE(rio->nr_iovs);
+ 	}
+ 
++	if (args->share_pages)
++		pr_info("share-pages: mapped %lu pages from the images\n", shared_bytes / PAGE_SIZE);
++
+ 	if (args->vma_ios_fd != -1)
+ 		sys_close(args->vma_ios_fd);
+ 
+diff --git a/criu/pstree.c b/criu/pstree.c
+index 660f1b9..3b79e33 100644
+--- a/criu/pstree.c
++++ b/criu/pstree.c
+@@ -216,6 +216,7 @@ struct pstree_item *__alloc_pstree_item(bool rst)
+ 		memset(item, 0, sz);
+ 		vm_area_list_init(&rsti(item)->vmas);
+ 		INIT_LIST_HEAD(&rsti(item)->vma_io);
++		INIT_LIST_HEAD(&rsti(item)->share_runs);
+ 		item->pid = (void *)item + sizeof(*item) + sizeof(struct rst_info);
+ 	}
+ 

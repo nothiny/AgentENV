@@ -6,6 +6,11 @@
 #   tree  a child forked from its parent dropped half of an inherited
 #         mapping: it must read zeros there, not the parent's pages.
 #   rwx   a read-write-execute mapping must still execute after restore.
+#   adjacent  two adjacent mappings, one run in the dump: both shared.
+#   holes     a mapping with untouched pages and pages rewritten after the
+#             pre-dump: shared apart from those.
+# Each case states how much of its memory must come mapped from the dump
+# (file-backed Rss of the restored processes after they read it all).
 # Each case runs with a plain dump and with a pre-dump parent (the
 # restorer's mapping path and the premapped path).
 #
@@ -63,8 +68,18 @@ restored_pids() { # criu-pid
     done
 }
 
-run_case() { # case mode count
-    local kind=$1 mode=$2 count=$3 d=$WORK/$1-$2
+# MiB of the restored processes' memory mapped from the dump's images.
+dump_backed_mib() { # pids...
+    local p kib=0 n
+    for p in "$@"; do
+        n=$(awk '/^[0-9a-f]+-[0-9a-f]+ /{f = ($0 ~ /pages-[0-9]+\.img/)} f && $1 == "Rss:" {s += $2} END {print s + 0}' "/proc/$p/smaps" 2>/dev/null)
+        kib=$((kib + ${n:-0}))
+    done
+    echo $((kib / 1024))
+}
+
+run_case() { # case mode count min-shared-MiB
+    local kind=$1 mode=$2 count=$3 min=$4 d=$WORK/$1-$2
     mkdir -p "$d/dump" "$d/pre"
     setsid "$WORK/criucase" "$kind" "$d" </dev/null >/dev/null 2>&1 &
     local leader=$!
@@ -75,6 +90,10 @@ run_case() { # case mode count
     if [ "$mode" = predump ]; then
         "$CRIU" pre-dump -t "$leader" -D "$d/pre" -o predump.log -v4 >/dev/null 2>&1 ||
             { fail "$kind/$mode: pre-dump"; return; }
+        if [ "$kind" = holes ]; then
+            kill -USR2 "$leader"
+            for _ in $(seq 1 100); do [ "$(count ' rewrote ' "$d/log")" -ge 1 ] && break; sleep 0.1; done
+        fi
         "$CRIU" dump -t "$leader" -D "$d/dump" --prev-images-dir ../pre --track-mem -o dump.log -v4 >/dev/null 2>&1 ||
             { fail "$kind/$mode: dump"; return; }
     else
@@ -109,20 +128,24 @@ run_case() { # case mode count
     local alive=0
     for p in "${restored[@]}"; do kill -0 "$p" 2>/dev/null && alive=$((alive + 1)); done
     local bad=$(grep -E ' bad ' "$d/log" | tr '\n' ';')
-    if [ -z "$bad" ] && [ "$(count ' ok ' "$d/log")" = "$count" ]; then
-        pass "$kind/$mode: every process reads its memory as dumped ($files mappings from the dump, $mapped premapped pages shared)"
+    local shared=$(dump_backed_mib "${restored[@]}")
+    if [ -z "$bad" ] && [ "$(count ' ok ' "$d/log")" = "$count" ] && [ "$shared" -ge "$min" ]; then
+        pass "$kind/$mode: every process reads its memory as dumped; $shared MiB mapped from the dump (at least $min; $files mappings, $mapped premapped pages)"
     else
-        fail "$kind/$mode: $bad$(count ' ok ' "$d/log") ok of $count, $alive still alive"
+        fail "$kind/$mode: $bad$(count ' ok ' "$d/log") ok of $count, $alive still alive, $shared MiB mapped from the dump (at least $min)"
     fi
     kill -9 "${restored[@]}" "$leader" $(pgrep -P "$leader") 2>/dev/null
 }
 
 "$CRIU" check --share-pages >/dev/null 2>&1 && pass "$CRIU shares pages" || fail "$CRIU shares pages"
 for mode in plain predump; do
-    run_case tree "$mode" 2
-    run_case rwx "$mode" 1
+    # A child that inherited a mapping is restored by copying: correctness only.
+    run_case tree "$mode" 2 0
+    run_case rwx "$mode" 1 60
+    run_case adjacent "$mode" 1 90
+    run_case holes "$mode" 1 55
 done
-# The check of the binary and two cases in two modes.
-[ "$REPORTED" = 5 ] || fail "only $REPORTED of 5 checks reported"
+# The check of the binary and four cases in two modes.
+[ "$REPORTED" = 9 ] || fail "only $REPORTED of 9 checks reported"
 echo
 if [ "$FAILURES" -eq 0 ]; then echo "criu share-pages: all checks passed"; else echo "criu share-pages: $FAILURES check(s) failed"; exit 1; fi

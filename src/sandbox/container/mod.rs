@@ -720,9 +720,22 @@ struct StartTimings {
     queued: Option<Duration>,
     storage: Option<Duration>,
     network: Option<Duration>,
+    /// The parts of `network`: leasing a slot (warm, or built with its
+    /// iptables rules, plus its egress policy), creating the container's
+    /// namespace, and joining the two with a veth pair.
+    network_phases: Option<NetworkPhases>,
     /// Getting the unpacked snapshot dump, and how.
     dump: Option<(Duration, DumpSource)>,
     spawn: Option<Duration>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct NetworkPhases {
+    slot: Duration,
+    netns: Duration,
+    veth: Duration,
+    /// Warm slots in the pool just before leasing one.
+    warm_slots: usize,
 }
 
 /// A task of a container's cgroup, as `/proc/<pid>/stat` and `wchan` show it.
@@ -1638,11 +1651,18 @@ impl ContainerSandbox {
         Ok(())
     }
 
-    async fn attach_network(&mut self) -> Result<GuestLink> {
-        let slot = NetworkManager::global()
+    async fn attach_network(&mut self) -> Result<(GuestLink, NetworkPhases)> {
+        let manager = NetworkManager::global();
+        let mut phases = NetworkPhases {
+            warm_slots: manager.warm_slots(),
+            ..Default::default()
+        };
+        let started = Instant::now();
+        let slot = manager
             .allocate_configured(self.network_policy.clone())
             .await
             .context("allocate network slot")?;
+        phases.slot = started.elapsed();
         let (tap_ip, guest_ip, prefix) = slot.guest_link();
         let link = GuestLink {
             tap_ip,
@@ -1654,13 +1674,19 @@ impl ContainerSandbox {
 
         let guest_netns = self.work_dir.join("netns");
         self.guest_netns = Some(guest_netns.clone());
-        tokio::task::spawn_blocking(move || {
+        let (netns, veth) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let started = Instant::now();
             netns::create_netns(&guest_netns)?;
-            netns::attach_guest(&slot_netns, &guest_netns, link)
+            let netns = started.elapsed();
+            let started = Instant::now();
+            netns::attach_guest(&slot_netns, &guest_netns, link)?;
+            Ok((netns, started.elapsed()))
         })
         .await
         .context("join container network setup")??;
-        Ok(link)
+        phases.netns = netns;
+        phases.veth = veth;
+        Ok((link, phases))
     }
 
     fn start_runtime(&mut self) -> Result<()> {
@@ -1728,8 +1754,9 @@ impl ContainerSandbox {
         self.attach_storage(config).await?;
         timings.storage = Some(phase.elapsed());
         let phase = Instant::now();
-        let link = self.attach_network().await?;
+        let (link, phases) = self.attach_network().await?;
         timings.network = Some(phase.elapsed());
+        timings.network_phases = Some(phases);
         let dns = self
             .slot
             .as_ref()
@@ -1928,6 +1955,10 @@ impl ContainerSandbox {
             queued_ms = millis(timings.queued),
             storage_ms = millis(timings.storage),
             network_ms = millis(timings.network),
+            slot_ms = millis(timings.network_phases.map(|phases| phases.slot)),
+            netns_ms = millis(timings.network_phases.map(|phases| phases.netns)),
+            veth_ms = millis(timings.network_phases.map(|phases| phases.veth)),
+            warm_slots = timings.network_phases.map_or(-1, |phases| phases.warm_slots as i64),
             dump_ms,
             dump_cache,
             spawn_ms = millis(timings.spawn),

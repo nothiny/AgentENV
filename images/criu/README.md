@@ -12,18 +12,12 @@ reference).
 
 ## What it maps
 
-- **Restorer path (dumps without a parent):** each run of at least 64 pages
-  that CRIU would `preadv` into a VMA the restorer has already mapped at its
-  final address is mapped over it instead, with that VMA's protection plus
-  write. The restorer's last pass drops write where the VMA had none. Shorter
-  runs, `MAP_GROWSDOWN` and hugetlb VMAs are still read.
-- **Premapped path (dumps with a pre-dump parent, or VMAs inherited by
-  children):** a premapped private VMA whose every page is one contiguous run
-  of one image, following the parent chain, is mapped whole. It stays one VMA
-  for the restorer to move, with `prot | PROT_WRITE` as CRIU premaps it. This
-  happens only in tasks with no children to restore. A child that inherits a
-  premapped VMA drops the pages it lacked with `MADV_DONTNEED`, and on a file
-  mapping that would read the parent's data back instead of zeros.
+Runs shorter than 64 pages, `MAP_GROWSDOWN`, hugetlb, AIO-ring and shadow-stack VMAs are always read.
+
+- **Restorer path (VMAs restored by the restorer: dumps without a parent):** every page run CRIU would `preadv` is split at VMA boundaries. CRIU merges contiguous pages into one iov even across VMAs. Each piece of 64 pages or more is mapped over the VMA the restorer has already placed at its final address, with that VMA's protection plus write; the restorer's last pass drops write where the VMA had none. The rest is read with `pread`.
+- **Premapped path (dumps with a pre-dump parent, or VMAs inherited by children):** each chunk the restore reads that is one contiguous range of one image (following the parent chain) is mapped over the premapped area. A chunk is a pagemap entry clipped to its VMA, so a hole or a page dirtied after the pre-dump only costs the chunk it is in. The mapping uses `prot | PROT_WRITE`, as CRIU premaps.
+  - The VMA is then several kernel VMAs (anonymous gaps and mapped runs), marked `VMA_SHARE_SPLIT`. The runs are passed to the restorer, which moves such a VMA piece by piece through a temporary area instead of with one `mremap`.
+  - This happens only in tasks with no children to restore. A child that inherits a premapped VMA drops the pages it lacked with `MADV_DONTNEED`, and on a file mapping that would read the parent's data back instead of zeros.
 
 ## Semantics that change
 
@@ -50,6 +44,9 @@ version and the build image.
 ## Test
 
 - `scripts/tests/container-backend-sharedpages/criu.sh` exercises the binary
-  alone. It covers a child whose inherited mapping differs from its parent's,
-  and a read-write-execute mapping, each with a plain and a pre-dump parent.
+  alone, each case with a plain dump and with a pre-dump parent:
+  - a child whose inherited mapping differs from its parent's;
+  - a read-write-execute mapping;
+  - two adjacent VMAs;
+  - a VMA with holes and pages dirtied after the pre-dump.
 - `sharedpages.sh` in the same directory runs it through the server.

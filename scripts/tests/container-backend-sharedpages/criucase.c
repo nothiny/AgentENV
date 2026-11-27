@@ -4,6 +4,12 @@
 //                       writes every 7th page of the second half
 //   criucase rwx DIR    one process with a 64 MiB read-write-execute
 //                       mapping whose first bytes are code
+//   criucase adjacent DIR  two adjacent 48 MiB mappings (read-write, then
+//                       read-only), so their pages are one run in the dump
+//   criucase holes DIR  one 64 MiB mapping with every 128th page never
+//                       touched; SIGUSR2 rewrites every 1000th page (sent
+//                       between a pre-dump and the dump, those pages are
+//                       the only ones the dump itself holds)
 // SIGUSR1 makes every process check its memory and append
 // "<role> ok|bad <n>" to DIR/log; "<role> ready <pid>" is logged first.
 #define _GNU_SOURCE
@@ -21,6 +27,8 @@
 static const char *dir, *role;
 static uint64_t *mem;
 static volatile sig_atomic_t asked;
+static volatile sig_atomic_t rewrite;
+static int rewritten;
 
 static uint64_t pattern(size_t p) { return p * 0x9e3779b97f4a7c15ull + 7; }
 
@@ -33,6 +41,7 @@ static void say(const char *what, long n) {
 }
 
 static void on_usr1(int sig) { (void)sig; asked = 1; }
+static void on_usr2(int sig) { (void)sig; rewrite = 1; }
 
 /* What page p of the tree's mapping should hold in this process. */
 static uint64_t tree_expected(size_t p, int child) {
@@ -65,9 +74,17 @@ static void serve(int (*check)(int), int arg) {
     int null = open("/dev/null", O_RDWR);
     dup2(null, 0); dup2(null, 1); dup2(null, 2); close(null);
     signal(SIGUSR1, on_usr1);
+    signal(SIGUSR2, on_usr2);
     say("ready", (long)getpid());
     for (;;) {
         pause();
+        if (rewrite) {
+            for (size_t p = 1; p < PAGES; p += 1000)
+                for (size_t w = 0; w < WORDS; w++) mem[p * WORDS + w] = ~pattern(p);
+            rewritten = 1;
+            rewrite = 0;
+            say("rewrote", 0);
+        }
         if (asked) {
             long bad = check(arg);
             say(bad ? "bad" : "ok", bad);
@@ -78,6 +95,39 @@ static void serve(int (*check)(int), int arg) {
 
 static int tree_check(int child) { return (int)check_tree(child); }
 static int rwx_check(int unused) { (void)unused; return (int)check_rwx(); }
+
+#define ADJ_PAGES 12288 /* 48 MiB each */
+
+static int adjacent_check(int unused) {
+    (void)unused;
+    long bad = 0;
+    for (size_t p = 0; p < 2 * ADJ_PAGES; p++)
+        for (size_t w = 0; w < WORDS; w += 128)
+            if (mem[p * WORDS + w] != pattern(p)) {
+                bad++;
+                break;
+            }
+    return (int)bad;
+}
+
+static uint64_t holes_expected(size_t p) {
+    if (p % 128 == 0) return 0;
+    if (rewritten && p % 1000 == 1) return ~pattern(p);
+    return pattern(p);
+}
+
+static int holes_check(int unused) {
+    (void)unused;
+    long bad = 0;
+    for (size_t p = 0; p < PAGES; p++)
+        for (size_t w = 0; w < WORDS; w += 128)
+            if (mem[p * WORDS + w] != holes_expected(p)) {
+                bad++;
+                break;
+            }
+    return (int)bad;
+}
+
 
 static void fill(size_t p) {
     for (size_t w = 0; w < WORDS; w++) mem[p * WORDS + w] = pattern(p);
@@ -93,6 +143,23 @@ int main(int argc, char **argv) {
         for (size_t p = 0; p < PAGES; p++) fill(p);
         memcpy(mem, code, sizeof code);
         serve(rwx_check, 0);
+    }
+    if (!strcmp(argv[1], "adjacent")) {
+        role = "adjacent";
+        mem = mmap(0, 2 * ADJ_PAGES * 4096ul, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (mem == MAP_FAILED) return 1;
+        for (size_t p = 0; p < 2 * ADJ_PAGES; p++) fill(p);
+        /* Two VMAs, back to back. */
+        if (mprotect(mem + ADJ_PAGES * WORDS, ADJ_PAGES * 4096ul, PROT_READ)) return 1;
+        serve(adjacent_check, 0);
+    }
+    if (!strcmp(argv[1], "holes")) {
+        role = "holes";
+        mem = mmap(0, PAGES * 4096ul, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (mem == MAP_FAILED) return 1;
+        for (size_t p = 0; p < PAGES; p++)
+            if (p % 128) fill(p);
+        serve(holes_check, 0);
     }
     mem = mmap(0, PAGES * 4096ul, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (mem == MAP_FAILED) return 1;

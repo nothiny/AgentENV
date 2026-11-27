@@ -438,6 +438,11 @@ impl NetworkManager {
     ///
     /// When pool maintenance is disabled, this keeps the previous bounded-pool
     /// behavior and cleans up immediately once the pool reaches high watermark.
+    /// Warm slots ready to lease without building one.
+    pub(crate) fn warm_slots(&self) -> usize {
+        self.pool.len()
+    }
+
     pub fn release(&self, slot: Slot) -> Result<()> {
         if self.shutting_down() {
             return self.cleanup_slot_and_release_bit(slot);
