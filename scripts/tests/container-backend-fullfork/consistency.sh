@@ -87,11 +87,19 @@ call() {
     BODY_OUT=${out%$'\n'*}
 }
 in_box() { "$AENV" exec "$1" -- sh -c "$2" 2>&1; }
-fork_copies() {
-    call GET /volumes
-    jq -r '(arrays // .volumes // [])[] | select(.name | startswith("volume-fork-")) | .volumeID' \
-        <<<"$BODY_OUT" | sort
+# Every volume, following the list's pages: "<id> <name>" lines, sorted.
+all_volumes() {
+    local token= headers body
+    headers=$(mktemp) body=$(mktemp)
+    while :; do
+        curl -s -D "$headers" -o "$body" "$API/volumes?limit=100${token:+&nextToken=$token}" -H "X-API-Key: $KEY"
+        jq -r '(arrays // .volumes // [])[] | "\(.volumeID) \(.name)"' "$body"
+        token=$(tr -d '\r' < "$headers" | awk 'tolower($1) == "x-next-token:" {print $2}')
+        [ -n "$token" ] || break
+    done | sort
+    rm -f "$headers" "$body"
 }
+fork_copies() { all_volumes | awk '$2 ~ /^volume-fork-/ {print $1}'; }
 # Stops the box's writer and checks its log; prints genlog's verdict.
 stop_and_check() {
     in_box "$1" 'kill -STOP "$(cat /root/genlog.pid)" && sleep 0.2 && /root/genlog check /data/gen.log' | tail -1

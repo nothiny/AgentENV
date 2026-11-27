@@ -72,8 +72,11 @@ check "the digest is a content digest" grep -q '^sha256:' <<<"$DIGEST"
 check "source keeps running after the capture" test "$(in_box "$A" 'cat /root/state')" = before
 call POST "/sandboxes/$A/images" "{\"name\":\"$NAME\",\"tag\":\"v1\"}"
 check "publish under an explicit tag" test "$(jq -r .image <<<"$BODY_OUT")" = "aenv/$NAME:v1"
-call POST "/sandboxes/$A/snapshots" "{\"name\":\"$NAME\"}"
-check "memory snapshots are refused on containers (HTTP $STATUS)" test "$STATUS" = 400
+call POST "/sandboxes/$A/snapshots" "{\"name\":\"$NAME-snap\"}"
+SNAP=$(jq -r '.snapshotID // empty' <<<"$BODY_OUT")
+check "a memory snapshot of the container (HTTP $STATUS)" test "$STATUS" = 201 -a -n "$SNAP"
+check "and it keeps running" test "$(in_box "$A" 'cat /root/state')" = before
+[ -n "$SNAP" ] && call DELETE "/snapshots/$SNAP"
 in_box "$A" 'echo after > /root/state' >/dev/null
 
 # --- launch the image on both backends ----------------------------------------

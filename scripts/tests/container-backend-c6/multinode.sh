@@ -88,7 +88,7 @@ KEY=$(cat "$AENV_HOME_PATH/secrets/api-key")
 
 "$GOBIN/stubnode" -id node-fc -listen 127.0.0.1:$STUB_PORT -scheduler 127.0.0.1:$SCHED_PORT \
     -cluster-id 00000000-0000-0000-0000-000000000000 -interval 2s \
-    -sandbox-backends firecracker > "$LOGDIR/node-fc.log" 2>&1 &
+    -sandbox-backends firecracker -template-upstream "$NODE" > "$LOGDIR/node-fc.log" 2>&1 &
 PIDS+=($!)
 
 AENV_API_KEY=$KEY "$GOBIN/gateway" -config /tmp/c6-services.json > "$LOGDIR/gateway.log" 2>&1 &
@@ -139,7 +139,29 @@ for body in '{"image":"x","backend":"firecracker"}' '{"image":"x"}' '{"templateI
         [ "$STATUS" = 201 ] && [ "$(jq -r .nodeID <<<"$BODY_OUT")" = node-fc ] && ON_FC=$((ON_FC + 1))
     done
 done
-check "firecracker, default and template creates land on node-fc ($ON_FC/6)" test "$ON_FC" = 6
+check "firecracker, default and unknown-template creates land on node-fc ($ON_FC/6)" test "$ON_FC" = 6
+
+# A container snapshot's launches go where containers run, whichever node
+# the gateway asks about the template.
+if [ "${#CT_IDS[@]}" -gt 0 ]; then
+    call "$GATEWAY" POST "/sandboxes/${CT_IDS[0]}/snapshots" "{\"name\":\"c6-snap-$$\"}"
+    SNAP=$(jq -r '.snapshotID // empty' <<<"$BODY_OUT")
+    check "snapshot a container sandbox through the gateway (HTTP $STATUS)" test "$STATUS" = 201 -a -n "$SNAP"
+    call "$NODE" GET "/templates/$SNAP"
+    check "its template records the container backend" test "$(jq -r .backend <<<"$BODY_OUT")" = container
+    LAUNCHED_ON_CT=0
+    for i in 1 2 3 4; do
+        call "$GATEWAY" POST /sandboxes "{\"templateID\":\"$SNAP\",\"timeout\":300}"
+        ID=$(jq -r '.sandboxID // empty' <<<"$BODY_OUT")
+        if [ "$STATUS" = 201 ] && [ -n "$ID" ] && [ "${ID#stub-}" = "$ID" ]; then
+            LAUNCHED_ON_CT=$((LAUNCHED_ON_CT + 1))
+            CT_IDS+=("$ID")
+        else
+            echo "      launch $i: HTTP $STATUS $BODY_OUT"
+        fi
+    done
+    check "every launch of it lands on node-ct ($LAUNCHED_ON_CT/4)" test "$LAUNCHED_ON_CT" = 4
+fi
 
 call "$GATEWAY" POST /sandboxes-cold '{"image":"x","backend":"qemu"}'
 check "a backend no node runs is refused (HTTP $STATUS)" test "$STATUS" = 400
@@ -155,6 +177,10 @@ for id in "${CT_IDS[@]}"; do
     call "$GATEWAY" DELETE "/sandboxes/$id"
     check "delete $id through the gateway" test "$STATUS" = 204
 done
+if [ -n "${SNAP:-}" ]; then
+    call "$NODE" DELETE "/snapshots/$SNAP"
+    check "delete the snapshot (HTTP $STATUS)" test "$STATUS" = 204 -o "$STATUS" = 200
+fi
 
 echo
 if [ "$FAILURES" -eq 0 ]; then echo "C6 multi-node: all checks passed"; else echo "C6 multi-node: $FAILURES check(s) failed; logs in $LOGDIR"; exit 1; fi

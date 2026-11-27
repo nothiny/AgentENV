@@ -9844,6 +9844,12 @@ pub struct SnapshotInfo {
     #[validate(custom(function = "check_xss_string"))]
     pub snapshot_id: String,
 
+    /// Backend that captured it, which launches from it need. Absent while a template has no successful build.
+    #[serde(rename = "backend")]
+    #[validate(nested)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend: Option<models::SandboxBackend>,
+
     /// User-provided aliases for the snapshot. Empty if no alias was assigned during snapshot creation.
     #[serde(rename = "names")]
     #[validate(custom(function = "check_xss_vec_string"))]
@@ -9892,6 +9898,7 @@ impl SnapshotInfo {
     ) -> SnapshotInfo {
         SnapshotInfo {
             snapshot_id,
+            backend: None,
             names,
             cpu_count,
             memory_mb,
@@ -9911,6 +9918,7 @@ impl std::fmt::Display for SnapshotInfo {
         let params: Vec<Option<String>> = vec![
             Some("snapshotID".to_string()),
             Some(self.snapshot_id.to_string()),
+            // Skipping backend in query parameter serialization
             Some("names".to_string()),
             Some(
                 self.names
@@ -9953,6 +9961,7 @@ impl std::str::FromStr for SnapshotInfo {
         #[allow(dead_code)]
         struct IntermediateRep {
             pub snapshot_id: Vec<String>,
+            pub backend: Vec<models::SandboxBackend>,
             pub names: Vec<Vec<String>>,
             pub cpu_count: Vec<u32>,
             pub memory_mb: Vec<u32>,
@@ -9984,6 +9993,11 @@ impl std::str::FromStr for SnapshotInfo {
                     #[allow(clippy::redundant_clone)]
                     "snapshotID" => intermediate_rep.snapshot_id.push(
                         <String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?,
+                    ),
+                    #[allow(clippy::redundant_clone)]
+                    "backend" => intermediate_rep.backend.push(
+                        <models::SandboxBackend as std::str::FromStr>::from_str(val)
+                            .map_err(|x| x.to_string())?,
                     ),
                     "names" => {
                         return std::result::Result::Err(
@@ -10036,6 +10050,7 @@ impl std::str::FromStr for SnapshotInfo {
                 .into_iter()
                 .next()
                 .ok_or_else(|| "snapshotID missing in SnapshotInfo".to_string())?,
+            backend: intermediate_rep.backend.into_iter().next(),
             names: intermediate_rep
                 .names
                 .into_iter()
@@ -10121,6 +10136,12 @@ pub struct Template {
     #[validate(custom(function = "check_xss_string"))]
     pub template_id: String,
 
+    /// Backend that captured it, which launches from it need. Absent while a template has no successful build.
+    #[serde(rename = "backend")]
+    #[validate(nested)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend: Option<models::SandboxBackend>,
+
     /// Identifier of the last successful build for given template
     #[serde(rename = "buildID")]
     #[validate(custom(function = "check_xss_string"))]
@@ -10200,6 +10221,7 @@ impl Template {
     ) -> Template {
         Template {
             template_id,
+            backend: None,
             build_id,
             cpu_count,
             memory_mb,
@@ -10225,6 +10247,7 @@ impl std::fmt::Display for Template {
         let params: Vec<Option<String>> = vec![
             Some("templateID".to_string()),
             Some(self.template_id.to_string()),
+            // Skipping backend in query parameter serialization
             Some("buildID".to_string()),
             Some(self.build_id.to_string()),
             Some("cpuCount".to_string()),
@@ -10277,6 +10300,7 @@ impl std::str::FromStr for Template {
         #[allow(dead_code)]
         struct IntermediateRep {
             pub template_id: Vec<String>,
+            pub backend: Vec<models::SandboxBackend>,
             pub build_id: Vec<String>,
             pub cpu_count: Vec<u32>,
             pub memory_mb: Vec<u32>,
@@ -10314,6 +10338,11 @@ impl std::str::FromStr for Template {
                     #[allow(clippy::redundant_clone)]
                     "templateID" => intermediate_rep.template_id.push(
                         <String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?,
+                    ),
+                    #[allow(clippy::redundant_clone)]
+                    "backend" => intermediate_rep.backend.push(
+                        <models::SandboxBackend as std::str::FromStr>::from_str(val)
+                            .map_err(|x| x.to_string())?,
                     ),
                     #[allow(clippy::redundant_clone)]
                     "buildID" => intermediate_rep.build_id.push(
@@ -10393,6 +10422,7 @@ impl std::str::FromStr for Template {
                 .into_iter()
                 .next()
                 .ok_or_else(|| "templateID missing in Template".to_string())?,
+            backend: intermediate_rep.backend.into_iter().next(),
             build_id: intermediate_rep
                 .build_id
                 .into_iter()
@@ -12515,6 +12545,12 @@ pub struct TemplateWithBuilds {
     #[validate(custom(function = "check_xss_string"))]
     pub template_id: String,
 
+    /// Backend that captured it, which launches from it need. Absent while a template has no successful build.
+    #[serde(rename = "backend")]
+    #[validate(nested)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend: Option<models::SandboxBackend>,
+
     /// Whether the template is public or only accessible by the team
     #[serde(rename = "public")]
     pub public: bool,
@@ -12560,6 +12596,7 @@ impl TemplateWithBuilds {
     ) -> TemplateWithBuilds {
         TemplateWithBuilds {
             template_id,
+            backend: None,
             public,
             names,
             created_at,
@@ -12579,6 +12616,7 @@ impl std::fmt::Display for TemplateWithBuilds {
         let params: Vec<Option<String>> = vec![
             Some("templateID".to_string()),
             Some(self.template_id.to_string()),
+            // Skipping backend in query parameter serialization
             Some("public".to_string()),
             Some(self.public.to_string()),
             Some("names".to_string()),
@@ -12619,6 +12657,7 @@ impl std::str::FromStr for TemplateWithBuilds {
         #[allow(dead_code)]
         struct IntermediateRep {
             pub template_id: Vec<String>,
+            pub backend: Vec<models::SandboxBackend>,
             pub public: Vec<bool>,
             pub names: Vec<Vec<String>>,
             pub created_at: Vec<chrono::DateTime<chrono::Utc>>,
@@ -12650,6 +12689,8 @@ impl std::str::FromStr for TemplateWithBuilds {
                     #[allow(clippy::redundant_clone)]
                     "templateID" => intermediate_rep.template_id.push(<String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
                     #[allow(clippy::redundant_clone)]
+                    "backend" => intermediate_rep.backend.push(<models::SandboxBackend as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
+                    #[allow(clippy::redundant_clone)]
                     "public" => intermediate_rep.public.push(<bool as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?),
                     "names" => return std::result::Result::Err("Parsing a container in this style is not supported in TemplateWithBuilds".to_string()),
                     #[allow(clippy::redundant_clone)]
@@ -12675,6 +12716,7 @@ impl std::str::FromStr for TemplateWithBuilds {
                 .into_iter()
                 .next()
                 .ok_or_else(|| "templateID missing in TemplateWithBuilds".to_string())?,
+            backend: intermediate_rep.backend.into_iter().next(),
             public: intermediate_rep
                 .public
                 .into_iter()

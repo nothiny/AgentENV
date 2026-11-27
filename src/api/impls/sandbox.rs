@@ -1042,20 +1042,47 @@ impl ApiImpl {
         attached_drives: Option<&[models::AttachedDrive]>,
     ) -> Result<SandboxesPostResponse, ()> {
         let timer = SandboxStageTimer::new("create_warm");
-        let snapshot = match timer
-            .time(
-                "load_snapshot",
-                self.snapshot_manager.load_runnable(&body.template_id),
-            )
-            .await
-        {
-            Ok(Some(snapshot)) => snapshot,
+        let record = match self.snapshot_manager.get(&body.template_id).await {
+            Ok(Some(record)) => record,
             Ok(None) => {
                 return Ok(SandboxesPostResponse::Status400_BadRequest(Self::error(
                     400,
                     format!("template {} not found", body.template_id),
                 )));
             }
+            Err(err) => {
+                warn!(error = ?err, template_id = %body.template_id, "failed to load snapshot record");
+                return Ok(SandboxesPostResponse::Status500_ServerError(
+                    Self::snapshot_manager_error(&err),
+                ));
+            }
+        };
+        // Before fetching anything: a node without the snapshot's backend
+        // cannot launch it.
+        if let Some(recorded) = record.committed.as_ref().and_then(|c| c.backend.as_deref()) {
+            let Ok(backend) = recorded.parse::<SandboxBackendKind>() else {
+                return Ok(SandboxesPostResponse::Status400_BadRequest(Self::error(
+                    400,
+                    format!(
+                        "template {} was captured by backend '{recorded}', which this node does not know",
+                        body.template_id
+                    ),
+                )));
+            };
+            if !ConfigManager::global_config().backend_enabled(backend) {
+                return Ok(SandboxesPostResponse::Status400_BadRequest(
+                    OrchestratorError::BackendNotEnabled { backend }.into(),
+                ));
+            }
+        }
+        let snapshot = match timer
+            .time(
+                "load_snapshot",
+                self.snapshot_manager.resolve_runnable(record),
+            )
+            .await
+        {
+            Ok(snapshot) => snapshot,
             Err(err) => {
                 warn!(error = ?err, template_id = %body.template_id, "failed to load runnable snapshot");
                 return Ok(SandboxesPostResponse::Status500_ServerError(

@@ -258,6 +258,15 @@ impl UblkDeviceManager {
     /// Returns an error if the daemon binary cannot be found.
     pub async fn init_global_from_config(config: &crate::cfg::AppConfig) -> Result<()> {
         Self::init_global(Some(UblkDaemonConfig::from_app_config(config)?)).await;
+        Self::require_daemon()
+    }
+
+    /// Fails when the daemon did not start: every rootfs and drive needs it,
+    /// so serving without it only fails later and less clearly.
+    fn require_daemon() -> Result<()> {
+        if !Self::global().is_available() {
+            anyhow::bail!("the ublk daemon did not start (see the error above)");
+        }
         Ok(())
     }
 
@@ -269,7 +278,7 @@ impl UblkDeviceManager {
         let mut daemon_config = UblkDaemonConfig::from_app_config(config)?;
         daemon_config.p2p_publish_url = p2p_publish_url.map(|s| s.to_string());
         Self::init_global(Some(daemon_config)).await;
-        Ok(())
+        Self::require_daemon()
     }
 
     /// Get the global manager instance.

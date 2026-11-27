@@ -120,20 +120,41 @@ envd_read() { # id token
 captures() { find "$CAPTURES" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l; }
 sandbox_mounts() { grep -c "/container/sandboxes/" /proc/self/mountinfo; }
 runtime_containers() { "$RUNTIME" --root "$RUNTIME_ROOT" list -q 2>/dev/null | grep -c '^aenv-'; }
-fork_volumes() { call GET /volumes; jq '[.[]? // .volumes[]? | select(.name | startswith("volume-fork-"))] | length' <<<"$BODY_OUT"; }
+# IDs of all volumes, and of the fork copies created since IDs $1 (sorted).
+# Every volume, following the list's pages: "<id> <name>" lines, sorted.
+all_volumes() {
+    local token= headers body
+    headers=$(mktemp) body=$(mktemp)
+    while :; do
+        curl -s -D "$headers" -o "$body" "$API/volumes?limit=100${token:+&nextToken=$token}" -H "X-API-Key: $KEY"
+        jq -r '(arrays // .volumes // [])[] | "\(.volumeID) \(.name)"' "$body"
+        token=$(tr -d '\r' < "$headers" | awk 'tolower($1) == "x-next-token:" {print $2}')
+        [ -n "$token" ] || break
+    done | sort
+    rm -f "$headers" "$body"
+}
+volume_ids() { all_volumes | cut -d' ' -f1; }
+new_fork_copies() { # before-ids
+    comm -13 <(echo "$1") <(all_volumes | awk '$2 ~ /^volume-fork-/ {print $1}') | grep -c .
+}
+# The server logs some failures just after it answers.
+log_has() { # pattern
+    for _ in $(seq 1 50); do grep -q "$1" "$LOG" && return 0; sleep 0.2; done
+    return 1
+}
 
 : > "$LOG"
 
 # --- 1. a failed capture leaves the source running ----------------------------
 start_server "container-fork-seal"
+VOLUMES_AT_START=$(volume_ids)
 create ""
 A=$ID
 start_counter "$A"
 sleep 1
 fork "$A" 2
 check "a fork whose capture fails is refused (HTTP $STATUS)" test "$STATUS" != 201
-grep -q "failpoint container-fork-seal triggered" "$LOG"
-check "the failure came from the failpoint" test $? = 0
+check "the failure came from the failpoint" log_has "failpoint container-fork-seal triggered"
 check "the source is running" test "$(state_of "$A")" = running
 BEFORE=$(count_of "$A"); sleep 1; AFTER=$(count_of "$A")
 check "its processes run again ($BEFORE -> $AFTER)" test "${AFTER:-0}" -gt "${BEFORE:-0}"
@@ -153,7 +174,7 @@ start_counter "$S"
 sleep 1
 S_PID=$(counter_pid "$S")
 S_COUNT=$(count_of "$S")
-BASE_COPIES=$(fork_volumes)
+BASE_IDS=$(volume_ids)
 fork "$S" 3
 check "fork into three (HTTP $STATUS, ${FORK_MS} ms)" test "$STATUS" = 201 -a "${#KIDS[@]}" = 3
 echo "      errors: $(jq -c '[arrays | .[] | .error // empty]' <<<"$BODY_OUT")"
@@ -184,7 +205,7 @@ in_box "${KIDS[0]:-none}" 'echo child0 > /root/marker && echo child0 > /data/v &
 check "a child's rootfs write stays out of its sibling" test "$(in_box "${KIDS[1]:-none}" 'cat /root/marker')" = before
 check "a child's volume write stays out of its sibling" test "$(in_box "${KIDS[1]:-none}" 'cat /data/v')" = before
 check "and out of the source" test "$(in_box "$S" 'cat /data/v')" = after
-check "each child has its own volume copy" test "$(fork_volumes)" = $((BASE_COPIES + 3))
+check "each child has its own volume copy ($(new_fork_copies "$BASE_IDS") new)" test "$(new_fork_copies "$BASE_IDS")" = 3
 check "four runtime containers" test "$(runtime_containers)" = 4
 # Volume reservations are not reconciled at startup: release them first.
 for id in "$S" "${KIDS[@]}"; do call DELETE "/sandboxes/$id"; done
@@ -197,13 +218,13 @@ S=$ID
 start_counter "$S"
 sleep 1
 S_PID=$(counter_pid "$S")
-BASE_COPIES=$(fork_volumes)
+BASE_IDS=$(volume_ids)
 fork "$S" 3
 check "fork into three with one failing (HTTP $STATUS)" test "$STATUS" = 201
 check "two children restored" test "${#KIDS[@]}" = 2
 check "one child reports its restore error" test "$(jq '[arrays | .[] | select(.error)] | length' <<<"$BODY_OUT")" = 1
-check "the failed child's volume copy is deleted ($(fork_volumes) vs $BASE_COPIES + 2)" \
-    test "$(fork_volumes)" = $((BASE_COPIES + 2))
+check "the failed child's volume copy is deleted ($(new_fork_copies "$BASE_IDS") new)" \
+    test "$(new_fork_copies "$BASE_IDS")" = 2
 check "no capture left" test "$(captures)" = 0
 check "three runtime containers" test "$(runtime_containers)" = 3
 
@@ -221,6 +242,8 @@ done
 check "no runtime containers left" test "$(runtime_containers)" = 0
 check "no sandbox mounts left" test "$(sandbox_mounts)" = 0
 check "no sealed layers left" test "$(find "$AENV_HOME_PATH/container/layers" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)" = 0
+# The volumes this run created (its own and the children's copies).
+for volume in $(comm -13 <(echo "$VOLUMES_AT_START") <(volume_ids)); do call DELETE "/volumes/$volume"; done
 stop_server
 
 echo

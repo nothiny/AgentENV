@@ -53,6 +53,7 @@ where
         local_layers,
     } = stored;
     let committed = CommittedSnapshot {
+        backend: Some(manifest.backend.clone()),
         context: metadata.context.clone(),
         startup: metadata.startup.clone(),
         runtime_versions: metadata.runtime_versions.clone(),

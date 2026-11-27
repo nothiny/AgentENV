@@ -791,7 +791,7 @@ impl Slot {
     ///
     /// Kept synchronous as the fallback path for shutdown/exit cleanup where
     /// Tokio context may already be unavailable.
-    fn delete_host_veth_interface_sync(idx: u32) -> Result<()> {
+    pub(super) fn delete_host_veth_interface_sync(idx: u32) -> Result<()> {
         let veth_name = Self::host_veth_name(idx);
         let output = crate::privileges::run_with_scoped_capabilities(
             &[crate::privileges::CAP_NET_ADMIN],

@@ -12,8 +12,9 @@
 //! Supported: cold start, exec, files, proxy, delete, egress rules, network
 //! policy updates, managed volumes, attached drives, root filesystem capture
 //! for publishing as an image, filesystem-only and full forks, pause, and
-//! memory snapshots with launches from them. Template builds still need
-//! Firecracker (`capture_to_dir`).
+//! memory snapshots with launches from them, and template builds (the build
+//! sandbox is captured like a memory snapshot; Dockerfile builds still need
+//! Firecracker).
 //!
 //! Pause freezes the container, dumps its processes with CRIU and seals the
 //! rootfs and drives into the paused sandbox's artifact root, all while the
@@ -144,6 +145,8 @@ pub(crate) fn sealed_layers_base(config: &AppConfig) -> PathBuf {
     config.home_path.join("container/layers")
 }
 
+/// Cheap to clone: clones share the node's restore bound and dump cache.
+#[derive(Clone)]
 pub struct ContainerSandboxFactory {
     runtime: OciRuntime,
     paths: ContainerPaths,
@@ -491,37 +494,43 @@ impl AttachedDrive {
     }
 }
 
-impl SandboxBackendFactory for ContainerSandboxFactory {
-    fn build(
+impl ContainerSandboxFactory {
+    /// A new container sandbox, as [`SandboxBackendFactory::build`] makes,
+    /// for callers that need it concrete (a template build runs steps in it
+    /// and captures it).
+    pub(crate) fn sandbox(
         &self,
         build_spec: FreshSandboxBuildSpec,
         launch_config: SandboxLaunchConfig,
-    ) -> Result<Box<dyn SandboxBackend>> {
+    ) -> Result<ContainerSandbox> {
         if !nix::unistd::Uid::effective().is_root() {
             bail!("the container backend requires the server to run as root");
         }
-        Ok(Box::new(ContainerSandbox::new(
+        Ok(ContainerSandbox::new(
             build_spec,
             launch_config,
             self.runtime.clone(),
             &self.paths,
             Arc::clone(&self.restores),
             layers::LayerRefs::default(),
-        )))
+        ))
     }
 
     /// A new container that restores a container snapshot's processes: the
     /// snapshot's rootfs under a new upper, its attached drives and the
     /// launch's volumes at the dumped mount paths, and this sandbox's own
-    /// identity and access token.
-    fn build_from_snapshot(
+    /// identity and access token. With `shared_pages` its memory maps the
+    /// dump copy-on-write (and it cannot be captured itself).
+    pub(crate) fn sandbox_from_snapshot(
         &self,
         snapshot: &RunnableSnapshot,
         launch_config: SandboxLaunchConfig,
-    ) -> Result<Box<dyn SandboxBackend>> {
+        shared_pages: bool,
+    ) -> Result<ContainerSandbox> {
         if !nix::unistd::Uid::effective().is_root() {
             bail!("the container backend requires the server to run as root");
         }
+
         let manifest = snapshot.manifest();
         let section = manifest.container.as_ref().with_context(|| {
             format!(
@@ -580,8 +589,38 @@ impl SandboxBackendFactory for ContainerSandboxFactory {
         sandbox.auth_mount = section.auth_mount;
         sandbox.new_identity = true;
         sandbox.snapshot_hold = Some(snapshot.clone());
-        sandbox.shared_pages = crate::types::container_shared_pages();
-        Ok(Box::new(sandbox))
+        sandbox.shared_pages = shared_pages;
+        Ok(sandbox)
+    }
+}
+
+impl std::fmt::Debug for ContainerSandboxFactory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ContainerSandboxFactory")
+            .field("runtime", &self.runtime.binary())
+            .finish_non_exhaustive()
+    }
+}
+
+impl SandboxBackendFactory for ContainerSandboxFactory {
+    fn build(
+        &self,
+        build_spec: FreshSandboxBuildSpec,
+        launch_config: SandboxLaunchConfig,
+    ) -> Result<Box<dyn SandboxBackend>> {
+        Ok(Box::new(self.sandbox(build_spec, launch_config)?))
+    }
+
+    fn build_from_snapshot(
+        &self,
+        snapshot: &RunnableSnapshot,
+        launch_config: SandboxLaunchConfig,
+    ) -> Result<Box<dyn SandboxBackend>> {
+        Ok(Box::new(self.sandbox_from_snapshot(
+            snapshot,
+            launch_config,
+            crate::types::container_shared_pages(),
+        )?))
     }
 
     fn decode_paused_state(

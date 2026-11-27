@@ -98,8 +98,9 @@ func withinLimit(n RichNode, limit *config.NodeResourceLimit) bool {
 const DefaultSandboxBackend = "firecracker"
 
 // RequiredBackend is the backend a create hint asks for, or "" for requests
-// that carry no create hint. Template launches restore Firecracker
-// snapshots, so they need firecracker.
+// that carry no create hint. A template launch needs the backend that
+// captured its snapshot, which the gateway looks up; when it is unknown,
+// firecracker, which captured every snapshot before containers could.
 func RequiredBackend(hint *schedulerv1.ScheduleRequestHint) string {
 	switch kind := hint.GetKind().(type) {
 	case *schedulerv1.ScheduleRequestHint_NewColdSandbox:
@@ -108,6 +109,9 @@ func RequiredBackend(hint *schedulerv1.ScheduleRequestHint) string {
 		}
 		return DefaultSandboxBackend
 	case *schedulerv1.ScheduleRequestHint_NewSandbox:
+		if backend := strings.ToLower(strings.TrimSpace(kind.NewSandbox.GetBackend())); backend != "" {
+			return backend
+		}
 		return DefaultSandboxBackend
 	default:
 		return ""

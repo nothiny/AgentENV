@@ -101,8 +101,51 @@ ID=$(jq -r .sandboxID <<<"$BODY_OUT")
 OUT=$("$AENV" exec "$ID" -- sh -c 'head -1 /etc/os-release' 2>&1)
 check "exec works" grep -q Ubuntu <<<"$OUT"
 
-call POST /v2/templates/x/builds/x '{}'
-check "template builds are rejected (firecracker not enabled)" test "$(status_reason)" = "400/backend_not_enabled"
+# Templates build on the container backend: steps run in a container
+# sandbox, which is then captured like a memory snapshot.
+build_template() { # name start-body -> TPL; waits until the build is ready
+    local build _
+    call POST /v3/templates "{\"name\":\"$1\",\"cpuCount\":1,\"memoryMB\":512}"
+    TPL=$(jq -r '.templateID // empty' <<<"$BODY_OUT")
+    build=$(jq -r '.buildID // empty' <<<"$BODY_OUT")
+    [ "$STATUS" = 202 ] || { echo "      create $1: HTTP $STATUS $BODY_OUT"; return 1; }
+    call POST "/v2/templates/$TPL/builds/$build" "$2"
+    [ "$STATUS" = 202 ] || { echo "      start $1: HTTP $STATUS $BODY_OUT"; return 1; }
+    for _ in $(seq 1 300); do
+        call GET "/templates/$TPL/builds/$build/status"
+        case "$(jq -r '.status // empty' <<<"$BODY_OUT")" in
+            ready) return 0 ;;
+            error) echo "      $1: $(jq -c '.reason // .' <<<"$BODY_OUT")"; return 1 ;;
+        esac
+        sleep 1
+    done
+    echo "      $1: still building after 300 s"
+    return 1
+}
+STEPS='[{"type":"ENV","args":["C2B_GREETING","hello"]},{"type":"WORKDIR","args":["/srv"]},{"type":"RUN","args":["echo built-$C2B_GREETING > /srv/marker"]}]'
+check "a template builds on the container backend" \
+    build_template "c2b-tpl-$$" "{\"fromImage\":\"$IMAGE\",\"steps\":$STEPS,\"startCmd\":\"sleep infinity\"}"
+BASE_TPL=$TPL
+call GET "/templates/$BASE_TPL"
+check "it records the container backend" test "$(jq -r .backend <<<"$BODY_OUT")" = container
+call POST /sandboxes "{\"templateID\":\"$BASE_TPL\",\"timeout\":120}"
+TPL_SBX=$(jq -r '.sandboxID // empty' <<<"$BODY_OUT")
+check "a sandbox launches from it (HTTP $STATUS)" test "$STATUS" = 201 -a -n "$TPL_SBX"
+check "with the build's files" test "$("$AENV" exec "$TPL_SBX" -- cat /srv/marker 2>&1)" = built-hello
+check "and its start command running" test -n "$("$AENV" exec "$TPL_SBX" -- sh -c 'pgrep -f "sleep infinity"' 2>&1 | grep -E '^[0-9]+$')"
+call DELETE "/sandboxes/$TPL_SBX"
+check "a template builds from that template" \
+    build_template "c2b-child-$$" "{\"fromTemplate\":\"$BASE_TPL\",\"steps\":[{\"type\":\"RUN\",\"args\":[\"echo child > /srv/child\"]}]}"
+CHILD_TPL=$TPL
+call POST /sandboxes "{\"templateID\":\"$CHILD_TPL\",\"timeout\":120}"
+TPL_SBX=$(jq -r '.sandboxID // empty' <<<"$BODY_OUT")
+check "a sandbox launches from the child (HTTP $STATUS)" test "$STATUS" = 201 -a -n "$TPL_SBX"
+check "with both builds' files" test "$("$AENV" exec "$TPL_SBX" -- sh -c 'cat /srv/marker /srv/child' 2>&1 | tr '\n' ' ')" = "built-hello child "
+call DELETE "/sandboxes/$TPL_SBX"
+for tpl in "$CHILD_TPL" "$BASE_TPL"; do
+    call DELETE "/templates/$tpl"
+    check "delete template $tpl (HTTP $STATUS)" test "${STATUS:0:1}" = 2
+done
 
 call DELETE "/sandboxes/$ID"
 check "delete" test "$STATUS" = 204

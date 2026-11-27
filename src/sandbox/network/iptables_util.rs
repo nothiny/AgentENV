@@ -47,7 +47,6 @@ impl IptablesRestoreCommand {
 #[derive(Clone, Copy)]
 pub(super) enum OpenFailurePolicy {
     ReturnErr,
-    WarnAndIgnore(&'static str),
 }
 
 /// Builds an `iptables-restore` script from the given rules.
@@ -139,10 +138,6 @@ fn apply_restore_script(script: &str) -> Result<()> {
 fn handle_restore_failure(err: anyhow::Error, policy: OpenFailurePolicy) -> Result<()> {
     match policy {
         OpenFailurePolicy::ReturnErr => Err(err),
-        OpenFailurePolicy::WarnAndIgnore(message) => {
-            warn!(error = %err, "{message}");
-            Ok(())
-        }
     }
 }
 
@@ -171,11 +166,6 @@ pub(super) fn apply_iptables_commands(
                 }
                 match open_failure_policy {
                     OpenFailurePolicy::ReturnErr => return Err(err),
-                    OpenFailurePolicy::WarnAndIgnore(message) => {
-                        // Best-effort teardown must continue so one stale or
-                        // externally removed rule does not leak later rules.
-                        warn!(error = %err, "{message}");
-                    }
                 }
             }
         }
@@ -184,6 +174,30 @@ pub(super) fn apply_iptables_commands(
 
     let script = build_restore_script(commands);
     apply_restore_script(&script).or_else(|err| handle_restore_failure(err, open_failure_policy))
+}
+
+/// Deletes every copy of each rule in `deletes` (each a `Delete`), at most
+/// `max_copies` of one: a host can hold several after runs that exited
+/// without cleaning up, and one `-D` removes only one. Returns the copies
+/// removed.
+pub(super) fn delete_all_copies(deletes: &[IptablesRestoreCommand], max_copies: usize) -> usize {
+    let mut removed = 0;
+    for command in deletes {
+        debug_assert!(matches!(command, IptablesRestoreCommand::Delete { .. }));
+        let script = build_restore_script(std::slice::from_ref(command));
+        for _ in 0..max_copies {
+            match apply_restore_script(&script) {
+                Ok(()) => removed += 1,
+                Err(err) => {
+                    if !is_missing_iptables_rule_error(&err.to_string()) {
+                        warn!(error = %err, "failed to delete a global iptables rule");
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    removed
 }
 
 fn is_missing_iptables_rule_error(error: &str) -> bool {

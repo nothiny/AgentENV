@@ -10,8 +10,10 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -41,6 +43,9 @@ type stub struct {
 	backends []string
 	state    *stubState
 	client   schedulerv1.SchedulerClient
+	// templateUpstream answers GET /templates/{id} for the stub, as nodes
+	// sharing one template catalog do; without it the stub knows none.
+	templateUpstream string
 }
 
 func main() {
@@ -51,6 +56,7 @@ func main() {
 	apiKey := flag.String("api-key", os.Getenv("AENV_API_KEY"), "admin API key for /nodes and /sandboxes")
 	interval := flag.Duration("interval", 5*time.Second, "heartbeat interval")
 	backends := flag.String("sandbox-backends", "", "comma-separated sandbox backends to report; empty reports none")
+	templateUpstream := flag.String("template-upstream", "", "node URL that answers GET /templates/{id} for this stub, as a shared catalog would")
 	flag.Parse()
 
 	conn, err := grpc.NewClient(*schedulerAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
@@ -66,6 +72,8 @@ func main() {
 		backends:  splitBackends(*backends),
 		state:     &stubState{sandboxIDs: []string{}, cpuPercent: 5},
 		client:    schedulerv1.NewSchedulerClient(conn),
+
+		templateUpstream: *templateUpstream,
 	}
 
 	go s.heartbeatLoop(*interval)
@@ -75,6 +83,7 @@ func main() {
 	mux.HandleFunc("GET /sandboxes", s.withAuth(s.handleSandboxes))
 	mux.HandleFunc("POST /sandboxes-cold", s.handleCreate)
 	mux.HandleFunc("POST /sandboxes", s.handleCreate)
+	mux.HandleFunc("GET /templates/{id}", s.handleTemplate)
 	mux.HandleFunc("POST /control/metrics", s.handleSetMetrics)
 	mux.HandleFunc("POST /control/sandboxes", s.handleSetSandboxes)
 	mux.HandleFunc("POST /control/assign", s.handleAssign)
@@ -332,4 +341,29 @@ func writeJSON(w http.ResponseWriter, v any) {
 	if err := json.NewEncoder(w).Encode(v); err != nil {
 		fmt.Fprintf(w, `{"error":%q}`, err.Error())
 	}
+}
+
+// handleTemplate forwards a template lookup to templateUpstream, with the
+// caller's headers, or answers 404.
+func (s *stub) handleTemplate(w http.ResponseWriter, r *http.Request) {
+	if s.templateUpstream == "" {
+		http.NotFound(w, r)
+		return
+	}
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet,
+		strings.TrimRight(s.templateUpstream, "/")+"/templates/"+url.PathEscape(r.PathValue("id")), nil)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	req.Header = r.Header.Clone()
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+	w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
 }

@@ -109,7 +109,19 @@ ready_lines() { log_lines 'container ready'; }
 field() { grep -o " $1=[^ ]*" | cut -d= -f2 | tr -d '"'; }
 sandbox_mounts() { grep -c "/container/sandboxes/" /proc/self/mountinfo; }
 runtime_containers() { "$RUNTIME" --root "$RUNTIME_ROOT" list -q 2>/dev/null | grep -c '^aenv-'; }
-volume_ids() { call GET /volumes; jq -r '(arrays // .volumes // [])[] | .volumeID' <<<"$BODY_OUT" | sort; }
+# Every volume, following the list's pages: "<id> <name>" lines, sorted.
+all_volumes() {
+    local token= headers body
+    headers=$(mktemp) body=$(mktemp)
+    while :; do
+        curl -s -D "$headers" -o "$body" "$API/volumes?limit=100${token:+&nextToken=$token}" -H "X-API-Key: $KEY"
+        jq -r '(arrays // .volumes // [])[] | "\(.volumeID) \(.name)"' "$body"
+        token=$(tr -d '\r' < "$headers" | awk 'tolower($1) == "x-next-token:" {print $2}')
+        [ -n "$token" ] || break
+    done | sort
+    rm -f "$headers" "$body"
+}
+volume_ids() { all_volumes | cut -d' ' -f1; }
 
 : > "$LOG"
 start_server

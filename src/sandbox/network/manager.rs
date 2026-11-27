@@ -10,16 +10,20 @@ use index_set::BitSet;
 use index_set::{slot_count, AtomicBitSet, SharedBitSet};
 use ipnetwork::Ipv4Network;
 use nix::libc;
-use tracing::{debug, trace, warn};
+use tracing::{debug, info, trace, warn};
 use warm_pool::{PoolConfig, PoolMaintenanceAction, WarmPool};
 
 use super::egress_proxy::EgressProxy;
-use super::iptables_util::{apply_iptables_commands, IptablesRestoreCommand, OpenFailurePolicy};
+use super::iptables_util::{
+    apply_iptables_commands, delete_all_copies, IptablesRestoreCommand, OpenFailurePolicy,
+};
 use super::{
     NetworkAddressPlan, NetworkError, SandboxNetworkPolicy, Slot, HOST_VETH_PREFIX, MAX_SLOTS,
 };
 
 const CONFLICT_SAMPLE_LIMIT: usize = 5;
+/// At most this many copies of one global rule are removed at once.
+const MAX_STALE_RULE_COPIES: usize = 64;
 const ERR_SHUTTING_DOWN: &str = "Network manager is shutting down";
 
 static HOST_IPTABLES_INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -504,10 +508,11 @@ impl NetworkManager {
         }
     }
 
-    /// Reserve slots whose host-side `veth-<idx>` interfaces already exist.
-    ///
-    /// This avoids collisions with stale interfaces left by previous runs or other
-    /// concurrently running processes.
+    /// Removes host-side `veth-<idx>` interfaces an earlier run left (a
+    /// killed server's slots), and reserves the slots of those that cannot be
+    /// removed so new slots do not collide with them. Startup removes the
+    /// earlier run's namespaces and processes before this, so what is left
+    /// belongs to no live sandbox of this node. Returns the reserved slots.
     fn reserve_existing_host_veth_slots(&self) -> Vec<usize> {
         let net_dir = Path::new("/sys/class/net");
         let entries = match fs::read_dir(net_dir) {
@@ -529,6 +534,15 @@ impl NetworkManager {
                 continue;
             };
 
+            match Slot::delete_host_veth_interface_sync(slot_idx as u32) {
+                Ok(()) => {
+                    info!(interface = %name, "removed a host veth left by an earlier run");
+                    continue;
+                }
+                Err(err) => {
+                    warn!(interface = %name, error = %format_args!("{err:#}"), "cannot remove a host veth left by an earlier run; its slot stays reserved");
+                }
+            }
             let _ = self.allocated.insert(slot_idx);
             reserved_slots.push(slot_idx);
         }
@@ -621,6 +635,18 @@ impl NetworkManager {
             return Ok(());
         }
 
+        // A run that exited without cleaning up left its copies: insert
+        // ours onto none, so they do not pile up restart after restart.
+        let stale = delete_all_copies(
+            &global_host_iptables_delete_commands(self.address_plan.host_interaction_cidr()),
+            MAX_STALE_RULE_COPIES,
+        );
+        if stale > 0 {
+            info!(
+                rules = stale,
+                "removed global host iptables rules left by an earlier run"
+            );
+        }
         let commands = global_host_iptables_commands(self.address_plan.host_interaction_cidr());
 
         match apply_iptables_commands(&commands, OpenFailurePolicy::ReturnErr) {
@@ -642,13 +668,8 @@ impl NetworkManager {
 
         let delete_commands =
             global_host_iptables_delete_commands(self.address_plan.host_interaction_cidr());
-
-        if let Err(e) = apply_iptables_commands(
-            &delete_commands,
-            OpenFailurePolicy::WarnAndIgnore("failed to open iptables for cleanup"),
-        ) {
-            warn!(error = %e, "failed to cleanup global host iptables rules");
-        }
+        // Every copy, earlier runs' too.
+        delete_all_copies(&delete_commands, MAX_STALE_RULE_COPIES);
     }
 }
 

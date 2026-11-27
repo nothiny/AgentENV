@@ -134,6 +134,9 @@ User-visible rootfs images are selected at the template API layer.
 | `search_registries` | array of strings | `["docker.io", "ghcr.io"]` | Registries tried when resolving short image references |
 | `allowed_registries` | array of strings | unset (no restriction) | Whitelist of registry hosts (e.g. `docker.io`, `registry.example.com:5000`). **Omitting the key** imposes no restriction; an **explicit empty list `[]`** denies every registry. When set to a non-empty list, only references whose registry host is in the list resolve; any other host is rejected as a client (4xx, `ImageReferenceError`) error. See *How the three registry settings interact* below. |
 | `try_referrers_overlaybd_prefixes` | array of strings | `[]` | Image reference prefixes for which AgentENV tries OCI Referrers API via `regctl` for an overlaybd-native artifact before converting a standard OCI image locally. Prefixes are matched with simple `starts_with`; include the trailing slash yourself, for example `registry.example.com/` or `registry.example.com/team/`. Requires `regctl` on `PATH`; lookup failures fall back to the source image. |
+| `regctl_timeout_secs` | integer | `60` | Seconds one `regctl` metadata call (manifest, index, referrers) may take before it is killed and retried within the usual 5 attempts; also how long a background image copy may go without writing anything before it is killed and restarted |
+| `regctl_blob_timeout_secs` | integer | `1800` | Seconds one `regctl` blob transfer of an image export may take before it is killed and retried |
+| `manifest_cache_secs` | integer | `30` | Seconds a fetched manifest is reused for the same image reference; concurrent resolutions of one reference always share one registry fetch. A tag moved within this window resolves to its previous digest. `0` disables reuse. Lookups with `fromImageRegistry` credentials are never shared |
 
 ### How the three registry settings interact
 

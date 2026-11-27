@@ -225,6 +225,12 @@ components:
         snapshotID:
           type: string
           description: The actual snapshot ID (stable identifier). Always contains the raw snapshot UUID, never an alias.
+        backend:
+          allOf:
+            - $ref: "#/components/schemas/SandboxBackend"
+          description: >
+            Backend that captured it, which launches from it need. Absent
+            while a template has no successful build.
         names:
           type: array
           items:
@@ -999,6 +1005,12 @@ components:
         templateID:
           type: string
           description: Identifier of the template
+        backend:
+          allOf:
+            - $ref: "#/components/schemas/SandboxBackend"
+          description: >
+            Backend that captured it, which launches from it need. Absent
+            while a template has no successful build.
         buildID:
           type: string
           description: Identifier of the last successful build for given template
@@ -1128,6 +1140,12 @@ components:
         templateID:
           type: string
           description: Identifier of the template
+        backend:
+          allOf:
+            - $ref: "#/components/schemas/SandboxBackend"
+          description: >
+            Backend that captured it, which launches from it need. Absent
+            while a template has no successful build.
         public:
           type: boolean
           description: Whether the template is public or only accessible by the team

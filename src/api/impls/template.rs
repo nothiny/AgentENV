@@ -194,7 +194,7 @@ impl From<SnapshotRecord> for models::Template {
     fn from(record: SnapshotRecord) -> Self {
         let created_at = datetime_from_unix_ms(record.created_at_unix_ms);
         let updated_at = datetime_from_unix_ms(record.updated_at_unix_ms);
-        Self::new(
+        let mut template = Self::new(
             record.id.to_string(),
             record.id.to_string(),
             record.resources.cpu_count,
@@ -209,7 +209,9 @@ impl From<SnapshotRecord> for models::Template {
             1,
             build_record_envd_version(&record),
             template_build_status(&record).into(),
-        )
+        );
+        template.backend = record.backend().map(Into::into);
+        template
     }
 }
 
@@ -853,19 +855,21 @@ impl Templates<()> for ApiImpl {
         }
         let created_at = datetime_from_unix_ms(record.created_at_unix_ms);
         let updated_at = datetime_from_unix_ms(record.updated_at_unix_ms);
+        let mut body = models::TemplateWithBuilds::new(
+            record.id.to_string(),
+            true,
+            build_record_names(&record),
+            created_at,
+            updated_at,
+            Nullable::Null,
+            0,
+            builds,
+        );
+        body.backend = record.backend().map(Into::into);
 
         Ok(
             TemplatesTemplateIdGetResponse::Status200_SuccessfullyReturnedTheTemplateWithItsBuilds {
-                body: models::TemplateWithBuilds::new(
-                    record.id.to_string(),
-                    true,
-                    build_record_names(&record),
-                    created_at,
-                    updated_at,
-                    Nullable::Null,
-                    0,
-                    builds,
-                ),
+                body,
                 x_next_token: None,
             },
         )
@@ -944,7 +948,7 @@ impl Templates<()> for ApiImpl {
         path_params: &models::V2TemplatesTemplateIdBuildsBuildIdPostPathParams,
         body: &models::TemplateBuildStartV2,
     ) -> Result<V2TemplatesTemplateIdBuildsBuildIdPostResponse, ()> {
-        if let Err(error) = Self::require_firecracker_for_builds() {
+        if let Err(error) = Self::require_template_build_backend() {
             return Ok(v2_start_build_error(error));
         }
         if path_params.template_id != path_params.build_id {

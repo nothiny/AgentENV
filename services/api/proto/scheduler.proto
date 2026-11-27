@@ -54,6 +54,11 @@ message NewColdSandboxHint {
 message NewSandboxHint {
   // Sandbox metadata key/value pairs parsed from the request body.
   map<string, string> metadata = 1;
+  // Backend of the template or snapshot launched, as the node catalog
+  // records it ("firecracker", "container"); empty when unknown.
+  string backend = 2;
+  // The templateID the request launches.
+  string template_id = 3;
 }
 
 message ScheduleRequest {

@@ -121,7 +121,26 @@ impl ApiImpl {
         models::Error::new(code, message.into())
     }
 
-    /// Template and image builds run in Firecracker builder sandboxes.
+    /// Template builds run on Firecracker, or on the container backend
+    /// where it can capture snapshots.
+    fn require_template_build_backend() -> Result<(), models::Error> {
+        let config = ConfigManager::global_config();
+        if config.backend_enabled(SandboxBackendKind::Firecracker)
+            || (config.backend_enabled(SandboxBackendKind::Container)
+                && SandboxBackendKind::Container
+                    .supports(crate::types::BackendCapability::Snapshot))
+        {
+            return Ok(());
+        }
+        let mut error = Self::error(
+            400,
+            "template builds need the firecracker backend, or a container backend that can capture snapshots (CRIU)",
+        );
+        error.reason = Some("backend_not_enabled".to_owned());
+        Err(error)
+    }
+
+    /// Dockerfile (BuildKit) and image-only builds run in Firecracker builder sandboxes.
     fn require_firecracker_for_builds() -> Result<(), models::Error> {
         if ConfigManager::global_config().backend_enabled(SandboxBackendKind::Firecracker) {
             return Ok(());

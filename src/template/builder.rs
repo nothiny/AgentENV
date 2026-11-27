@@ -14,12 +14,12 @@ use super::runner::{
     TemplateBuildBase, TemplateBuildContext, TemplateBuildExecution, TemplateBuildRunner,
 };
 use crate::cfg::ConfigManager;
-use crate::sandbox::UblkConfig;
+use crate::sandbox::{ContainerSandboxFactory, UblkConfig};
 use crate::snapshot::{
     CommandContext, RunnableSnapshot, SnapshotId, SnapshotManager, SnapshotPublishMetadata,
     SnapshotPublishSource, SnapshotRecord, StartupCommand, TemplateBuildErrorReason,
 };
-use crate::types::SandboxResources;
+use crate::types::{SandboxBackendKind, SandboxResources};
 
 /// Tie a template startup recording to its temporary build workspace. Both
 /// the recorder task and the detached repository continuation receive a lease,
@@ -38,6 +38,8 @@ where
 /// Coordinates template-builder flows over committed snapshots.
 pub struct TemplateBuilder {
     cpu_config_arc: Option<Arc<RwLock<Option<String>>>>,
+    /// The node's container factory, for builds on the container backend.
+    container: Option<ContainerSandboxFactory>,
 }
 
 impl Default for TemplateBuilder {
@@ -51,6 +53,7 @@ impl TemplateBuilder {
     pub fn new() -> Self {
         Self {
             cpu_config_arc: None,
+            container: None,
         }
     }
 
@@ -58,7 +61,31 @@ impl TemplateBuilder {
     pub fn with_cpu_config(arc: Arc<RwLock<Option<String>>>) -> Self {
         Self {
             cpu_config_arc: Some(arc),
+            container: None,
         }
+    }
+
+    /// Builds templates on the container backend with `factory` (the node's,
+    /// so build sandboxes share its restore bound and dump cache) when the
+    /// node does not run Firecracker, or the base is a container snapshot.
+    pub fn with_container_factory(mut self, factory: ContainerSandboxFactory) -> Self {
+        self.container = Some(factory);
+        self
+    }
+
+    /// The backend a build from a base image runs on: Firecracker when the
+    /// node runs it, the container backend otherwise.
+    fn fresh_build_backend(&self) -> TemplateBuildResult<SandboxBackendKind> {
+        let config = ConfigManager::global_config();
+        if config.backend_enabled(SandboxBackendKind::Firecracker) {
+            return Ok(SandboxBackendKind::Firecracker);
+        }
+        if config.backend_enabled(SandboxBackendKind::Container) && self.container.is_some() {
+            return Ok(SandboxBackendKind::Container);
+        }
+        Err(TemplateBuildError::invalid_input(
+            "this node runs no backend that can build templates",
+        ))
     }
 
     fn current_cpu_config(&self) -> Option<String> {
@@ -136,6 +163,9 @@ impl TemplateBuilder {
             }
         };
         let workspace_lease = Arc::new(context.workspace);
+        // A container capture keeps its dump and sealed layers alive until
+        // published.
+        let capture_hold = build_execution.capture_hold;
         let mut resources = context.resources;
         resources.disk_size_mib = build_execution
             .manifest
@@ -190,6 +220,7 @@ impl TemplateBuilder {
             )
             .await?;
 
+        drop(capture_hold);
         info!("template snapshot published");
         Ok(record)
     }
@@ -262,6 +293,7 @@ impl TemplateBuilder {
             .resources_ref()
             .cloned()
             .unwrap_or_else(Self::default_sandbox_resources);
+        let backend = self.fresh_build_backend()?;
         let base = Self::prepare_base_rootfs(&rootfs_base)?;
         let workspace = self.create_local_dir(&snapshot_id)?;
 
@@ -278,6 +310,8 @@ impl TemplateBuilder {
             base,
             cpu_config_json: self.current_cpu_config(),
             virtualization_mode: ConfigManager::global_config().virtualization_mode,
+            backend,
+            container: self.container.clone(),
         })
     }
 
@@ -298,9 +332,18 @@ impl TemplateBuilder {
             ));
         }
 
+        let backend: SandboxBackendKind =
+            base_snapshot.manifest().backend.parse().map_err(|err| {
+                TemplateBuildError::invalid_input(format!(
+                    "base snapshot '{}': {err}",
+                    base_snapshot.record().id
+                ))
+            })?;
         let node_mode = ConfigManager::global_config().virtualization_mode;
         let base_mode = base_snapshot.committed().virtualization_mode;
-        if base_mode != node_mode {
+        // A container snapshot holds no VM state, so it builds on any node
+        // mode (as launches from it run on any).
+        if backend == SandboxBackendKind::Firecracker && base_mode != node_mode {
             return Err(TemplateBuildError::invalid_input(format!(
                 "base snapshot '{}' uses virtualization mode '{base_mode}', but this node runs in mode '{node_mode}'",
                 base_snapshot.record().id
@@ -351,7 +394,13 @@ impl TemplateBuilder {
                 base_snapshot: Box::new(base_snapshot.clone()),
             },
             cpu_config_json: self.current_cpu_config(),
-            virtualization_mode: base_mode,
+            virtualization_mode: if backend == SandboxBackendKind::Container {
+                node_mode
+            } else {
+                base_mode
+            },
+            backend,
+            container: self.container.clone(),
         })
     }
 
@@ -601,6 +650,34 @@ mod tests {
                 if reason.contains(&format!("uses virtualization mode '{base_mode}'"))
                     && reason.contains(&format!("node runs in mode '{node_mode}'")))
         );
+    }
+
+    #[test]
+    fn a_container_base_builds_on_the_container_backend_in_any_mode() {
+        let manager = TemplateBuilder::new();
+        let node_mode = ConfigManager::global_config().virtualization_mode;
+        let other_mode = match node_mode {
+            crate::virtualization::VirtualizationMode::Kvm => {
+                crate::virtualization::VirtualizationMode::Pvm
+            }
+            crate::virtualization::VirtualizationMode::Pvm => {
+                crate::virtualization::VirtualizationMode::Kvm
+            }
+        };
+        let mut committed = CommittedSnapshot::mock();
+        committed.virtualization_mode = other_mode;
+        let runnable =
+            RunnableSnapshot::from_test_container_manifest(SnapshotRecord::mock_ready(committed));
+
+        let context = manager
+            .prepare_snapshot_base_context(
+                &TemplateBuildSpec::new(),
+                SnapshotId::generate(),
+                &runnable,
+            )
+            .expect("a container snapshot holds no VM state");
+        assert_eq!(context.backend, crate::types::SandboxBackendKind::Container);
+        assert_eq!(context.virtualization_mode, node_mode);
     }
 
     #[test]

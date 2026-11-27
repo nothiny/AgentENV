@@ -14,14 +14,15 @@ use super::errors::{command_output_suffix, TemplateBuildFailure};
 use super::step_executor::TemplateStepExecutor;
 use crate::cfg::ConfigManager;
 use crate::sandbox::{
-    FirecrackerSandbox, FirecrackerSandboxConfig, ProcessHandle, ProcessOpts, SandboxBackend,
-    SandboxExecutor, SandboxLaunchConfig, SandboxSnapshotManifest, UblkConfig,
+    CapturedSandboxSnapshot, ContainerSandboxFactory, FirecrackerSandbox, FirecrackerSandboxConfig,
+    FreshSandboxBuildSpec, ProcessHandle, ProcessOpts, SandboxBackend, SandboxExecutor,
+    SandboxLaunchConfig, SandboxSnapshotManifest, UblkConfig,
 };
 use crate::snapshot::{
     CommandContext, RunnableSnapshot, SnapshotAlias, SnapshotId, SnapshotRuntimeVersions,
     StartupCommand,
 };
-use crate::types::{ImageConfigs, SandboxId, SandboxResources};
+use crate::types::{ImageConfigs, SandboxBackendKind, SandboxId, SandboxResources};
 use crate::virtualization::VirtualizationMode;
 
 /// Default command to use for ready check when start command is provided but ready command is not.
@@ -71,6 +72,20 @@ pub(crate) struct TemplateBuildContext {
     pub base: TemplateBuildBase,
     pub cpu_config_json: Option<String>,
     pub virtualization_mode: VirtualizationMode,
+    /// The backend the build sandbox runs on, and the node's container
+    /// factory when that is the container backend.
+    pub backend: SandboxBackendKind,
+    pub container: Option<ContainerSandboxFactory>,
+}
+
+/// How a build sandbox is captured.
+#[derive(Clone, Copy, Debug)]
+enum CaptureMode {
+    /// Paused into the build workspace (`capture_to_dir`): Firecracker.
+    Dir,
+    /// Snapshotted like a running sandbox (`snapshot`), keeping what it
+    /// captured alive until publication: the container backend.
+    Snapshot,
 }
 
 impl TemplateBuildContext {
@@ -110,6 +125,8 @@ pub(crate) struct TemplateBuildExecution {
     pub capture_artifacts: Option<Box<dyn std::any::Any + Send>>,
     /// Local capture output directory (holds vm_state.bin and the pack).
     pub output_dir: PathBuf,
+    /// A snapshot-mode capture, whose artifacts it holds until publication.
+    pub capture_hold: Option<CapturedSandboxSnapshot>,
 }
 
 impl std::fmt::Debug for TemplateBuildExecution {
@@ -165,6 +182,33 @@ impl TemplateBuildRunner {
 
         let sandbox_id = SandboxId::new();
         let global = ConfigManager::global_config();
+        if context.backend == SandboxBackendKind::Container {
+            let factory = container_factory(context)?;
+            let image_configs = image_configs.clone();
+            let launch_config =
+                SandboxLaunchConfig::new(sandbox_id, context.build_snapshot_id.to_string())
+                    .with_image_configs(&image_configs);
+            let build_spec = FreshSandboxBuildSpec {
+                backend: SandboxBackendKind::Container,
+                image_config_path: launch_rootfs_path.to_path_buf(),
+                context: context.initial_context.clone(),
+                resources: context.resources,
+                extra_drives: Vec::new(),
+                extra_boot_args: None,
+            };
+            return self.run_template_build(
+                context,
+                TemplateBuildInputs {
+                    sandbox_id,
+                    resources: context.resources,
+                    image_configs,
+                    vmm_binary: PathBuf::from(&global.container.runtime),
+                    tools_drive_version: global.resolved_tools_version().to_string(),
+                },
+                move || factory.sandbox(build_spec, launch_config),
+                CaptureMode::Snapshot,
+            );
+        }
         let user_image_config = crate::sandbox::OverlaybdConfig {
             image_config_path: launch_rootfs_path.to_path_buf(),
             read_only: false,
@@ -198,6 +242,7 @@ impl TemplateBuildRunner {
                 tools_drive_version,
             },
             move || FirecrackerSandbox::new_with_id(config, sandbox_id),
+            CaptureMode::Dir,
         )
     }
 
@@ -224,6 +269,22 @@ impl TemplateBuildRunner {
             .runtime_versions
             .tools_drive_version
             .clone();
+        if context.backend == SandboxBackendKind::Container {
+            let factory = container_factory(context)?;
+            return self.run_template_build(
+                context,
+                TemplateBuildInputs {
+                    sandbox_id,
+                    resources,
+                    image_configs,
+                    vmm_binary: PathBuf::from(&global.container.runtime),
+                    tools_drive_version,
+                },
+                // Not sharing the dump's pages: the build sandbox is captured.
+                move || factory.sandbox_from_snapshot(&base_snapshot, launch_config, false),
+                CaptureMode::Snapshot,
+            );
+        }
         self.run_template_build(
             context,
             TemplateBuildInputs {
@@ -234,6 +295,7 @@ impl TemplateBuildRunner {
                 tools_drive_version,
             },
             move || FirecrackerSandbox::from_snapshot(&base_snapshot, &launch_config),
+            CaptureMode::Dir,
         )
     }
 
@@ -242,6 +304,7 @@ impl TemplateBuildRunner {
         context: &TemplateBuildContext,
         inputs: TemplateBuildInputs,
         create_sandbox: F,
+        capture: CaptureMode,
     ) -> Result<TemplateBuildExecution>
     where
         F: FnOnce() -> Result<S> + Send + 'static,
@@ -294,8 +357,20 @@ impl TemplateBuildRunner {
                         .await?;
 
                         info!("capturing template snapshot");
-                        let (manifest, capture_artifacts) =
-                            sandbox.capture_to_dir(&output_dir).await?;
+                        let (manifest, capture_artifacts, capture_hold) = match capture {
+                            CaptureMode::Dir => {
+                                let (manifest, artifacts) =
+                                    sandbox.capture_to_dir(&output_dir).await?;
+                                (manifest, artifacts, None)
+                            }
+                            CaptureMode::Snapshot => {
+                                let captured = sandbox
+                                    .snapshot()
+                                    .await
+                                    .map_err(|err| anyhow!("capture the build sandbox: {err:#}"))?;
+                                (captured.manifest().clone(), None, Some(captured))
+                            }
+                        };
                         debug!("template snapshot captured");
 
                         Ok(TemplateBuildExecution {
@@ -306,6 +381,7 @@ impl TemplateBuildRunner {
                             image_configs,
                             capture_artifacts,
                             output_dir: output_dir.clone(),
+                            capture_hold,
                         })
                     }
                     .await;
@@ -328,6 +404,13 @@ impl TemplateBuildRunner {
             Err(_) => bail!("snapshot build worker thread panicked"),
         }
     }
+}
+
+fn container_factory(context: &TemplateBuildContext) -> Result<ContainerSandboxFactory> {
+    context
+        .container
+        .clone()
+        .context("this node does not run the container backend")
 }
 
 /// Provision the template's default user when the image does not have it.

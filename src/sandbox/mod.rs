@@ -42,13 +42,13 @@ pub use backend::{
     SandboxForkCapture, SandboxForkResult, SandboxForkSpec, SandboxRuntimeInfo, UnstoppedForkChild,
 };
 pub use backend_registry::BackendRegistry;
-pub use container::ContainerSandboxFactory;
+pub use container::{ContainerSandbox, ContainerSandboxFactory};
 pub use envd::EnvdApi;
 pub(crate) use firecracker::record_startup_pack;
 pub use firecracker::{
-    FirecrackerCaptureArtifacts, FirecrackerCommonConfig, FirecrackerPausedState, FirecrackerPool,
-    FirecrackerRuntimePolicy, FirecrackerSandbox, FirecrackerSandboxConfig,
-    FirecrackerSandboxFactory, FirecrackerSnapshotConfig,
+    sweep_orphaned_firecrackers, FirecrackerCaptureArtifacts, FirecrackerCommonConfig,
+    FirecrackerPausedState, FirecrackerPool, FirecrackerRuntimePolicy, FirecrackerSandbox,
+    FirecrackerSandboxConfig, FirecrackerSandboxFactory, FirecrackerSnapshotConfig,
 };
 pub use logs::SandboxLogEntry;
 pub use metrics::SandboxMetric;

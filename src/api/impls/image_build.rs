@@ -199,6 +199,7 @@ impl ApiImpl {
         build_id: &str,
         body: &models::TemplateBuilderRequest,
     ) -> Result<models::TemplateBuilder, models::Error> {
+        Self::require_firecracker_for_builds()?;
         if template_id != build_id {
             return Err(Self::error(404, "template build not found"));
         }

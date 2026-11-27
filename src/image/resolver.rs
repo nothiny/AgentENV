@@ -57,6 +57,9 @@ pub struct ResolvedBlockImage {
 }
 
 pub struct ImageResolver {
+    /// Manifests fetched per image reference (see
+    /// `image.resolver.manifest_cache_secs`).
+    manifests: Arc<ManifestCache>,
     repository: Option<Arc<dyn crate::repository::Repository>>,
     store: Arc<dyn SourceImageStore>,
     overlaybd_install_root: PathBuf,
@@ -70,6 +73,53 @@ pub struct ImageResolver {
     convert_standard_oci: bool,
 }
 
+/// Manifests fetched per image reference: concurrent lookups of one share a
+/// single fetch, and a result is reused for `ttl`. Failures are not kept.
+struct ManifestCache<T = oci_image::FetchedManifest> {
+    ttl: std::time::Duration,
+    entries: std::sync::Mutex<std::collections::HashMap<String, ManifestCell<T>>>,
+}
+
+/// One reference's manifest, once fetched, with when.
+type ManifestCell<T> = Arc<tokio::sync::OnceCell<(std::time::Instant, T)>>;
+
+const MANIFEST_CACHE_MAX_ENTRIES: usize = 1024;
+
+impl<T: Clone> ManifestCache<T> {
+    fn new(ttl: std::time::Duration) -> Self {
+        Self {
+            ttl,
+            entries: std::sync::Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+
+    async fn get_or_fetch<F, Fut>(&self, key: String, fetch: F) -> ImageResult<T>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ImageResult<T>>,
+    {
+        if self.ttl.is_zero() {
+            return fetch().await;
+        }
+        let cell = {
+            let mut entries = self.entries.lock().unwrap();
+            if entries.len() >= MANIFEST_CACHE_MAX_ENTRIES {
+                let ttl = self.ttl;
+                entries.retain(|_, cell| cell.get().is_some_and(|(at, _)| at.elapsed() < ttl));
+            }
+            let cell = entries.entry(key).or_default();
+            if cell.get().is_some_and(|(at, _)| at.elapsed() >= self.ttl) {
+                *cell = Arc::default();
+            }
+            Arc::clone(cell)
+        };
+        let (_, manifest) = cell
+            .get_or_try_init(|| async { fetch().await.map(|m| (std::time::Instant::now(), m)) })
+            .await?;
+        Ok(manifest.clone())
+    }
+}
+
 impl std::fmt::Debug for ImageResolver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ImageResolver").finish_non_exhaustive()
@@ -80,6 +130,9 @@ impl ImageResolver {
     pub fn new(config: &AppConfig) -> Self {
         let store = local_image_services_from_app_config(config).source_images;
         Self {
+            manifests: Arc::new(ManifestCache::new(std::time::Duration::from_secs(
+                config.image.resolver.manifest_cache_secs,
+            ))),
             repository: None,
             store,
             overlaybd_install_root: config.deps_path.join("overlaybd"),
@@ -378,9 +431,18 @@ impl ImageResolver {
             // stage. Once a manifest is fetched, any later failure is fatal and
             // aborts the whole resolve.
             let mut metric = MetricGuard::stage(IMAGE_RESOLVE_STAGE_DURATION, "manifest_fetch");
-            let fetched =
+            // Shared only without credentials: a caller's own registry
+            // access must not serve another's request.
+            let fetched = if config_path.is_none() {
+                self.manifests
+                    .get_or_fetch(format!("{candidate}@{arch}"), || {
+                        oci_image::fetch_oci_manifest(&self.regctl_binary, &candidate, &arch, None)
+                    })
+                    .await
+            } else {
                 oci_image::fetch_oci_manifest(&self.regctl_binary, &candidate, &arch, config_path)
-                    .await;
+                    .await
+            };
             metric.finish(&fetched);
             let fetched = match fetched {
                 Ok(fetched) => fetched,
@@ -678,15 +740,24 @@ async fn discover_overlaybd_referrer(
     // OVERLAYBD_REFERRER_ARTIFACT_TYPES: `regctl artifact list` takes a single
     // `--filter-artifact-type`, which cannot express "any of these types" in
     // one call.
-    let output = oci_image::regctl_command(regctl_binary, registry_config)
-        .arg("artifact")
-        .arg("list")
-        .arg("--format")
-        .arg("body")
-        .arg(subject_ref)
-        .output()
-        .await
-        .context("spawn regctl artifact list")?;
+    let timeout = oci_image::regctl_timeout();
+    let output = oci_image::output_within(
+        oci_image::regctl_command(regctl_binary, registry_config)
+            .arg("artifact")
+            .arg("list")
+            .arg("--format")
+            .arg("body")
+            .arg(subject_ref),
+        timeout,
+    )
+    .await
+    .context("spawn regctl artifact list")?
+    .with_context(|| {
+        format!(
+            "regctl artifact list for {subject_ref} timed out after {}s",
+            timeout.as_secs()
+        )
+    })?;
 
     if !output.status.success() {
         bail!(
@@ -794,6 +865,79 @@ fn overlaybd_image_config_json(resolved: &ResolvedImage) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn concurrent_resolutions_of_one_reference_share_a_fetch() {
+        let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let cache = Arc::new(ManifestCache::<u32>::new(std::time::Duration::from_secs(
+            30,
+        )));
+        let lookups = (0..16).map(|_| {
+            let cache = Arc::clone(&cache);
+            let fetches = Arc::clone(&fetches);
+            async move {
+                cache
+                    .get_or_fetch(
+                        "docker.io/library/ubuntu:22.04@amd64".into(),
+                        || async move {
+                            fetches.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                            Ok(7)
+                        },
+                    )
+                    .await
+            }
+        });
+        let results = futures::future::join_all(lookups).await;
+        assert!(results.iter().all(|result| matches!(result, Ok(7))));
+        assert_eq!(fetches.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_or_expired_manifest_is_fetched_again() {
+        let cache = ManifestCache::<u32>::new(std::time::Duration::from_millis(30));
+        let failed = cache
+            .get_or_fetch("r".into(), || async {
+                Err(ImageError::Other(anyhow::anyhow!("registry down")))
+            })
+            .await;
+        assert!(failed.is_err());
+        assert_eq!(
+            cache
+                .get_or_fetch("r".into(), || async { Ok(1) })
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            cache
+                .get_or_fetch("r".into(), || async { Ok(2) })
+                .await
+                .unwrap(),
+            1
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        assert_eq!(
+            cache
+                .get_or_fetch("r".into(), || async { Ok(3) })
+                .await
+                .unwrap(),
+            3
+        );
+        let off = ManifestCache::<u32>::new(std::time::Duration::ZERO);
+        assert_eq!(
+            off.get_or_fetch("r".into(), || async { Ok(4) })
+                .await
+                .unwrap(),
+            4
+        );
+        assert_eq!(
+            off.get_or_fetch("r".into(), || async { Ok(5) })
+                .await
+                .unwrap(),
+            5
+        );
+    }
     use crate::cfg::{ImageConfig, ImageResolverConfig};
     use crate::image::cache::ImageCacheService;
     use tempfile::TempDir;

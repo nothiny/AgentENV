@@ -132,7 +132,16 @@ impl Regctl {
         let mut backoff = REGCTL_RETRY_BASE_DELAY;
         let mut last_failure = String::new();
         for attempt in 1..=REGCTL_RETRY_ATTEMPTS {
-            match self.spawn_blob_pipe(source, target, digest).await? {
+            let timeout = crate::image::oci_image::regctl_blob_timeout();
+            // Dropping a timed-out pipe kills both regctl children.
+            let attempt_result =
+                match tokio::time::timeout(timeout, self.spawn_blob_pipe(source, target, digest))
+                    .await
+                {
+                    Ok(result) => result?,
+                    Err(_) => Err(format!("timed out after {}s", timeout.as_secs())),
+                };
+            match attempt_result {
                 Ok(()) => return Ok(()),
                 Err(summary) => last_failure = summary,
             }
@@ -164,12 +173,24 @@ impl Regctl {
             let stdin = std::fs::File::open(payload).map_err(|e| {
                 RepositoryError::backend(format!("open regctl {description} payload"), e)
             })?;
-            let output = regctl_command(&self.binary, None)
-                .args(args)
-                .stdin(Stdio::from(stdin))
-                .output()
-                .await
-                .map_err(|e| RepositoryError::backend(format!("run regctl {description}"), e))?;
+            let timeout = crate::image::oci_image::regctl_blob_timeout();
+            let output = crate::image::oci_image::output_within(
+                regctl_command(&self.binary, None)
+                    .args(args)
+                    .stdin(Stdio::from(stdin)),
+                timeout,
+            )
+            .await
+            .map_err(|e| RepositoryError::backend(format!("run regctl {description}"), e))?;
+            let Some(output) = output else {
+                last_stderr = format!("timed out after {}s", timeout.as_secs());
+                if attempt < REGCTL_RETRY_ATTEMPTS {
+                    warn!(attempt, "regctl {description} timed out; retrying");
+                    tokio::time::sleep(backoff).await;
+                    backoff *= 2;
+                }
+                continue;
+            };
             if output.status.success() {
                 return Ok(());
             }

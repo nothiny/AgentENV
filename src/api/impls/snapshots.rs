@@ -17,6 +17,7 @@ impl From<SnapshotRecord> for models::SnapshotInfo {
     fn from(record: SnapshotRecord) -> Self {
         let snapshot_id = record.id.to_string();
         let image_ref = record.published_rootfs_image_ref().map(str::to_owned);
+        let backend = record.backend().map(Into::into);
         let names = if let Some(alias) = record.alias {
             vec![alias.to_string()]
         } else {
@@ -35,6 +36,7 @@ impl From<SnapshotRecord> for models::SnapshotInfo {
                 record.updated_at_unix_ms,
             )),
             image_ref,
+            backend,
         }
     }
 }

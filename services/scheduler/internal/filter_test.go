@@ -226,9 +226,12 @@ func TestRequiredBackend(t *testing.T) {
 		{"no hint", nil, ""},
 		{"cold start without backend", cold(""), DefaultSandboxBackend},
 		{"cold start names a backend", cold(" Container "), "container"},
-		{"template launch", &schedulerv1.ScheduleRequestHint{Kind: &schedulerv1.ScheduleRequestHint_NewSandbox{
+		{"template launch of unknown backend", &schedulerv1.ScheduleRequestHint{Kind: &schedulerv1.ScheduleRequestHint_NewSandbox{
 			NewSandbox: &schedulerv1.NewSandboxHint{},
 		}}, DefaultSandboxBackend},
+		{"template launch of a container snapshot", &schedulerv1.ScheduleRequestHint{Kind: &schedulerv1.ScheduleRequestHint_NewSandbox{
+			NewSandbox: &schedulerv1.NewSandboxHint{Backend: " Container ", TemplateId: "t"},
+		}}, "container"},
 	} {
 		if got := RequiredBackend(test.hint); got != test.want {
 			t.Errorf("%s: got %q, want %q", test.name, got, test.want)

@@ -1,7 +1,7 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use overlaybd::config::{ImageConfig, LayerConfig};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use thiserror::Error;
@@ -14,6 +14,7 @@ use crate::repository::{Repository, RepositoryError};
 use crate::snapshot::OverlaybdLayerRef;
 
 mod catalog;
+mod journal;
 pub use crate::types::VolumeMode;
 pub use catalog::{VolumeCatalog, VolumeRecordPage};
 
@@ -154,6 +155,9 @@ pub struct VolumeManager {
     root: PathBuf,
     repository: Arc<dyn Repository>,
     limits: VolumeLimits,
+    /// The reservations this node made, released at startup for owners
+    /// that did not survive (see [`journal`]).
+    journal: Arc<journal::OwnerJournal>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -191,11 +195,13 @@ impl VolumeManager {
             .ok_or_else(|| anyhow::anyhow!("volume catalog path has no parent"))?
             .to_path_buf();
         limits.max_mounts = limits.max_mounts.min(crate::cfg::MAX_VOLUME_MOUNTS);
+        let journal = Arc::new(journal::OwnerJournal::load(root.join("volume-owners.json")));
         Ok(Self {
             records: Arc::new(RwLock::new(HashMap::new())),
             root,
             repository,
             limits,
+            journal,
         })
     }
 
@@ -415,6 +421,9 @@ impl VolumeManager {
                 .create_volume(record.clone())
                 .await
                 .map_err(repository_error)?;
+            if let Some(owner) = reserved_owner {
+                self.journal.add(owner, &record.id);
+            }
             self.cache_record(record.clone()).await;
             Ok(())
         }
@@ -575,6 +584,7 @@ impl VolumeManager {
             if !record.read_only_mounts.iter().any(|entry| entry == owner) {
                 record.read_only_mounts.push(owner.to_owned());
             }
+            self.journal.add(owner, &record.id);
             debug!(volume_id = %record.id, "read-only volume reserved");
             self.cache_record(record).await;
             return Ok(());
@@ -588,6 +598,7 @@ impl VolumeManager {
             return Err(VolumeError::Reserved(existing));
         }
         record.reserved_by_sandbox_id = Some(owner.to_owned());
+        self.journal.add(owner, &record.id);
         debug!(volume_id = %record.id, "exclusive volume reserved");
         self.cache_record(record).await;
         Ok(())
@@ -604,6 +615,7 @@ impl VolumeManager {
                 .replace_volume_owner_for(volume_id, owner, new_owner)
                 .await
                 .map_err(repository_error)?;
+            self.journal.replace(owner, new_owner, volume_id);
             if let Some(record) = self.records.write().await.get_mut(volume_id) {
                 record.replace_owner(owner, new_owner);
             }
@@ -618,6 +630,34 @@ impl VolumeManager {
             }
         }
         Ok(())
+    }
+
+    /// Releases the volumes of every owner this node reserved them for that
+    /// is not in `survivors`: sandboxes and builds gone with the last run
+    /// (killed, or never past a pending create). Their writable volumes are
+    /// published first, as a terminal sandbox's are, and marked failed if
+    /// their local backing is gone. Returns the volumes released.
+    pub async fn release_orphaned_owners(&self, survivors: &HashSet<String>) -> usize {
+        let mut released = 0;
+        for (owner, volume_ids) in self.journal.owners() {
+            if survivors.contains(&owner) {
+                continue;
+            }
+            let volume_ids: Vec<String> = volume_ids.into_iter().collect();
+            if let Err(error) = self.recover_and_publish_backings(&owner, &volume_ids).await {
+                warn!(%owner, %error, "failed to publish the volumes of an owner gone with the last run");
+            }
+            match self.replace_owner_for(&owner, None, &volume_ids).await {
+                Ok(()) => {
+                    info!(%owner, volumes = ?volume_ids, "released volumes of an owner gone with the last run");
+                    released += volume_ids.len();
+                }
+                Err(error) => {
+                    warn!(%owner, %error, "failed to release the volumes of an owner gone with the last run")
+                }
+            }
+        }
+        released
     }
 
     /// Keep an incomplete capture unavailable after its sandbox is stopped.
@@ -1002,6 +1042,65 @@ mod tests {
             ..LayerConfig::default()
         });
         std::fs::write(path, serde_json::to_vec(&config).unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_restart_releases_the_reservations_of_owners_gone_with_the_last_run() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = manager_at(temp.path()).await;
+        let parent = published_volume(temp.path(), &manager).await;
+        let child = |name: &str, mode| {
+            let manager = manager.clone();
+            let parent = parent.id.clone();
+            let name = name.to_owned();
+            async move {
+                manager
+                    .create(name, mode, Some(parent), None, 1024)
+                    .await
+                    .unwrap()
+            }
+        };
+        let dead = child("dead", VolumeMode::Exclusive).await;
+        let alive = child("alive", VolumeMode::Exclusive).await;
+        let shared = child("shared", VolumeMode::ReadOnly).await;
+        manager.reserve(&dead.id, "sbx-dead").await.unwrap();
+        manager.reserve(&alive.id, "sbx-alive").await.unwrap();
+        manager.reserve(&shared.id, "sbx-dead").await.unwrap();
+        manager.reserve(&shared.id, "sbx-alive").await.unwrap();
+
+        // The node restarts; only sbx-alive survived.
+        let restarted = manager_at(temp.path()).await;
+        let survivors = std::collections::HashSet::from(["sbx-alive".to_owned()]);
+        assert_eq!(restarted.release_orphaned_owners(&survivors).await, 2);
+        assert_eq!(
+            restarted
+                .get(&dead.id)
+                .await
+                .unwrap()
+                .reserved_by_sandbox_id,
+            None
+        );
+        assert_eq!(
+            restarted
+                .get(&alive.id)
+                .await
+                .unwrap()
+                .reserved_by_sandbox_id
+                .as_deref(),
+            Some("sbx-alive")
+        );
+        assert_eq!(
+            restarted.get(&shared.id).await.unwrap().read_only_mounts,
+            ["sbx-alive"]
+        );
+        // Released owners leave the journal; a second pass has nothing to do.
+        assert_eq!(
+            manager_at(temp.path())
+                .await
+                .release_orphaned_owners(&survivors)
+                .await,
+            0
+        );
     }
 
     #[tokio::test]

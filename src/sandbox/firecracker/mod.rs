@@ -9,6 +9,7 @@ mod connector;
 mod factory;
 mod instance;
 mod mmds;
+mod orphans;
 mod overlaybd_snapshot;
 mod pool;
 mod process_vm_reader;
@@ -23,6 +24,7 @@ pub use config::{
 };
 pub use factory::FirecrackerSandboxFactory;
 pub(super) use instance::FirecrackerInstance;
+pub use orphans::sweep as sweep_orphaned_firecrackers;
 pub(crate) use overlaybd_snapshot::{
     restack_snapshot_overlaybd_device, stage_overlaybd_snapshot_from_live_runtime,
 };

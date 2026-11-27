@@ -8,6 +8,32 @@ use std::{sync::Arc, time::Duration};
 use tracing::warn;
 
 impl ApiImpl {
+    /// Releases the volume reservations this node made for owners gone with
+    /// its last run: every journalled owner that is not a sandbox the
+    /// orchestrator still tracks, nor an image build the build journal still
+    /// has work for (its own cleanup releases those). Call after
+    /// [`Self::recover_image_builds`], before serving. Returns the volumes
+    /// released; releases nothing if either set cannot be listed.
+    pub async fn release_orphaned_volume_reservations(&self) -> Result<usize> {
+        let mut survivors: std::collections::HashSet<String> = self
+            .orchestrator
+            .list_sandbox_ids()
+            .await
+            .context("list sandboxes that survived the restart")?
+            .into_iter()
+            .map(|id| id.to_string())
+            .collect();
+        let journal = self.build_journal().await?;
+        for (key, _) in journal.scan_prefix(b"build/".to_vec()).await? {
+            let id = std::str::from_utf8(&key[6..]).context("invalid build journal key")?;
+            survivors.insert(id.to_owned());
+        }
+        Ok(self
+            .volume_manager
+            .release_orphaned_owners(&survivors)
+            .await)
+    }
+
     /// Recover unfinished builds without allowing one failed entry to block other builds.
     pub async fn recover_image_builds(&self) -> Result<()> {
         let journal = self.build_journal().await?;

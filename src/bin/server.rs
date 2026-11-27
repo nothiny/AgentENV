@@ -95,6 +95,28 @@ async fn main() -> anyhow::Result<()> {
     let overlaybd_p2p =
         OverlaybdP2pRuntime::start_from_app_config(config, Arc::clone(&p2p_transport)).await;
 
+    // Before their namespaces, veths and ublk devices are set up again:
+    // VMs a killed run left behind hold all three.
+    if let Some(work_dir) = &config.firecracker.work_dir {
+        let killed = agentenv::sandbox::sweep_orphaned_firecrackers(work_dir);
+        if killed > 0 {
+            warn!(target: "agentenv", killed, "killed firecracker processes left by an earlier run");
+        }
+    }
+
+    // Containers a killed run left still mount its ublk devices, and the
+    // previous ublk daemon cannot exit until they are gone: clear them before
+    // spawning a new daemon. Container sandboxes do not survive a restart.
+    let container_factory = if config.backend_enabled(SandboxBackendKind::Container) {
+        let container = ContainerSandboxFactory::from_config(config);
+        if let Err(err) = container.reconcile().await {
+            warn!(target: "agentenv", error = %format_args!("{err:#}"), "container reconciliation incomplete");
+        }
+        Some(container)
+    } else {
+        None
+    };
+
     agentenv::setup::ensure_environment(config, overlaybd_p2p.read_facade_address()).await?;
 
     // Initialize the global ublk device manager (spawns daemon if configured).
@@ -117,9 +139,7 @@ async fn main() -> anyhow::Result<()> {
         .then(|| Arc::clone(&p2p_transport));
     let snapshot_manager = Arc::new(SnapshotManager::new(snapshot_p2p_transport)?);
     let cluster_cpu_arc: Arc<RwLock<Option<String>>> = Arc::new(RwLock::new(None));
-    let template_builder = Arc::new(TemplateBuilder::with_cpu_config(Arc::clone(
-        &cluster_cpu_arc,
-    )));
+    let mut template_builder = TemplateBuilder::with_cpu_config(Arc::clone(&cluster_cpu_arc));
     let image_resolver = ImageResolver::new(config).with_repository(snapshot_manager.repository());
     let volume_manager = Arc::new(
         VolumeManager::open_with_repository_and_limits(
@@ -139,13 +159,8 @@ async fn main() -> anyhow::Result<()> {
             FirecrackerSandboxFactory::with_cpu_config(Arc::clone(&cluster_cpu_arc)),
         );
     }
-    if config.backend_enabled(SandboxBackendKind::Container) {
-        let container = ContainerSandboxFactory::from_config(config);
-        // Container sandboxes do not survive a restart; clear what the last
-        // run left before accepting requests.
-        if let Err(err) = container.reconcile().await {
-            warn!(target: "agentenv", error = %format_args!("{err:#}"), "container reconciliation incomplete");
-        }
+    if let Some(container) = container_factory {
+        template_builder = template_builder.with_container_factory(container.clone());
         factory = factory.with(SandboxBackendKind::Container, container);
     }
     info!(target: "agentenv", backends = ?config.enabled_backends, "sandbox backends enabled");
@@ -190,7 +205,7 @@ async fn main() -> anyhow::Result<()> {
     let api_impl = Arc::new(ApiImpl::new(
         Arc::clone(&orchestrator),
         snapshot_manager,
-        template_builder,
+        Arc::new(template_builder),
         Arc::new(image_resolver),
         volume_manager,
         observability,
@@ -199,6 +214,17 @@ async fn main() -> anyhow::Result<()> {
     ));
     if let Err(error) = api_impl.recover_image_builds().await {
         warn!(error = %format_args!("{error:#}"), "build recovery unavailable; will retry after startup");
+    }
+    match api_impl.release_orphaned_volume_reservations().await {
+        Ok(0) => {}
+        Ok(released) => {
+            info!(target: "agentenv", released, "released volume reservations left by the last run")
+        }
+        Err(error) => warn!(
+            target: "agentenv",
+            error = %format_args!("{error:#}"),
+            "volume reservations left by the last run are kept"
+        ),
     }
     let app = server::new(Arc::clone(&api_impl));
     let shutdown_orchestrator = Arc::clone(&orchestrator);

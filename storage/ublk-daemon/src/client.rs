@@ -24,6 +24,12 @@ const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(360);
 /// Timeout for waiting for the daemon to signal readiness.
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long a new daemon waits for the previous one, still listening on the
+/// socket, to stop its devices and exit. After a crash that can take a while
+/// with many devices, or devices still held open.
+const TAKEOVER_TIMEOUT: Duration = Duration::from_secs(120);
+const TAKEOVER_PROGRESS: Duration = Duration::from_secs(10);
+
 /// Timeout for a detached daemon to flush its images and exit.
 const DETACH_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -335,7 +341,9 @@ impl UblkDaemonClient {
     }
 
     async fn wait_for_socket_available(socket_path: &Path) -> Result<()> {
-        let deadline = Instant::now() + READY_TIMEOUT;
+        let started = Instant::now();
+        let deadline = started + TAKEOVER_TIMEOUT;
+        let mut next_progress = started + TAKEOVER_PROGRESS;
 
         loop {
             if !socket_path.exists() {
@@ -343,12 +351,29 @@ impl UblkDaemonClient {
             }
 
             match std::os::unix::net::UnixStream::connect(socket_path) {
-                Ok(_) => {
-                    if Instant::now() >= deadline {
+                Ok(stream) => {
+                    let now = Instant::now();
+                    let holder = nix::sys::socket::getsockopt(
+                        &stream,
+                        nix::sys::socket::sockopt::PeerCredentials,
+                    )
+                    .map(|cred| cred.pid().to_string())
+                    .unwrap_or_else(|_| "unknown".to_owned());
+                    if now >= deadline {
                         bail!(
-                            "daemon socket {} is still in use after {READY_TIMEOUT:?}",
+                            "daemon socket {} is still served by pid {holder} after {TAKEOVER_TIMEOUT:?}: \
+                             the previous ublk daemon has not finished stopping its devices",
                             socket_path.display()
                         );
+                    }
+                    if now >= next_progress {
+                        tracing::warn!(
+                            socket = %socket_path.display(),
+                            pid = %holder,
+                            waited_secs = started.elapsed().as_secs(),
+                            "waiting for the previous ublk daemon to stop its devices and exit"
+                        );
+                        next_progress = now + TAKEOVER_PROGRESS;
                     }
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }

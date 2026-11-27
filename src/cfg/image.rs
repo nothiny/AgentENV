@@ -44,6 +44,21 @@ pub struct ImageResolverConfig {
     /// `registry.example.com/team/`.
     #[config(default = [])]
     pub try_referrers_overlaybd_prefixes: Vec<String>,
+    /// Seconds one regctl call for metadata (a manifest, an index, the
+    /// referrers) may take before it is killed and retried, and a background
+    /// image copy may go without progress. A registry that stops answering
+    /// would otherwise hang the request and leave regctl running.
+    #[config(default = 60u64)]
+    pub regctl_timeout_secs: u64,
+    /// Seconds one blob transfer through regctl (an image export) may take.
+    #[config(default = 1800u64)]
+    pub regctl_blob_timeout_secs: u64,
+    /// Seconds a fetched manifest is reused for the same image reference
+    /// (concurrent resolutions of one reference always share one fetch), so
+    /// a burst of creates does not query the registry once each. A tag moved
+    /// within this window resolves to its previous digest. 0 disables reuse.
+    #[config(default = 30u64)]
+    pub manifest_cache_secs: u64,
 }
 
 #[derive(Debug, Config, Clone)]

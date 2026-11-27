@@ -209,7 +209,8 @@ func summarizeScheduleHint(hint *schedulerv1.ScheduleRequestHint) string {
 		c := k.NewColdSandbox
 		return fmt.Sprintf("new_cold_sandbox cpu=%d memory_mb=%d images=%v", c.GetCpuCount(), c.GetMemoryMb(), c.GetImages())
 	case *schedulerv1.ScheduleRequestHint_NewSandbox:
-		return "new_sandbox"
+		n := k.NewSandbox
+		return fmt.Sprintf("new_sandbox template=%s backend=%s", n.GetTemplateId(), n.GetBackend())
 	default:
 		return "none"
 	}

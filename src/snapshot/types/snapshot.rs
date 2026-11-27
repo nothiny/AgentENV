@@ -335,6 +335,12 @@ impl StartupCommand {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CommittedSnapshot {
+    /// The sandbox backend that captured it (its manifest's `backend`),
+    /// which launches need: schedulers route by it, and a node without it
+    /// refuses the launch before fetching anything. `None` on records
+    /// committed before it was kept; their manifest still names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
     pub context: CommandContext,
     pub startup: Option<StartupCommand>,
     pub runtime_versions: SnapshotRuntimeVersions,
@@ -367,6 +373,7 @@ pub struct CommittedSnapshot {
 impl CommittedSnapshot {
     pub fn mock() -> Self {
         Self {
+            backend: Some(crate::snapshot::FIRECRACKER_BACKEND.to_owned()),
             context: CommandContext::default(),
             startup: None,
             runtime_versions: SnapshotRuntimeVersions {
@@ -403,6 +410,12 @@ pub struct SnapshotRecord {
 }
 
 impl SnapshotRecord {
+    /// The backend that captured it, once it is committed; `None` before,
+    /// or for a backend this build does not know.
+    pub fn backend(&self) -> Option<crate::types::SandboxBackendKind> {
+        self.committed.as_ref()?.backend.as_deref()?.parse().ok()
+    }
+
     pub fn template_waiting(
         id: SnapshotId,
         alias: Option<SnapshotAlias>,
@@ -613,6 +626,14 @@ impl RunnableSnapshot {
         }
     }
 
+    /// A runnable snapshot a container captured.
+    #[cfg(test)]
+    pub(crate) fn from_test_container_manifest(record: SnapshotRecord) -> Self {
+        let mut snapshot = Self::from_test_manifest(record, Vec::new());
+        snapshot.manifest.backend = crate::snapshot::CONTAINER_BACKEND.to_owned();
+        snapshot
+    }
+
     #[cfg(test)]
     pub(crate) fn from_test_legacy_manifest(
         record: SnapshotRecord,
@@ -646,6 +667,23 @@ impl fmt::Debug for RunnableSnapshot {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_record_names_the_backend_that_captured_it() {
+        let mut committed = CommittedSnapshot::mock();
+        committed.backend = Some(crate::snapshot::CONTAINER_BACKEND.to_owned());
+        let record = SnapshotRecord::mock_ready(committed.clone());
+        assert_eq!(
+            record.backend(),
+            Some(crate::types::SandboxBackendKind::Container)
+        );
+        // Records committed before it was kept do not say.
+        let mut json = serde_json::to_value(&committed).unwrap();
+        json.as_object_mut().unwrap().remove("backend");
+        let old: CommittedSnapshot = serde_json::from_value(json).unwrap();
+        assert_eq!(old.backend, None);
+        assert_eq!(SnapshotRecord::mock_ready(old).backend(), None);
+    }
     use crate::types::VolumeMode;
 
     use super::{

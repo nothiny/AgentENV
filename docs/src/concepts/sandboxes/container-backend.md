@@ -1,0 +1,80 @@
+# Container Backend
+
+A node runs sandboxes on Firecracker microVMs, on OCI containers, or on both
+(`enabled_backends`). A container sandbox uses the same OverlayBD rootfs,
+tools drive, envd, network slot and volumes as a microVM, under an OCI
+runtime (`runc` or `crun`; `runsc` without checkpoint support). Create one
+with `"backend": "container"` on `POST /sandboxes-cold`; requests that name
+no backend use Firecracker.
+
+## Capabilities
+
+| | Firecracker | Container |
+|---|---|---|
+| Cold start, exec, files, proxy, egress rules, volumes, attached drives | yes | yes |
+| Publish the rootfs as an image (`POST /sandboxes/{id}/images`) | yes | yes |
+| Filesystem fork | yes | yes |
+| Pause and resume, full fork, memory snapshots and launches from them | yes | with CRIU (`runc`/`crun`) |
+| Template builds with steps | yes | yes, with CRIU |
+| Dockerfile (BuildKit) and image-only builds | yes | no (Firecracker builders) |
+| `extraBootArgs`, `customExtensionParams` | yes | no (VM and MMDS features) |
+
+A container node that cannot checkpoint (no CRIU, or `runsc`) deletes
+container sandboxes on timeout instead of pausing them, and refuses fork,
+snapshot and template builds with `400`.
+
+## Snapshots do not cross backends
+
+A memory snapshot holds its backend's state: a Firecracker snapshot a VM's
+memory, a container snapshot CRIU's process dump. A template or snapshot
+launches only on a node that runs the backend that captured it, and a
+container snapshot only under the same OCI runtime. A node without that
+backend answers `400` with reason `backend_not_enabled`, before fetching
+anything. The filesystem-only form that moves between backends is an image
+(`POST /sandboxes/{id}/images`, then `"image": "aenv/<name>"` on a cold create).
+
+In a multi-node cluster the template records its backend (`backend` on
+`GET /templates/{id}` and `GET /snapshots/{id}`), and the gateway routes each
+launch to a node that runs it.
+
+## What a restore does not keep
+
+Pause and resume, full fork and launches from a container snapshot restore
+the processes with CRIU:
+
+- **TCP connections come back closed.** Established connections are saved
+  so the dump succeeds, and are closed on restore; a process sees a reset on
+  its next use and has to reconnect. Listening sockets are restored.
+- **A server crash during a resume loses the checkpoint.** A sandbox whose
+  resume was in progress when the server died is removed at the next start,
+  with its dump (as on Firecracker). A resume that fails normally leaves the
+  sandbox paused and can be retried.
+- Each fork child and each launch gets its own identity: sandbox ID, access
+  token (handed to the restored envd), network slot, cgroup, rootfs upper and
+  volume copies.
+
+## Isolation
+
+Container sandboxes share the host kernel. They run with a reduced capability
+set, seccomp, their own namespaces and cgroup limits, which is weaker
+isolation than a microVM. Run untrusted code on Firecracker, or on container
+nodes only within one trust domain.
+
+## Shared memory pages (prototype)
+
+With `container.shared_pages = true` and a CRIU built with
+`images/criu`'s patch (`container.criu_path`), sandboxes launched from one
+container snapshot map the snapshot's memory copy-on-write from the node's
+unpacked dump instead of copying it, so they share its pages and copy a page
+only when they write it. It is off by default, and:
+
+- such a sandbox cannot be snapshotted, forked or paused, and is deleted on
+  timeout (`autoPause: true` is refused);
+- after `MADV_DONTNEED` a shared page reads the snapshot's contents back, not
+  zeros, which some allocators (jemalloc's forced purge) do not expect;
+- a process with children in the snapshot restores the memory they inherited
+  by copying.
+
+See the [configuration reference](../../configuration/reference.md) for the
+container keys (`runtime`, `restore_concurrency`, `dump_cache_mb`,
+`pre_dump_min_mb`, `dump_compression`, `shared_pages`, `criu_path`).

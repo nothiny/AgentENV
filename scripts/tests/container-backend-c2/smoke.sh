@@ -101,12 +101,13 @@ rm -f /tmp/c2-download.bin
 "$AENV" download "$ID" /tmp/c2-upload.bin /tmp/c2-download.bin >/dev/null 2>&1
 check "upload/download round trip (1 MiB)" cmp -s /tmp/c2-upload.bin /tmp/c2-download.bin
 
-# --- unsupported operations leave the sandbox running -------------------------
+# --- a memory snapshot leaves the sandbox running ------------------------------
 call POST "/sandboxes/$ID/snapshots" '{}'
-check "memory snapshot rejected with 400 unsupported_capability" \
-    test "$STATUS/$(jq -r .reason <<<"$BODY_OUT")" = "400/unsupported_capability"
+SNAP=$(jq -r '.snapshotID // empty' <<<"$BODY_OUT")
+check "memory snapshot of a container (HTTP $STATUS)" test "$STATUS" = 201 -a -n "$SNAP"
 OUT=$("$AENV" exec "$ID" -- echo still-running 2>&1)
-check "sandbox still serves exec after rejected snapshot" grep -qx still-running <<<"$OUT"
+check "sandbox still serves exec after the snapshot" grep -qx still-running <<<"$OUT"
+[ -n "$SNAP" ] && call DELETE "/snapshots/$SNAP"
 
 # --- delete ------------------------------------------------------------------
 call DELETE "/sandboxes/$ID"
