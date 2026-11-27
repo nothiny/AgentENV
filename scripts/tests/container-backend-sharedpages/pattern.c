@@ -4,10 +4,13 @@
 //   SIGUSR2  write every 10th page      -> "<label> wrote N"
 //   SIGHUP   write every page           -> "<label> wrote N"
 //   SIGALRM  write page 1, MADV_DONTNEED it, read it back
-//            -> "<label> dontneed zero|snapshot|other"
+//            -> "<label> dontneed zero|snapshot|other", or
+//               "<label> dontneed refused <errno>" if madvise failed and
+//               the page kept what was written
 // The label comes from DIR/label at each signal; lines are appended to
 // DIR/log. The first line is "ready <pid>".
 #define _GNU_SOURCE
+#include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdint.h>
@@ -84,7 +87,11 @@ int main(int argc, char **argv) {
         case SIGALRM: {
             uint64_t *page = mem + 512;
             page[0] = 0x1234;
-            madvise(page, 4096, MADV_DONTNEED);
+            if (madvise(page, 4096, MADV_DONTNEED)) {
+                long err = errno;
+                log_line(page[0] == 0x1234 ? "dontneed refused" : "dontneed other", err);
+                break;
+            }
             const char *what = page[0] == 0 ? "dontneed zero"
                                : page[0] == expected(1, 0) ? "dontneed snapshot"
                                                            : "dontneed other";

@@ -11,7 +11,8 @@
 //! paused one. Restores only read the dump and write their logs into their
 //! own work directories, so children can restore it concurrently or one after
 //! another; the dump is removed when the capture is dropped. Each child holds
-//! its own references to the sealed rootfs layers.
+//! its own references to the sealed rootfs layers. With shared pages, each
+//! child maps the dump through its own hard-linked copy in the dump cache.
 //!
 //! A restored envd still holds the source's access token. A child of a
 //! secure sandbox therefore names its own token's hash in its auth directory
@@ -183,6 +184,9 @@ impl ContainerForkCapture {
         });
         child.auth_mount = self.auth_mount;
         child.new_identity = true;
+        // Children map the capture's pages, sharing them, and their own
+        // dumps build on it (see `chain`).
+        child.shared_pages = crate::types::container_shared_pages();
         Ok(child)
     }
 

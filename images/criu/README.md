@@ -1,10 +1,19 @@
 # Patched CRIU for shared-pages restore (prototype)
 
-`patches/0001-restore-share-pages.patch` adds `--share-pages` (also
-`share-pages` in a CRIU config file) to CRIU 4.1.1. With it, a restore maps
-the private memory it would copy `MAP_PRIVATE` from the dump's page images.
-Restores of one dump then share its page cache, and a page is copied only
-when a process writes it. Without the option, CRIU behaves as before.
+`patches/0001-restore-share-pages.patch` adds to CRIU 4.1.1 (each option
+also works in a CRIU config file):
+
+- `--share-pages`: a restore maps the private memory it would copy
+  `MAP_PRIVATE` from the dump's page images. Restores of one dump then share
+  its page cache, and a page is copied only when a process writes it.
+- `--share-pages-guard`: with `--share-pages`, `madvise(MADV_DONTNEED)` on
+  mapped memory fails with `EINVAL` (see below).
+- `--share-pages-min-vma <pages>`: with `--share-pages`, only VMAs of at
+  least this many pages are mapped.
+- `--share-images-root <dir>`: a dump writes memory mapped from page images
+  under `dir` as anonymous memory, building on its parent (see below).
+
+Without them, CRIU behaves as before.
 
 The container backend uses it when `container.shared_pages = true` and
 `container.criu_path` names the patched binary (see the configuration
@@ -19,15 +28,65 @@ Runs shorter than 64 pages, `MAP_GROWSDOWN`, hugetlb, AIO-ring and shadow-stack 
   - The VMA is then several kernel VMAs (anonymous gaps and mapped runs), marked `VMA_SHARE_SPLIT`. The runs are passed to the restorer, which moves such a VMA piece by piece through a temporary area instead of with one `mremap`.
   - This happens only in tasks with no children to restore. A child that inherits a premapped VMA drops the pages it lacked with `MADV_DONTNEED`, and on a file mapping that would read the parent's data back instead of zeros.
 
-## Semantics that change
+## Dumping a restored process again (`--share-images-root`)
 
-- After `MADV_DONTNEED`, a shared mapping reads the dump's data again, not
-  zeros. glibc malloc and the Go runtime don't depend on zeros there; jemalloc's
-  forced purge does.
+A process restored with `--share-pages` has private file mappings of the
+dump's images, which the container cannot even see. With
+`--share-images-root`, a dump treats each private mapping of a `pages-*.img`
+under that directory as the anonymous memory it was:
+
+- The VMA is dumped as `MAP_PRIVATE | MAP_ANONYMOUS`, with no file.
+- A page copied on write (present, not a file page) or swapped is written.
+- Any other page still reads the image's data. It is left as a hole in the
+  parent (`--prev-images-dir`) only if the parent's pagemap for that process
+  resolves the address to the same image file (by inode or path) at the same
+  offset. Otherwise it is dumped. That covers a process forked after the
+  restore, a reused pid, and a parent that is another dump.
+- Soft-dirty tracking is not used for this: a restore keys the parent's pages
+  by pid alone. With the option, other memory is dumped in full.
+
+A dump then holds only the pages written since the restore. A restore of it
+maps the pages that remain in the parent chain from the parent's images, so
+dumps chain: a sandbox can be paused, forked and snapshotted, each time
+building on the dump it was restored from.
+
+## `MADV_DONTNEED` (`--share-pages-guard`)
+
+On a private file mapping, `MADV_DONTNEED` drops the pages, and they read
+the file again, not zeros as on anonymous memory. A program that frees
+memory that way and counts on zeros afterwards (jemalloc's forced purge, some
+GCs) would see the dump's data.
+
+With `--share-pages-guard`, the restorer installs a seccomp filter on every
+thread of each task with mapped memory, before the dumped filters are
+restored. It makes `madvise` with `MADV_DONTNEED` or `MADV_DONTNEED_LOCKED`
+fail with `EINVAL` when the address falls in one of the task's mapped VMAs (at
+most 64 ranges; more are merged). The program sees the advice refused, and
+its memory stays as it was:
+
+- jemalloc treats the extent as not purged;
+- glibc and the Go runtime ignore the result.
+
+`MADV_FREE` and `MADV_REMOVE` already fail on private file mappings.
+
+Limits:
+
+- A call that starts before a mapped VMA and runs into it is not caught.
+- A task in seccomp strict mode gets no guard.
+- The filter is x86-64 only.
+
+The filter starts with a mark (`ja 0; ld #0x41454e56`). A dump leaves marked
+filters out, so they don't pile up: each restore installs its own.
+
+`scripts/tests/container-backend-sharedpages/uffd-compare.sh` compares these
+modes with CRIU's userfaultfd restore (`--lazy-pages`), which gets
+`MADV_DONTNEED` right by copying every page.
+
+## Other semantics that change
+
 - `/proc/<pid>/maps` shows the image file for shared regions.
-- A process restored this way can't be dumped again on its own: its dump would
-  name the node's cached image files. The server refuses snapshot, fork and
-  pause of such sandboxes.
+- A process with a seccomp filter shows one more (`Seccomp_filters` in
+  `/proc/<pid>/status`).
 
 ## Build
 
@@ -49,4 +108,11 @@ version and the build image.
   - a read-write-execute mapping;
   - two adjacent VMAs;
   - a VMA with holes and pages dirtied after the pre-dump.
+
+  It also runs a PID namespace through three generations of dump and
+  `--share-pages` restore with `--share-images-root`. It checks:
+  - what each dump holds;
+  - a process forked after a restore;
+  - every page's contents;
+  - the guard.
 - `sharedpages.sh` in the same directory runs it through the server.

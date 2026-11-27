@@ -13,6 +13,14 @@
 # (file-backed Rss of the restored processes after they read it all).
 # Each case runs with a plain dump and with a pre-dump parent (the
 # restorer's mapping path and the premapped path).
+#   chain  a PID namespace dumped, restored shared, changed and dumped
+#          again three generations deep, as the server pauses, forks and
+#          snapshots a shared sandbox: each dump with --share-images-root
+#          holds only the pages written since its parent (a process forked
+#          after a restore has no parent pages: all of its own), every
+#          restore maps the chain into processes without children, and
+#          the MADV_DONTNEED guard fails on shared memory, leaves private
+#          memory alone and does not pile up across generations.
 #
 #   docker exec yzd-aenv-ct-dev bash /src/scripts/tests/container-backend-sharedpages/criu.sh
 # SHARED_CRIU (default /state/criu-shared/criu).
@@ -137,6 +145,128 @@ run_case() { # case mode count min-shared-MiB
     kill -9 "${restored[@]}" "$leader" $(pgrep -P "$leader") 2>/dev/null
 }
 
+
+# Pages dumped and pages left in the parent by converted VMAs of host pid
+# $2, from dump log $1.
+share_pages_of() { # log pid -> "dumped parent"
+    awk -v pid="$2" '
+        /Dumping pages \(type: [0-9]+ pid: [0-9]+\)/ { match($0, /pid: [0-9]+/); cur = substr($0, RSTART + 5, RLENGTH - 5) }
+        cur == pid && /share-pages: .* pages dumped, [0-9]+ in the parent/ {
+            for (i = 1; i <= NF; i++) { if ($i == "pages" && $(i+1) == "dumped,") d += $(i-1); if ($i == "in" && $(i+1) == "the") h += $(i-1) }
+        }
+        END { print d + 0, h + 0 }' "$1"
+}
+# The process in pid namespace of $1 whose namespace pid is $2.
+ns_pid() { # init-host-pid nspid
+    local ns p
+    ns=$(readlink "/proc/$1/ns/pid") || return
+    for p in $(pgrep -x criucase); do
+        [ "$(readlink /proc/$p/ns/pid)" = "$ns" ] || continue
+        [ "$(awk '/^NSpid:/{print $NF}' /proc/$p/status)" = "$2" ] && echo "$p"
+    done
+}
+chain_restore() { # gen -> sets INIT
+    local g=$1 d=$WORK/chain
+    rm -f "$d/g$g.pid"
+    "$CRIU" restore -D "$d/g$g" -d --share-pages --share-pages-guard --pidfile "$d/g$g.pid" \
+        -o restore.log -v4 </dev/null >/dev/null 2>&1 || return 1
+    INIT=$(cat "$d/g$g.pid")
+    PIDS+=("$INIT")
+}
+chain_dump() { # gen parent-gen|-
+    local g=$1 parent=$2 d=$WORK/chain
+    local args=(-t "$INIT" -D "$d/g$g" --share-images-root "$WORK" -o dump.log -v4)
+    [ "$parent" != - ] && args+=(--prev-images-dir "../g$parent" --track-mem)
+    mkdir -p "$d/g$g"
+    "$CRIU" dump "${args[@]}" </dev/null >/dev/null 2>&1
+}
+run_chain() {
+    local d=$WORK/chain
+    mkdir -p "$d"
+    unshare --pid --fork setsid "$WORK/criucase" chain "$d" </dev/null >/dev/null 2>&1 &
+    PIDS+=("$!")
+    wait_ready "$d" 1 || { fail "chain: the case started"; return; }
+    INIT=$(pgrep -P "$!" -x criucase)
+    PIDS+=("$INIT")
+    chain_dump 0 - || { fail "chain: dump 0 ($(grep -m1 Error "$d/g0/dump.log"))"; return; }
+    chain_restore 0 || { fail "chain: restore 0 ($(grep -m1 Error "$d/g0/restore.log"))"; return; }
+
+    # Generation 1: rewrite, and fork a kid the parent dump never had.
+    : > "$d/log"
+    kill -USR2 "$INIT"
+    for _ in $(seq 1 100); do [ "$(count ' rewrote 1' "$d/log")" -ge 1 ] && break; sleep 0.1; done
+    kill -WINCH "$INIT"
+    wait_ready "$d" 1 || { fail "chain: the kid started"; return; }
+    local kid
+    kid=$(ns_pid "$INIT" 2)
+    ask_all "$d" "$INIT" "$kid"
+    chain_dump 1 0 || { fail "chain: dump 1 ($(grep -m1 Error "$d/g1/dump.log"))"; return; }
+    local init_pages kid_pages
+    init_pages=$(share_pages_of "$d/g1/dump.log" "$INIT")
+    kid_pages=$(share_pages_of "$d/g1/dump.log" "$kid")
+    # 16384 pages; generation 1 rewrote 328 of them.
+    set -- $init_pages
+    if [ "$1" -le 400 ] && [ "$2" -ge 15900 ]; then
+        pass "chain: dump 1 holds the init's written pages only ($1 dumped, $2 left in the parent)"
+    else
+        fail "chain: dump 1 of the init: $1 dumped, $2 left in the parent (want <= 400 and >= 15900)"
+    fi
+    set -- $kid_pages
+    if [ "$1" -ge 16384 ] && [ "$2" = 0 ]; then
+        pass "chain: the kid forked after the restore is dumped whole ($1 pages, $2 in the parent)"
+    else
+        fail "chain: the kid forked after the restore: $1 dumped, $2 in the parent (want all dumped)"
+    fi
+
+    # Generation 2, from the chain g1 -> g0. The init now has a child, so
+    # its memory is restored by copying (see images/criu/README.md); the
+    # kid's is mapped.
+    chain_restore 1 || { fail "chain: restore 1 ($(grep -m1 Error "$d/g1/restore.log"))"; return; }
+    kid=$(ns_pid "$INIT" 2)
+    PIDS+=("$kid")
+    : > "$d/log"
+    ask_all "$d" "$INIT" "$kid"
+    local ok1 shared1
+    ok1=$(count ' ok ' "$d/log")
+    shared1=$(dump_backed_mib "$kid")
+    kill -USR2 "$INIT"
+    for _ in $(seq 1 100); do [ "$(count ' rewrote 2' "$d/log")" -ge 1 ] && break; sleep 0.1; done
+    chain_dump 2 1 || { fail "chain: dump 2 ($(grep -m1 Error "$d/g2/dump.log"))"; return; }
+    kid_pages=$(share_pages_of "$d/g2/dump.log" "$kid")
+    chain_restore 2 || { fail "chain: restore 2 ($(grep -m1 Error "$d/g2/restore.log"))"; return; }
+    kid=$(ns_pid "$INIT" 2)
+    PIDS+=("$kid")
+    : > "$d/log"
+    ask_all "$d" "$INIT" "$kid"
+    local ok2 shared2
+    ok2=$(count ' ok ' "$d/log")
+    shared2=$(dump_backed_mib "$kid")
+    if [ "$ok1" = 2 ] && [ "$ok2" = 2 ] && [ "$shared1" -ge 60 ] && [ "$shared2" -ge 60 ]; then
+        pass "chain: restores of g1 and g2 read every page as written; the kid maps $shared1 and $shared2 MiB from the chain"
+    else
+        fail "chain: restores of g1/g2: $ok1/$ok2 ok of 2, the kid maps $shared1/$shared2 MiB from the chain (at least 60)"
+    fi
+    set -- $kid_pages
+    if [ "$1" -le 50 ] && [ "$2" -ge 16300 ]; then
+        pass "chain: dump 2 holds only what the kid changed since g1 ($1 dumped, $2 left in the parent)"
+    else
+        fail "chain: dump 2 of the kid: $1 dumped, $2 left in the parent (want <= 50 and >= 16300)"
+    fi
+
+    # The guard: shared memory refuses MADV_DONTNEED, private memory zeroes.
+    : > "$d/log"
+    kill -ALRM "$kid"
+    for _ in $(seq 1 100); do [ "$(count 'anon-' "$d/log")" -ge 1 ] && break; sleep 0.1; done
+    local filters
+    filters=$(awk '/^Seccomp_filters:/{print $2}' "/proc/$kid/status")
+    if grep -q '^kid guard-intact 22$' "$d/log" && grep -q '^kid anon-zero ' "$d/log" && [ "$filters" = 1 ]; then
+        pass "chain: MADV_DONTNEED fails with EINVAL on shared memory and zeroes private memory ($filters seccomp filters)"
+    else
+        fail "chain: guard: $(tr '\n' ';' < "$d/log") $filters seccomp filters"
+    fi
+    kill -9 "$INIT" 2>/dev/null
+}
+
 "$CRIU" check --share-pages >/dev/null 2>&1 && pass "$CRIU shares pages" || fail "$CRIU shares pages"
 for mode in plain predump; do
     # A child that inherited a mapping is restored by copying: correctness only.
@@ -145,7 +275,8 @@ for mode in plain predump; do
     run_case adjacent "$mode" 1 90
     run_case holes "$mode" 1 55
 done
-# The check of the binary and four cases in two modes.
-[ "$REPORTED" = 9 ] || fail "only $REPORTED of 9 checks reported"
+run_chain
+# The check of the binary, four cases in two modes, and five chain checks.
+[ "$REPORTED" = 14 ] || fail "only $REPORTED of 14 checks reported"
 echo
 if [ "$FAILURES" -eq 0 ]; then echo "criu share-pages: all checks passed"; else echo "criu share-pages: $FAILURES check(s) failed"; exit 1; fi

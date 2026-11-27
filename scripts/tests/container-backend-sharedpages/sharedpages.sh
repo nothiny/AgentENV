@@ -1,7 +1,8 @@
 #!/bin/bash
 # Shared-pages restore (container.shared_pages, a CRIU built by
 # images/criu/build.sh): launches of one container snapshot map its dump's
-# memory copy-on-write instead of copying it.
+# memory copy-on-write instead of copying it, and such sandboxes can be
+# paused, forked and snapshotted again, each dump holding only what changed.
 #
 # A source holds SHARED_MIB (default 1024) MiB of a known pattern
 # (pattern.c) and is snapshotted. Then SHARED_COUNT (default 8) sandboxes
@@ -12,10 +13,17 @@
 #   - memory added to this container's cgroup per launch: idle, after a
 #     full read, after writing 10%, after writing everything;
 #   - launch latency;
-#   - MADV_DONTNEED then read: zero on a copy, the snapshot's data on a
-#     shared mapping (the documented difference);
-#   - with shared pages on: a launch cannot be snapshotted, forked or
-#     paused, and autoPause is refused.
+#   - MADV_DONTNEED: zero on a copy; refused with EINVAL on a shared
+#     mapping (container.shared_pages_discard = "fail");
+#   - with shared pages on, branching from a launch L that wrote 10%:
+#       pause L (the dump holds about what L wrote), resume it (shared);
+#       fork L into 2, fork one child into 2 more (dumps build on their
+#       parents), a grandchild's writes stay its own;
+#       snapshot the other child, launch it here, and after a restart
+#       (the dump cache is gone) launch it again;
+#       pause a child, restart, resume it;
+#       autoPause launches are accepted;
+#     every sandbox reads the pattern as L left it.
 #
 # Run as root inside the dev container after building the server, ublk
 # daemon and CLI, and the patched CRIU:
@@ -202,10 +210,99 @@ run_mode() { # on|off
     echo "      $mode: per launch, full read:   $(per_launch "$m0" "$m2")"
     echo "      $mode: per launch, 10% written: $(per_launch "$m0" "$m3")"
     echo "      $mode: per launch, all written: $(per_launch "$m0" "$m4")"
-    local expect=zero
-    [ "$mode" = on ] && expect=snapshot
-    check "$mode: MADV_DONTNEED then read gives $expect" \
-        test "$(ask "${KIDS[1]}" "$mode-dontneed" ALRM | cut -d' ' -f2)" = "$expect"
+    local expect="zero 0"
+    [ "$mode" = on ] && expect="refused 22"
+    check "$mode: MADV_DONTNEED gives $expect" \
+        test "$(ask "${KIDS[1]}" "$mode-dontneed" ALRM | cut -d' ' -f2-3)" = "$expect"
+}
+
+ARTIFACTS=$AENV_HOME_PATH/persisted-sandboxes/artifacts
+# Pages 10% writes change (pattern.c writes every 10th page).
+WRITTEN=$(( ((MIB << 8) + 9) / 10 ))
+# What a sandbox that has L's 10% writes answers to a verify.
+as_l() { test "$(ask "$1" "$2" USR1 | cut -d' ' -f1-3)" = "verify bad $WRITTEN"; }
+# MiB of a sandbox's paused dump itself, without the parent it links.
+pause_dump_mib() {
+    find "$ARTIFACTS/$1" -path '*/criu/pages-*.img' -printf '%s\n' 2>/dev/null |
+        awk '{s += $1} END {print int(s / 1048576)}'
+}
+launch() { # template -> ID
+    call POST /sandboxes "{\"templateID\":\"$1\",\"timeout\":900,\"secure\":true}"
+    ID=$(jq -r '.sandboxID // empty' <<<"$BODY_OUT")
+    [ "$STATUS" = 201 ] && [ -n "$ID" ]
+}
+fork() { # id count -> FORKED
+    call POST "/sandboxes/$1/fork" "{\"count\":$2,\"mode\":\"full\"}"
+    mapfile -t FORKED < <(jq -r 'arrays | .[] | .sandbox.sandboxID // empty' <<<"$BODY_OUT")
+    [ "${#FORKED[@]}" = "$2" ]
+}
+resume() { call POST "/sandboxes/$1/resume" '{"timeout":900}'; [ "${STATUS:0:1}" = 2 ]; }
+state_of() { call GET "/sandboxes/$1"; jq -r '.state // empty' <<<"$BODY_OUT"; }
+
+# Pause, fork and snapshot of sandboxes whose memory maps a dump, from one
+# launch L down two levels. Needs the server with shared pages on.
+branching() {
+    local L C1 C2 G1 G2 S2 R1 n
+    launch "$SNAPSHOT"
+    L=$ID
+    check "branch: launch L (HTTP $STATUS)" test -n "$L"
+    check "branch: L writes 10%" test "$(ask "$L" b-write USR2 | cut -d' ' -f1)" = wrote
+    check "branch: L reads its writes" as_l "$L" b-l
+
+    call POST "/sandboxes/$L/pause"
+    check "branch: pause L (HTTP $STATUS)" test "${STATUS:0:1}" = 2
+    n=$(pause_dump_mib "$L")
+    check "branch: L's pause dump holds about what L wrote ($n MiB of $MIB)" test "$n" -lt $((MIB / 2))
+    resume "$L"
+    check "branch: resume L (HTTP $STATUS)" test "${STATUS:0:1}" = 2
+    check "branch: L reads as before the pause" as_l "$L" b-l-resumed
+    check "branch: L maps its dump again" test "$(ready_field "$L" shared_pages)" = true
+
+    fork "$L" 2
+    check "branch: fork L into 2 (HTTP $STATUS)" test "${#FORKED[@]}" = 2
+    C1=${FORKED[0]} C2=${FORKED[1]}
+    fork "$C1" 2
+    check "branch: fork a child into 2 more (HTTP $STATUS)" test "${#FORKED[@]}" = 2
+    G1=${FORKED[0]} G2=${FORKED[1]}
+    n=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG" | grep 'container captured for a full fork' | grep -c 'shared_parent=true')
+    check "branch: both fork dumps build on their parents ($n)" test "$n" -ge 2
+    n=0
+    for id in "$C1" "$C2" "$G1" "$G2"; do
+        as_l "$id" "b-$id" && [ "$(ready_field "$id" shared_pages)" = true ] && n=$((n + 1))
+    done
+    check "branch: children and grandchildren read L's memory, mapped ($n of 4)" test "$n" = 4
+    check "branch: a grandchild writes everything" test "$(ask "$G1" b-g1-write HUP | cut -d' ' -f1)" = wrote
+    check "branch: its sibling and parent are unaffected" eval 'as_l "$G2" b-g2-after && as_l "$C1" b-c1-after'
+    check "branch: a grandchild's MADV_DONTNEED is refused" \
+        test "$(ask "$G2" b-g2-dontneed ALRM | cut -d' ' -f2-3)" = "refused 22"
+
+    call POST "/sandboxes/$C2/snapshots" '{"name":"of-a-shared-child"}'
+    S2=$(jq -r '.snapshotID // empty' <<<"$BODY_OUT")
+    check "branch: snapshot a child (HTTP $STATUS)" test "$STATUS" = 201 -a -n "$S2"
+    launch "$S2"
+    R1=$ID
+    check "branch: a launch of it reads L's memory" eval 'test -n "$R1" && as_l "$R1" b-r1'
+    call DELETE "/sandboxes/$R1"
+    call POST "/sandboxes/$C1/pause"
+    check "branch: pause a child before a restart (HTTP $STATUS)" test "${STATUS:0:1}" = 2
+    for id in "$L" "$C2" "$G1" "$G2"; do call DELETE "/sandboxes/$id"; done
+
+    stop_server
+    start_server true
+    launch "$S2"
+    R1=$ID
+    check "branch: after a restart, a launch unpacks the chain and reads L's memory" \
+        eval 'test -n "$R1" && as_l "$R1" b-r1-restart'
+    call DELETE "/sandboxes/$R1"
+    resume "$C1"
+    check "branch: after a restart, the paused child resumes (HTTP $STATUS)" test "${STATUS:0:1}" = 2
+    check "branch: and reads L's memory" as_l "$C1" b-c1-restart
+    call DELETE "/sandboxes/$C1"
+    call POST /sandboxes "{\"templateID\":\"$SNAPSHOT\",\"timeout\":900,\"autoPause\":true}"
+    check "branch: a launch asking for autoPause is accepted (HTTP $STATUS)" test "$STATUS" = 201
+    call DELETE "/sandboxes/$(jq -r '.sandboxID // empty' <<<"$BODY_OUT")"
+    call DELETE "/snapshots/$S2"
+    check "branch: delete the child's snapshot (HTTP $STATUS)" test "$STATUS" = 204
 }
 
 : > "$LOG"
@@ -225,17 +322,10 @@ SNAPSHOT=$(jq -r '.snapshotID // empty' <<<"$BODY_OUT")
 check "snapshot the source (HTTP $STATUS)" test "$STATUS" = 201 -a -n "$SNAPSHOT"
 
 run_mode on
-call POST "/sandboxes/${KIDS[0]}/snapshots" '{"name":"of-a-shared-launch"}'
-check "on: a launch cannot be snapshotted (HTTP $STATUS)" test "$STATUS" = 400
-call POST "/sandboxes/${KIDS[0]}/fork" '{"count":1,"mode":"full"}'
-check "on: nor fully forked (HTTP $STATUS)" test "$STATUS" = 400
-call POST "/sandboxes/${KIDS[0]}/pause"
-check "on: nor paused (HTTP $STATUS)" test "${STATUS:0:1}" != 2
-call POST /sandboxes "{\"templateID\":\"$SNAPSHOT\",\"timeout\":900,\"autoPause\":true}"
-check "on: a launch asking for autoPause is refused (HTTP $STATUS)" test "$STATUS" = 400
 check "on: the source's MADV_DONTNEED reads zero" test "$(ask "$S" src-dontneed ALRM | cut -d' ' -f2)" = zero
 for id in "${KIDS[@]}"; do call DELETE "/sandboxes/$id"; done
 call DELETE "/sandboxes/$S"
+branching
 stop_server
 
 start_server false

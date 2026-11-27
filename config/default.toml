@@ -43,11 +43,19 @@ dump_cache_mb = 16384
 pre_dump_min_mb = 256
 # How snapshot process dumps are archived: "none" or "zstd".
 dump_compression = "none"
-# Prototype: launches from container snapshots map the dump's memory
-# copy-on-write instead of copying it, so they share its pages. Needs a CRIU
-# built with images/criu's patch, named by criu_path. Such sandboxes cannot be
-# snapshotted, forked or paused, and are deleted on timeout.
+# Prototype: restored sandboxes (snapshot launches, full fork children,
+# resumes) map their dump's memory copy-on-write instead of copying it, so
+# sandboxes restored from one dump share its pages, and their own snapshots,
+# forks and pauses dump only the pages written since. Needs a CRIU built with
+# images/criu's patch, named by criu_path.
 shared_pages = false
+# With shared_pages, madvise(MADV_DONTNEED) on memory mapped from a dump:
+# "fail" refuses it with EINVAL; "reread" drops the pages, which then read
+# the dump again, not zeros.
+shared_pages_discard = "fail"
+# With shared_pages, only mappings of at least this many MiB are mapped from
+# the dump; smaller ones are copied. 0 maps any.
+shared_pages_min_vma_mb = 0
 # criu_path = "/opt/criu-shared/criu"
 
 [firecracker]

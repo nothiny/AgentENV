@@ -74,6 +74,8 @@ struct Entry {
     /// leaves it empty for the next launch to retry.
     dump: OnceCell<(PathBuf, u64)>,
     usage: Mutex<Usage>,
+    /// Made by [`DumpCache::link`] for one sandbox: removed once idle.
+    linked: bool,
 }
 
 struct Usage {
@@ -141,6 +143,7 @@ impl DumpCache {
                         holders: 0,
                         last_used: Instant::now(),
                     }),
+                    linked: false,
                 })
             }));
             // Under the map's lock, so eviction never sees it idle.
@@ -224,6 +227,7 @@ impl DumpCache {
                 holders: 0,
                 last_used: Instant::now(),
             }),
+            linked: false,
         });
         self.entries.lock().unwrap().insert(key.to_owned(), entry);
         info!(snapshot = key, bytes, "snapshot dump kept from its capture");
@@ -231,7 +235,49 @@ impl DumpCache {
         Ok(())
     }
 
-    /// Removes idle dumps, least recently used first, until the rest fit.
+    /// A lease on a new entry whose files are hard links to the dump `dir`
+    /// (a pause's, a fork's), for one sandbox that maps its pages: the
+    /// sandbox's later dumps name it as their parent, so it stays while the
+    /// sandbox does, and goes when the sandbox does. Links take no space,
+    /// and launches that map the same files share their page cache.
+    pub(super) fn link(self: &Arc<Self>, dir: &Path) -> Result<DumpLease> {
+        let key = format!("linked-{}", uuid::Uuid::now_v7().simple());
+        let staging = self.root.join(format!("{key}.tmp"));
+        let target = self.root.join(&key);
+        let linked = super::chain::link_tree(dir, &staging).and_then(|()| {
+            std::fs::rename(&staging, &target)
+                .with_context(|| format!("move {} to {}", staging.display(), target.display()))
+        });
+        if let Err(err) = linked {
+            if let Err(cleanup) = remove_dir(&staging) {
+                warn!(dump = %staging.display(), error = %format_args!("{cleanup:#}"), "failed to remove a partly linked dump");
+            }
+            return Err(err.context(format!("link the dump {} into the cache", dir.display())));
+        }
+        // Its bytes are the linked dump's: it takes no room from others.
+        let entry = Arc::new(Entry {
+            dump: OnceCell::new_with(Some((target.clone(), 0))),
+            usage: Mutex::new(Usage {
+                holders: 1,
+                last_used: Instant::now(),
+            }),
+            linked: true,
+        });
+        self.entries
+            .lock()
+            .unwrap()
+            .insert(key.clone(), Arc::clone(&entry));
+        info!(dump = %dir.display(), key, "dump linked into the cache");
+        Ok(DumpLease {
+            cache: Arc::clone(self),
+            entry,
+            path: target,
+            source: DumpSource::Hit,
+        })
+    }
+
+    /// Removes idle linked dumps, then idle dumps least recently used first
+    /// until the rest fit.
     fn evict(&self) {
         let removed = {
             let mut entries = self.entries.lock().unwrap();
@@ -244,13 +290,19 @@ impl DumpCache {
                 total += size;
                 let usage = entry.usage.lock().unwrap();
                 if usage.holders == 0 {
-                    idle.push((usage.last_used, key.clone(), *size));
+                    // Linked ones first: nothing acquires them again.
+                    let last_used = if entry.linked {
+                        None
+                    } else {
+                        Some(usage.last_used)
+                    };
+                    idle.push((last_used, key.clone(), *size, entry.linked));
                 }
             }
             idle.sort();
             let mut removed = Vec::new();
-            for (_, key, size) in idle {
-                if total <= self.capacity {
+            for (_, key, size, linked) in idle {
+                if total <= self.capacity && !linked {
                     break;
                 }
                 if let Some(entry) = entries.remove(&key) {
@@ -455,6 +507,31 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(names, ["a"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_linked_dump_shares_its_files_and_goes_with_its_lease() -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let temp = tempfile::tempdir()?;
+        let paused = temp.path().join("pause/criu");
+        std::fs::create_dir_all(&paused)?;
+        std::fs::write(paused.join("pages-1.img"), vec![1u8; 1 << 20])?;
+        let kept = archive(temp.path(), "kept", 1 << 20).await?;
+        // Room for one dump: the linked one takes none of it.
+        let cache = cache(temp.path(), 2 << 20);
+        drop(cache.acquire("kept", &kept).await?);
+        let lease = cache.link(&paused)?;
+        assert_eq!(
+            std::fs::metadata(lease.path().join("pages-1.img"))?.nlink(),
+            2
+        );
+        assert_eq!(cache.cached().len(), 2);
+        let path = lease.path().to_path_buf();
+        drop(lease);
+        assert_eq!(cache.cached(), ["kept"]);
+        assert!(!path.exists());
+        assert!(paused.join("pages-1.img").exists());
         Ok(())
     }
 

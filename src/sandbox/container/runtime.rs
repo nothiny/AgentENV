@@ -222,15 +222,30 @@ impl OciRuntime {
     /// With `parent`, a pre-dump's image directory relative to `image_dir`,
     /// only the pages written since that pre-dump are dumped; the rest stay
     /// in the parent, which a restore reads through CRIU's `parent` link.
+    /// The same holds for the dump a sandbox mapping shared pages was
+    /// restored from (see `chain`).
+    ///
+    /// `criu_config` is the CRIU options file of the bundle `id` was
+    /// restored from, if any: runc finds it through the bundle's annotation,
+    /// crun through CRIU_CONFIG_FILE.
     pub(super) async fn checkpoint(
         &self,
         id: &str,
         image_dir: &Path,
         work_dir: &Path,
         parent: Option<&str>,
+        criu_config: Option<&Path>,
     ) -> Result<()> {
-        self.dump(id, image_dir, work_dir, Dump::Final { parent })
-            .await
+        self.dump(
+            id,
+            image_dir,
+            work_dir,
+            Dump::Final {
+                parent,
+                criu_config,
+            },
+        )
+        .await
     }
 
     /// Dumps the memory of the running processes of `id` into `image_dir`
@@ -257,7 +272,7 @@ impl OciRuntime {
         let mut args = vec!["checkpoint"];
         match kind {
             Dump::Pre => args.push("--pre-dump"),
-            Dump::Final { parent } => {
+            Dump::Final { parent, .. } => {
                 args.push("--leave-running");
                 if let Some(parent) = parent {
                     args.extend(["--parent-path", parent]);
@@ -273,7 +288,11 @@ impl OciRuntime {
             &work,
             id,
         ]);
-        let result = self.strict(&args).await;
+        let criu_config = match kind {
+            Dump::Final { criu_config, .. } if self.is_crun() => criu_config,
+            _ => None,
+        };
+        let result = self.strict_with(&args, criu_config).await;
         result.map_err(|err| {
             let errors = criu_errors(&work_dir.join("dump.log"));
             if errors.is_empty() {
@@ -291,14 +310,25 @@ enum Dump<'a> {
     /// Memory only, while the processes run.
     Pre,
     /// Everything; with a parent, only memory written since it.
-    Final { parent: Option<&'a str> },
+    Final {
+        parent: Option<&'a str>,
+        criu_config: Option<&'a Path>,
+    },
 }
 
 impl OciRuntime {
     /// Runs a command whose failure is an error even if the container is gone.
     async fn strict(&self, args: &[&str]) -> Result<()> {
-        let output = self
-            .command()
+        self.strict_with(args, None).await
+    }
+
+    /// [`strict`][Self::strict], with CRIU reading `criu_config`.
+    async fn strict_with(&self, args: &[&str], criu_config: Option<&Path>) -> Result<()> {
+        let mut command = self.command();
+        if let Some(config) = criu_config {
+            command.env("CRIU_CONFIG_FILE", config);
+        }
+        let output = command
             .args(args)
             .output()
             .await

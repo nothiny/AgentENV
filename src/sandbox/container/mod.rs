@@ -39,6 +39,7 @@
 //! does, and thaw it.
 
 mod bundle;
+mod chain;
 mod dumps;
 mod fork;
 mod guest;
@@ -520,7 +521,7 @@ impl ContainerSandboxFactory {
     /// snapshot's rootfs under a new upper, its attached drives and the
     /// launch's volumes at the dumped mount paths, and this sandbox's own
     /// identity and access token. With `shared_pages` its memory maps the
-    /// dump copy-on-write (and it cannot be captured itself).
+    /// dump copy-on-write, and its own captures build on the dump.
     pub(crate) fn sandbox_from_snapshot(
         &self,
         snapshot: &RunnableSnapshot,
@@ -689,6 +690,9 @@ impl SandboxBackendFactory for ContainerSandboxFactory {
             dump: None,
         });
         sandbox.auth_mount = state.auth_mount;
+        // The dump is self-contained (see `chain`), whatever the node's
+        // setting was when it was paused.
+        sandbox.shared_pages = crate::types::container_shared_pages();
         Ok(Box::new(sandbox))
     }
 }
@@ -743,12 +747,13 @@ pub struct ContainerSandbox {
     /// reports the container running.
     restore_permit: Mutex<Option<OwnedSemaphorePermit>>,
     /// A launch's hold on its snapshot's unpacked dump, for as long as it
-    /// has the permit.
+    /// has the permit; a sandbox with shared pages holds the dump it maps
+    /// for its whole life.
     dump_lease: Mutex<Option<DumpLease>>,
     timings: Mutex<StartTimings>,
-    /// Its memory maps a snapshot dump's pages copy-on-write: it holds the
-    /// dump for its whole life, and cannot itself be captured, since its
-    /// dump would name the node's cached dump files.
+    /// Its memory maps its dump's pages copy-on-write from the node's dump
+    /// cache: it holds that dump for its whole life, and its own dumps name
+    /// it as their parent (see `chain`).
     shared_pages: bool,
 }
 
@@ -1044,9 +1049,19 @@ impl ContainerSandbox {
             .map_err(SandboxCaptureError::recoverable)?;
         let criu_dir = root.join("criu");
         self.runtime
-            .checkpoint(&self.container_id, &criu_dir, &self.criu_work_dir(), parent)
+            .checkpoint(
+                &self.container_id,
+                &criu_dir,
+                &self.criu_work_dir(),
+                parent,
+                self.criu_config().as_deref(),
+            )
             .await
             .context("dump container processes")
+            .map_err(SandboxCaptureError::recoverable)?;
+        // A resume, maybe after the dump cache is gone, needs the parent.
+        chain::materialize_parent(&criu_dir)
+            .context("keep the dump's parent with it")
             .map_err(SandboxCaptureError::recoverable)?;
         super::failpoint::fail("container-pause-seal", None)
             .map_err(SandboxCaptureError::recoverable)?;
@@ -1132,8 +1147,15 @@ impl ContainerSandbox {
             )));
         }
         let criu_dir = dir.join("criu");
-        let pre_dump = self.pre_dump(&criu_dir).await;
-        let parent = pre_dump.map(|_| PRE_DUMP_DIR);
+        let shared_parent = self
+            .shared_parent(&criu_dir)
+            .map_err(SandboxCaptureError::recoverable)?;
+        let pre_dump = match shared_parent {
+            Some(_) => None,
+            None => self.pre_dump(&criu_dir).await,
+        };
+        let parent = shared_parent.as_deref().or(pre_dump.map(|_| PRE_DUMP_DIR));
+        let criu_config = self.criu_config();
         let frozen = Instant::now();
         let mut dumped = None;
         self.runtime
@@ -1142,7 +1164,13 @@ impl ContainerSandbox {
             .map_err(SandboxCaptureError::recoverable)?;
         let sealed = async {
             self.runtime
-                .checkpoint(&self.container_id, &criu_dir, &self.criu_work_dir(), parent)
+                .checkpoint(
+                    &self.container_id,
+                    &criu_dir,
+                    &self.criu_work_dir(),
+                    parent,
+                    criu_config.as_deref(),
+                )
                 .await
                 .context("dump container processes")
                 .map_err(SandboxCaptureError::recoverable)?;
@@ -1171,9 +1199,15 @@ impl ContainerSandbox {
             // dump wrote.
             Err(err) => return Err(capture_failure(err, resumed)),
         };
+        // Children and launches restore it after this sandbox's lease may
+        // be gone, and a snapshot's archive carries it whole.
+        chain::materialize_parent(&criu_dir)
+            .context("keep the dump's parent with it")
+            .map_err(SandboxCaptureError::recoverable)?;
         info!(
             container = %self.container_id,
             capture = %dir.display(),
+            shared_parent = shared_parent.is_some(),
             pre_dump = pre_dump.is_some(),
             pre_dump_ms = millis(pre_dump),
             frozen_ms = millis(Some(frozen)),
@@ -1278,12 +1312,6 @@ impl ContainerSandbox {
     /// launch) takes a new access token from the source's envd only through
     /// the auth directory and the patched envd.
     fn check_capture(&self, restored: &str) -> Result<()> {
-        if self.shared_pages {
-            bail!(
-                "its memory maps a snapshot's dump on this node (container.shared_pages), \
-                 which a capture would depend on"
-            );
-        }
         if let Some(attached) = self.writable_attached_drive() {
             bail!(
                 "it has writable attached drive '{}'",
@@ -1762,6 +1790,51 @@ impl ContainerSandbox {
         Ok(())
     }
 
+    /// The CRIU options file of the bundle this sandbox was restored from.
+    fn criu_config(&self) -> Option<PathBuf> {
+        let config = self.work_dir.join(bundle::CRIU_CONFIG);
+        config.exists().then_some(config)
+    }
+
+    /// The patched CRIU's options for restoring with shared pages.
+    fn share_pages_options(&self) -> Result<bundle::SharePages> {
+        let config = &ConfigManager::global_config().container;
+        let root = &self.paths.dump_cache_base;
+        std::fs::create_dir_all(root).with_context(|| format!("create {}", root.display()))?;
+        Ok(bundle::SharePages {
+            guard: config.shared_pages_discard == crate::cfg::SharedPagesDiscard::Fail,
+            min_vma_pages: config.shared_pages_min_vma_mb.saturating_mul(256),
+            images_root: std::fs::canonicalize(root)
+                .with_context(|| format!("resolve {}", root.display()))?,
+        })
+    }
+
+    /// For a sandbox that maps the dump it holds: the CRIU parent of its
+    /// next dump into `criu_dir`, so the dump writes only the pages written
+    /// since. `None` for any other sandbox, and once the chain is
+    /// [`chain::MAX_DEPTH`] long: that dump is a full one.
+    fn shared_parent(&self, criu_dir: &Path) -> Result<Option<String>> {
+        if !self.shared_pages {
+            return Ok(None);
+        }
+        let lease = self.dump_lease.lock().unwrap();
+        let Some(lease) = lease.as_ref() else {
+            return Ok(None);
+        };
+        let depth = chain::depth(lease.path());
+        if depth >= chain::MAX_DEPTH {
+            info!(container = %self.container_id, depth, "dump chain is long; dumping everything");
+            return Ok(None);
+        }
+        let from = if criu_dir.is_absolute() {
+            criu_dir.to_path_buf()
+        } else {
+            std::env::current_dir()?.join(criu_dir)
+        };
+        let parent = chain::relative(&from, lease.path())?;
+        Ok(Some(parent.to_string_lossy().into_owned()))
+    }
+
     /// CRIU's work directory: its logs for a dump or restore.
     fn criu_work_dir(&self) -> PathBuf {
         self.work_dir.join("criu")
@@ -1802,6 +1875,10 @@ impl ContainerSandbox {
             .map(|slot| slot.guest_dns_server())
             .context("network slot missing")?;
         let cgroups_path = self.cgroups_path();
+        let share_pages = match (&self.restore, self.shared_pages) {
+            (Some(_), true) => Some(self.share_pages_options()?),
+            _ => None,
+        };
         bundle::write_bundle(&BundleSpec {
             work_dir: &self.work_dir,
             hostname: HOSTNAME,
@@ -1813,7 +1890,7 @@ impl ContainerSandbox {
             cgroups_path: &cgroups_path,
             drives: &self.drive_binds(),
             restore: self.restore.is_some(),
-            share_pages: self.shared_pages && self.restore.is_some(),
+            share_pages: share_pages.as_ref(),
             auth: self.auth_mount,
         })?;
         if self.new_identity {
@@ -1835,6 +1912,16 @@ impl ContainerSandbox {
             *criu_dir = lease.path().to_path_buf();
             timings.dump = Some((phase.elapsed(), lease.source()));
             *self.dump_lease.get_mut().unwrap() = Some(lease);
+        } else if let Some(Restore { criu_dir, .. }) = &mut self.restore {
+            if self.shared_pages {
+                // A fork's or a pause's dump: mapped from the cache, where
+                // this sandbox's own dumps find it as their parent.
+                let phase = Instant::now();
+                let lease = self.restores.dumps.link(criu_dir)?;
+                *criu_dir = lease.path().to_path_buf();
+                timings.dump = Some((phase.elapsed(), lease.source()));
+                *self.dump_lease.get_mut().unwrap() = Some(lease);
+            }
         }
         let phase = Instant::now();
         self.start_runtime()?;
@@ -2187,13 +2274,6 @@ impl SandboxBackend for ContainerSandbox {
         let root = artifact_root
             .context("pausing a container sandbox needs an artifact root")
             .map_err(SandboxCaptureError::recoverable)?;
-        if self.shared_pages {
-            return Err(SandboxCaptureError::recoverable(anyhow!(
-                "container sandbox {} maps a snapshot's dump on this node \
-                 (container.shared_pages) and cannot be paused",
-                self.id
-            )));
-        }
         if self.has_exited() {
             // Nothing is left to keep running: the sandbox must be cleaned up,
             // not put back.
@@ -2202,20 +2282,25 @@ impl SandboxBackend for ContainerSandbox {
                 self.id
             )));
         }
-        let pre_dump = self.pre_dump(&root.join("criu")).await;
+        let shared_parent = self
+            .shared_parent(&root.join("criu"))
+            .map_err(SandboxCaptureError::recoverable)?;
+        let pre_dump = match shared_parent {
+            Some(_) => None,
+            None => self.pre_dump(&root.join("criu")).await,
+        };
+        let parent = shared_parent.as_deref().or(pre_dump.map(|_| PRE_DUMP_DIR));
         let frozen = Instant::now();
         self.runtime
             .pause(&self.container_id)
             .await
             .map_err(SandboxCaptureError::recoverable)?;
-        match self
-            .capture_paused(root, pre_dump.map(|_| PRE_DUMP_DIR))
-            .await
-        {
+        match self.capture_paused(root, parent).await {
             Ok(state) => {
                 info!(
                     container = %self.container_id,
                     root = %root.display(),
+                    shared_parent = shared_parent.is_some(),
                     pre_dump = pre_dump.is_some(),
                     pre_dump_ms = millis(pre_dump),
                     capture_ms = millis(Some(frozen.elapsed())),

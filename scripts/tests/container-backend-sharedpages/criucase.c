@@ -10,9 +10,19 @@
 //                       touched; SIGUSR2 rewrites every 1000th page (sent
 //                       between a pre-dump and the dump, those pages are
 //                       the only ones the dump itself holds)
+//   criucase chain DIR  a 64 MiB mapping dumped and restored generation after
+//                       generation (run as a PID namespace's init):
+//                       SIGUSR2 starts a generation, rewriting every page
+//                       p with p % 50 == generation; SIGWINCH forks a kid
+//                       that copies the mapping to its own and rewrites
+//                       its pages p % 50 == 49; SIGALRM
+//                       probes MADV_DONTNEED on the mapping (logs
+//                       "guard <errno> intact|changed|zero") and on a small
+//                       private anonymous one ("anon zero|data")
 // SIGUSR1 makes every process check its memory and append
 // "<role> ok|bad <n>" to DIR/log; "<role> ready <pid>" is logged first.
 #define _GNU_SOURCE
+#include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdint.h>
@@ -29,6 +39,10 @@ static uint64_t *mem;
 static volatile sig_atomic_t asked;
 static volatile sig_atomic_t rewrite;
 static int rewritten;
+static volatile sig_atomic_t spawn, probe;
+static int generation, kid, fork_generation;
+static uint64_t *inherited;
+static unsigned char *small;
 
 static uint64_t pattern(size_t p) { return p * 0x9e3779b97f4a7c15ull + 7; }
 
@@ -42,6 +56,73 @@ static void say(const char *what, long n) {
 
 static void on_usr1(int sig) { (void)sig; asked = 1; }
 static void on_usr2(int sig) { (void)sig; rewrite = 1; }
+static void on_winch(int sig) { (void)sig; spawn = 1; }
+static void on_alrm(int sig) { (void)sig; probe = 1; }
+
+/* What page p of the chain's mapping should hold in this process. */
+static uint64_t chain_expected(size_t p) {
+    if (kid && p % 50 == 49) return ~pattern(p);
+    if (p % 50 >= 1 && (int)(p % 50) <= generation) return ~pattern(p) ^ (p % 50);
+    return pattern(p);
+}
+
+static int chain_check(int unused) {
+    (void)unused;
+    long bad = 0;
+    for (size_t p = 0; p < PAGES; p++)
+        if (mem[p * WORDS] != chain_expected(p) || mem[p * WORDS + WORDS - 1] != chain_expected(p)) bad++;
+    /* The kid's mapping inherited from its parent, as it was at the fork. */
+    if (kid) {
+        int k = kid, g = generation;
+        kid = 0;
+        generation = fork_generation;
+        for (size_t p = 0; p < PAGES; p++)
+            if (inherited[p * WORDS] != chain_expected(p)) bad++;
+        kid = k;
+        generation = g;
+    }
+    return (int)bad;
+}
+
+static void chain_step(void) {
+    if (rewrite) {
+        generation++;
+        for (size_t p = generation; p < PAGES; p += 50)
+            for (size_t w = 0; w < WORDS; w++) mem[p * WORDS + w] = ~pattern(p) ^ generation;
+        rewrite = 0;
+        say("rewrote", generation);
+    }
+    if (spawn) {
+        spawn = 0;
+        pid_t pid = fork();
+        if (pid == 0) {
+            role = "kid";
+            kid = 1;
+            /*
+             * Its own copy at a new address: a VMA the parent also has is
+             * restored as inherited, by copying (see criu.sh).
+             */
+            uint64_t *own = mmap(0, PAGES * 4096ul, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (own == MAP_FAILED) _exit(1);
+            memcpy(own, mem, PAGES * 4096ul);
+            inherited = mem;
+            fork_generation = generation;
+            mem = own;
+            for (size_t p = 49; p < PAGES; p += 50)
+                for (size_t w = 0; w < WORDS; w++) mem[p * WORDS + w] = ~pattern(p);
+            say("ready", (long)getpid());
+        }
+    }
+    if (probe) {
+        probe = 0;
+        /* Page 3 is never rewritten. */
+        int r = madvise((char *)mem + 3 * 4096ul, 4096, MADV_DONTNEED);
+        int err = r ? errno : 0;
+        say(mem[3 * WORDS] == pattern(3) ? "guard-intact" : mem[3 * WORDS] == 0 ? "guard-zero" : "guard-changed", err);
+        madvise(small, 4096, MADV_DONTNEED);
+        say(small[0] == 0 ? "anon-zero" : "anon-data", 0);
+    }
+}
 
 /* What page p of the tree's mapping should hold in this process. */
 static uint64_t tree_expected(size_t p, int child) {
@@ -70,14 +151,28 @@ static long check_rwx(void) {
     return bad + (fn() == 42 ? 0 : 1000000);
 }
 
+static int chain_check(int unused);
+static void chain_step(void);
+
 static void serve(int (*check)(int), int arg) {
     int null = open("/dev/null", O_RDWR);
     dup2(null, 0); dup2(null, 1); dup2(null, 2); close(null);
     signal(SIGUSR1, on_usr1);
     signal(SIGUSR2, on_usr2);
+    signal(SIGWINCH, on_winch);
+    signal(SIGALRM, on_alrm);
     say("ready", (long)getpid());
     for (;;) {
         pause();
+        if (check == chain_check) {
+            chain_step();
+            if (asked) {
+                long bad = check(arg);
+                say(bad ? "bad" : "ok", bad);
+                asked = 0;
+            }
+            continue;
+        }
         if (rewrite) {
             for (size_t p = 1; p < PAGES; p += 1000)
                 for (size_t w = 0; w < WORDS; w++) mem[p * WORDS + w] = ~pattern(p);
@@ -152,6 +247,15 @@ int main(int argc, char **argv) {
         /* Two VMAs, back to back. */
         if (mprotect(mem + ADJ_PAGES * WORDS, ADJ_PAGES * 4096ul, PROT_READ)) return 1;
         serve(adjacent_check, 0);
+    }
+    if (!strcmp(argv[1], "chain")) {
+        role = "chain";
+        mem = mmap(0, PAGES * 4096ul, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        small = mmap(0, 16 * 4096ul, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (mem == MAP_FAILED || small == MAP_FAILED) return 1;
+        for (size_t p = 0; p < PAGES; p++) fill(p);
+        memset(small, 0xab, 16 * 4096ul);
+        serve(chain_check, 0);
     }
     if (!strcmp(argv[1], "holes")) {
         role = "holes";

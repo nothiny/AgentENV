@@ -62,19 +62,40 @@ nodes only within one trust domain.
 
 ## Shared memory pages (prototype)
 
-With `container.shared_pages = true` and a CRIU built with
-`images/criu`'s patch (`container.criu_path`), sandboxes launched from one
-container snapshot map the snapshot's memory copy-on-write from the node's
-unpacked dump instead of copying it, so they share its pages and copy a page
-only when they write it. It is off by default, and:
+With `container.shared_pages = true` and a CRIU built with `images/criu`'s
+patch (`container.criu_path`), restored sandboxes map their dump's memory
+copy-on-write from the node's dump cache instead of copying it. That covers
+snapshot launches, full fork children and resumes. Sandboxes restored from one
+dump share its pages, and a page is copied only when a sandbox writes it.
+It is off by default.
 
-- such a sandbox cannot be snapshotted, forked or paused, and is deleted on
-  timeout (`autoPause: true` is refused);
-- after `MADV_DONTNEED` a shared page reads the snapshot's contents back, not
-  zeros, which some allocators (jemalloc's forced purge) do not expect;
-- a process with children in the snapshot restores the memory they inherited
-  by copying.
+Such a sandbox can be paused, fully forked and snapshotted like any other,
+which allows branching several levels deep (tree search, say).
+
+- **What each dump holds.** It names the dump the sandbox was restored from
+  as its parent and holds only the pages written since. The parent's files
+  are then hard-linked into the new dump, so the dump stands alone: a pause
+  survives a restart, and a snapshot's archive launches on any node. The
+  links take no space on the node, and every dump in the chain shares its
+  page cache.
+- **Chain length.** After 8 levels, a dump is a full one again.
+- **The parent's own files.** A snapshot's archive carries them in full.
+
+What changes for the processes:
+
+- **`MADV_DONTNEED` on shared memory.** On a private file mapping, dropped
+  pages read the dump back, not zeros, which some allocators (jemalloc's
+  forced purge) do not expect. By default (`shared_pages_discard = "fail"`)
+  such calls fail with `EINVAL` and the memory stays as it is: jemalloc then
+  treats it as not purged, and glibc and Go ignore the result.
+  `shared_pages_discard = "reread"` lets them through. A call that starts
+  before a shared mapping and runs into it is not caught.
+- **Small mappings.** `shared_pages_min_vma_mb` keeps mappings smaller than
+  it private (copied).
+- **Processes with children.** A process with children in the dump restores
+  the memory they inherited by copying.
 
 See the [configuration reference](../../configuration/reference.md) for the
 container keys (`runtime`, `restore_concurrency`, `dump_cache_mb`,
-`pre_dump_min_mb`, `dump_compression`, `shared_pages`, `criu_path`).
+`pre_dump_min_mb`, `dump_compression`, `shared_pages`,
+`shared_pages_discard`, `shared_pages_min_vma_mb`, `criu_path`).

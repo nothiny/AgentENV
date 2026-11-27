@@ -15,7 +15,7 @@
 
 use std::fs;
 use std::net::Ipv4Addr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
@@ -193,9 +193,10 @@ pub(super) struct BundleSpec<'a> {
     pub drives: &'a [DriveBind],
     /// Whether the bundle is for restoring a CRIU dump rather than a start.
     pub restore: bool,
-    /// Whether the restore maps the dump's pages copy-on-write instead of
-    /// reading them (`share-pages`, a patched CRIU's option).
-    pub share_pages: bool,
+    /// With these options, the restore maps the dump's pages copy-on-write
+    /// instead of reading them (`share-pages`, a patched CRIU's option), and
+    /// later dumps of the container build on that dump.
+    pub share_pages: Option<&'a SharePages>,
     /// Whether to bind [`AUTH_DIR`] read-only at [`AUTH_MOUNT`]. Every new
     /// container has it; a restore has it when the dumped container did,
     /// since CRIU restores exactly the mounts it dumped.
@@ -224,9 +225,37 @@ pub(super) const ACCESS_TOKEN_HASH: &str = "access-token-hash";
 /// (`read unixpacket: EOF`), and this CRIU is built without nftables.
 pub(super) const CRIU_CONFIG: &str = "criu.conf";
 
-fn criu_config(cgroups_path: &str, share_pages: bool) -> String {
-    let share = if share_pages { "share-pages\n" } else { "" };
-    format!("tcp-close\ncgroup-root {cgroups_path}\n{share}")
+/// The patched CRIU's options for a container whose memory maps its dump.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SharePages {
+    /// `madvise(MADV_DONTNEED)` on mapped memory fails instead of reading
+    /// the dump back (`share-pages-guard`).
+    pub guard: bool,
+    /// Only VMAs of at least this many pages are mapped
+    /// (`share-pages-min-vma`); 0 maps any.
+    pub min_vma_pages: u64,
+    /// Where the node keeps dumps (`share-images-root`): a later dump of
+    /// the container writes memory mapped from images there as the
+    /// anonymous memory it was.
+    pub images_root: PathBuf,
+}
+
+fn criu_config(cgroups_path: &str, share_pages: Option<&SharePages>) -> String {
+    let mut config = format!("tcp-close\ncgroup-root {cgroups_path}\n");
+    if let Some(share) = share_pages {
+        config.push_str("share-pages\n");
+        if share.guard {
+            config.push_str("share-pages-guard\n");
+        }
+        if share.min_vma_pages > 0 {
+            config.push_str(&format!("share-pages-min-vma {}\n", share.min_vma_pages));
+        }
+        config.push_str(&format!(
+            "share-images-root {}\n",
+            share.images_root.display()
+        ));
+    }
+    config
 }
 
 /// Writes `init.sh`, the /etc files and `config.json` into the work directory.
@@ -388,7 +417,7 @@ mod tests {
             cgroups_path: "/aenv-container/aenv-x",
             drives: DRIVES,
             restore: false,
-            share_pages: false,
+            share_pages: None,
             auth: true,
         }
     }
@@ -525,14 +554,33 @@ mod tests {
             fs::read_to_string(temp.path().join(CRIU_CONFIG))?,
             "tcp-close\ncgroup-root /aenv-container/aenv-x\n"
         );
+        let share = SharePages {
+            guard: true,
+            min_vma_pages: 256,
+            images_root: PathBuf::from("/home/container"),
+        };
         write_bundle(&BundleSpec {
             restore: true,
-            share_pages: true,
+            share_pages: Some(&share),
             ..spec(temp.path())
         })?;
         assert_eq!(
             fs::read_to_string(temp.path().join(CRIU_CONFIG))?,
-            "tcp-close\ncgroup-root /aenv-container/aenv-x\nshare-pages\n"
+            "tcp-close\ncgroup-root /aenv-container/aenv-x\nshare-pages\nshare-pages-guard\n\
+             share-pages-min-vma 256\nshare-images-root /home/container\n"
+        );
+        write_bundle(&BundleSpec {
+            restore: true,
+            share_pages: Some(&SharePages {
+                guard: false,
+                min_vma_pages: 0,
+                ..share.clone()
+            }),
+            ..spec(temp.path())
+        })?;
+        assert_eq!(
+            fs::read_to_string(temp.path().join(CRIU_CONFIG))?,
+            "tcp-close\ncgroup-root /aenv-container/aenv-x\nshare-pages\nshare-images-root /home/container\n"
         );
         let config: Value = serde_json::from_slice(&fs::read(temp.path().join("config.json"))?)?;
         assert_eq!(

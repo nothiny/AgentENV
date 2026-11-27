@@ -174,12 +174,23 @@ pub struct ContainerConfig {
     /// How snapshot process dumps are archived: `none` or `zstd`.
     #[config(default = "none")]
     pub dump_compression: DumpCompression,
-    /// Prototype: sandboxes launched from container snapshots map the
-    /// dump's memory copy-on-write instead of copying it, so launches of one
-    /// snapshot share its pages. Needs `criu_path`. Such sandboxes cannot be
-    /// snapshotted, forked or paused.
+    /// Prototype: restored sandboxes (snapshot launches, full fork children,
+    /// resumes) map their dump's memory copy-on-write instead of copying
+    /// it, so sandboxes restored from one dump share its pages, and their own
+    /// snapshots, forks and pauses dump only the pages written since.
+    /// Needs `criu_path`.
     #[config(default = false)]
     pub shared_pages: bool,
+    /// With `shared_pages`, what `madvise(MADV_DONTNEED)` does on memory
+    /// mapped from a dump: `fail` refuses it with EINVAL and leaves the
+    /// memory as it is; `reread` drops the pages, which then read the dump's
+    /// data again, not zeros.
+    #[config(default = "fail")]
+    pub shared_pages_discard: SharedPagesDiscard,
+    /// With `shared_pages`, only memory mappings of at least this size are
+    /// mapped from the dump; smaller ones are copied. 0 maps any.
+    #[config(default = 0u64)]
+    pub shared_pages_min_vma_mb: u64,
     /// A CRIU to checkpoint and restore with instead of the one on `PATH`,
     /// e.g. one built with images/criu's patches.
     pub criu_path: Option<PathBuf>,
@@ -194,6 +205,17 @@ pub enum DumpCompression {
     None,
     /// A tar compressed with zstd at a fast level, on several threads.
     Zstd,
+}
+
+/// What `madvise(MADV_DONTNEED)` does on memory mapped from a dump.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SharedPagesDiscard {
+    /// It fails with EINVAL; the memory stays as it is.
+    #[default]
+    Fail,
+    /// The pages go, and read the dump's data again.
+    Reread,
 }
 
 #[derive(Debug, Deserialize, Clone, Config)]
@@ -1874,6 +1896,11 @@ mod tests {
         assert_eq!(config.container.dump_cache_mb, 16384);
         assert_eq!(config.container.pre_dump_min_mb, 256);
         assert_eq!(config.container.dump_compression, DumpCompression::None);
+        assert_eq!(
+            config.container.shared_pages_discard,
+            SharedPagesDiscard::Fail
+        );
+        assert_eq!(config.container.shared_pages_min_vma_mb, 0);
         config.validate_enabled_backends().unwrap();
         config.container.restore_concurrency = 0;
         let err = config.validate_enabled_backends().unwrap_err();
