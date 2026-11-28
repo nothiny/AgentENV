@@ -19,6 +19,11 @@
 //                       probes MADV_DONTNEED on the mapping (logs
 //                       "guard <errno> intact|changed|zero") and on a small
 //                       private anonymous one ("anon zero|data")
+//   criucase gaps DIR   one 64 MiB mapping; SIGUSR2 rewrites the first 32 of
+//                       every 128 pages, so a restore of the next dump maps
+//                       96-page runs and reads 32-page gaps; SIGALRM probes
+//                       MADV_DONTNEED on a gap page ("gap zero|data <errno>")
+//                       and on a mapped page ("run intact|zero <errno>")
 // SIGUSR1 makes every process check its memory and append
 // "<role> ok|bad <n>" to DIR/log; "<role> ready <pid>" is logged first.
 #define _GNU_SOURCE
@@ -115,10 +120,10 @@ static void chain_step(void) {
     }
     if (probe) {
         probe = 0;
-        /* Page 3 is never rewritten. */
-        int r = madvise((char *)mem + 3 * 4096ul, 4096, MADV_DONTNEED);
+        /* Page 100 is never rewritten (100 % 50 == 0). */
+        int r = madvise((char *)mem + 100 * 4096ul, 4096, MADV_DONTNEED);
         int err = r ? errno : 0;
-        say(mem[3 * WORDS] == pattern(3) ? "guard-intact" : mem[3 * WORDS] == 0 ? "guard-zero" : "guard-changed", err);
+        say(mem[100 * WORDS] == pattern(100) ? "guard-intact" : mem[100 * WORDS] == 0 ? "guard-zero" : "guard-changed", err);
         madvise(small, 4096, MADV_DONTNEED);
         say(small[0] == 0 ? "anon-zero" : "anon-data", 0);
     }
@@ -154,6 +159,39 @@ static long check_rwx(void) {
 static int chain_check(int unused);
 static void chain_step(void);
 
+static int gaps_rewritten;
+
+static uint64_t gaps_expected(size_t p) {
+    return gaps_rewritten && p % 128 < 32 ? ~pattern(p) : pattern(p);
+}
+
+static int gaps_check(int unused) {
+    (void)unused;
+    long bad = 0;
+    for (size_t p = 0; p < PAGES; p++)
+        if (mem[p * WORDS] != gaps_expected(p) || mem[p * WORDS + WORDS - 1] != gaps_expected(p)) bad++;
+    return (int)bad;
+}
+
+static void gaps_step(void) {
+    if (rewrite) {
+        rewrite = 0;
+        for (size_t p = 0; p < PAGES; p++)
+            if (p % 128 < 32)
+                for (size_t w = 0; w < WORDS; w++) mem[p * WORDS + w] = ~pattern(p);
+        gaps_rewritten = 1;
+        say("rewrote", 1);
+    }
+    if (probe) {
+        probe = 0;
+        /* Page 5 is in a rewritten gap, page 40 in a run of the dump. */
+        int r = madvise((char *)mem + 5 * 4096ul, 4096, MADV_DONTNEED);
+        say(mem[5 * WORDS] == 0 ? "gap-zero" : "gap-data", r ? errno : 0);
+        r = madvise((char *)mem + 40 * 4096ul, 4096, MADV_DONTNEED);
+        say(mem[40 * WORDS] == pattern(40) ? "run-intact" : "run-zero", r ? errno : 0);
+    }
+}
+
 static void serve(int (*check)(int), int arg) {
     int null = open("/dev/null", O_RDWR);
     dup2(null, 0); dup2(null, 1); dup2(null, 2); close(null);
@@ -164,8 +202,11 @@ static void serve(int (*check)(int), int arg) {
     say("ready", (long)getpid());
     for (;;) {
         pause();
-        if (check == chain_check) {
-            chain_step();
+        if (check == chain_check || check == gaps_check) {
+            if (check == chain_check)
+                chain_step();
+            else
+                gaps_step();
             if (asked) {
                 long bad = check(arg);
                 say(bad ? "bad" : "ok", bad);
@@ -248,8 +289,17 @@ int main(int argc, char **argv) {
         if (mprotect(mem + ADJ_PAGES * WORDS, ADJ_PAGES * 4096ul, PROT_READ)) return 1;
         serve(adjacent_check, 0);
     }
+    if (!strcmp(argv[1], "gaps")) {
+        role = "gaps";
+        mem = mmap(0, PAGES * 4096ul, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (mem == MAP_FAILED) return 1;
+        for (size_t p = 0; p < PAGES; p++) fill(p);
+        serve(gaps_check, 0);
+    }
     if (!strcmp(argv[1], "chain")) {
         role = "chain";
+        /* Kids that exit go at once, freeing their pids for reuse. */
+        signal(SIGCHLD, SIG_IGN);
         mem = mmap(0, PAGES * 4096ul, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         small = mmap(0, 16 * 4096ul, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mem == MAP_FAILED || small == MAP_FAILED) return 1;

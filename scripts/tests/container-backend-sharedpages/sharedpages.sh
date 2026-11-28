@@ -17,9 +17,12 @@
 #     mapping (container.shared_pages_discard = "fail");
 #   - with shared pages on, branching from a launch L that wrote 10%:
 #       pause L (the dump holds about what L wrote), resume it (shared);
+#       write 1% more and pause again (the dump holds about that 1%), and
+#       resume it;
 #       fork L into 2, fork one child into 2 more (dumps build on their
 #       parents), a grandchild's writes stay its own;
-#       snapshot the other child, launch it here, and after a restart
+#       snapshot the other child, write 1% more and snapshot it again (the
+#       second dump holds about that 1%), launch it here, and after a restart
 #       (the dump cache is gone) launch it again;
 #       pause a child, restart, resume it;
 #       autoPause launches are accepted;
@@ -212,8 +215,9 @@ run_mode() { # on|off
     echo "      $mode: per launch, all written: $(per_launch "$m0" "$m4")"
     local expect="zero 0"
     [ "$mode" = on ] && expect="refused 22"
-    check "$mode: MADV_DONTNEED gives $expect" \
-        test "$(ask "${KIDS[1]}" "$mode-dontneed" ALRM | cut -d' ' -f2-3)" = "$expect"
+    n=$(ask "${KIDS[1]}" "$mode-dontneed" ALRM | cut -d' ' -f2-3)
+    check "$mode: MADV_DONTNEED gives $expect ($n)" test "$n" = "$expect"
+    [ "$n" = "$expect" ] || in_box "${KIDS[1]}" "cat /proc/\$(awk '/^src ready/{print \$3; exit}' /root/pat/log)/maps" > "$WORK/../dontneed-maps-$mode.txt"
 }
 
 ARTIFACTS=$AENV_HOME_PATH/persisted-sandboxes/artifacts
@@ -257,6 +261,14 @@ branching() {
     check "branch: resume L (HTTP $STATUS)" test "${STATUS:0:1}" = 2
     check "branch: L reads as before the pause" as_l "$L" b-l-resumed
     check "branch: L maps its dump again" test "$(ready_field "$L" shared_pages)" = true
+    check "branch: L writes 1% more" test "$(ask "$L" b-write1 WINCH | cut -d' ' -f1)" = wrote
+    call POST "/sandboxes/$L/pause"
+    check "branch: pause L again (HTTP $STATUS)" test "${STATUS:0:1}" = 2
+    n=$(pause_dump_mib "$L")
+    check "branch: the second pause dump holds about that 1% ($n MiB)" test "$n" -lt 64
+    resume "$L"
+    check "branch: resume L again (HTTP $STATUS)" test "${STATUS:0:1}" = 2
+    check "branch: L still reads as it wrote" as_l "$L" b-l-resumed2
 
     fork "$L" 2
     check "branch: fork L into 2 (HTTP $STATUS)" test "${#FORKED[@]}" = 2
@@ -273,12 +285,27 @@ branching() {
     check "branch: children and grandchildren read L's memory, mapped ($n of 4)" test "$n" = 4
     check "branch: a grandchild writes everything" test "$(ask "$G1" b-g1-write HUP | cut -d' ' -f1)" = wrote
     check "branch: its sibling and parent are unaffected" eval 'as_l "$G2" b-g2-after && as_l "$C1" b-c1-after'
-    check "branch: a grandchild's MADV_DONTNEED is refused" \
-        test "$(ask "$G2" b-g2-dontneed ALRM | cut -d' ' -f2-3)" = "refused 22"
+    # L's 10% writes interleave with the snapshot's pages in runs too short
+    # to map, so its descendants may hold this page privately (zeroed) or
+    # mapped (refused); never may it read the dump back.
+    n=$(ask "$G2" b-g2-dontneed ALRM | cut -d' ' -f2-3)
+    check "branch: a grandchild's MADV_DONTNEED is refused or zeroes ($n)" \
+        test "$n" = "refused 22" -o "$n" = "zero 0"
 
+    call POST "/sandboxes/$C2/snapshots" '{"name":"of-a-shared-child-0"}'
+    local S1=$(jq -r '.snapshotID // empty' <<<"$BODY_OUT")
+    check "branch: snapshot a child (HTTP $STATUS)" test "$STATUS" = 201 -a -n "$S1"
+    check "branch: the child writes 1% more" test "$(ask "$C2" b-c2-write1 WINCH | cut -d' ' -f1)" = wrote
+    touch "$WORK/before-second-snapshot"
     call POST "/sandboxes/$C2/snapshots" '{"name":"of-a-shared-child"}'
     S2=$(jq -r '.snapshotID // empty' <<<"$BODY_OUT")
-    check "branch: snapshot a child (HTTP $STATUS)" test "$STATUS" = 201 -a -n "$S2"
+    check "branch: snapshot it again (HTTP $STATUS)" test "$STATUS" = 201 -a -n "$S2"
+    n=$(find "$AENV_HOME_PATH/container/dump-cache" -mindepth 2 -maxdepth 2 -name 'pages-*.img' \
+        -newer "$WORK/before-second-snapshot" -printf '%s\n' | awk '{s += $1} END {print int(s / 1048576)}')
+    check "branch: the second snapshot's dump holds about that 1% ($n MiB)" test "$n" -lt 64
+    echo "      branch: snapshot frozen_ms: $(sed 's/\x1b\[[0-9;]*m//g' "$LOG" | grep 'captured for a snapshot' | grep -o 'frozen_ms=[0-9]*' | tail -2 | tr '\n' ' ')"
+    echo "      branch: pause capture_ms: $(sed 's/\x1b\[[0-9;]*m//g' "$LOG" | grep 'container paused' | grep -o 'capture_ms=[0-9]*' | tail -3 | tr '\n' ' ')"
+    call DELETE "/snapshots/$S1"
     launch "$S2"
     R1=$ID
     check "branch: a launch of it reads L's memory" eval 'test -n "$R1" && as_l "$R1" b-r1'

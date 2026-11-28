@@ -12,6 +12,9 @@ also works in a CRIU config file):
   least this many pages are mapped.
 - `--share-images-root <dir>`: a dump writes memory mapped from page images
   under `dir` as anonymous memory, building on its parent (see below).
+- `--share-stamp <file>`: a restore records which processes it made and
+  against which dump their soft-dirty bits are reset; a dump uses that to
+  write only what those processes changed (see below).
 
 Without them, CRIU behaves as before.
 
@@ -42,8 +45,32 @@ under that directory as the anonymous memory it was:
   resolves the address to the same image file (by inode or path) at the same
   offset. Otherwise it is dumped. That covers a process forked after the
   restore, a reused pid, and a parent that is another dump.
-- Soft-dirty tracking is not used for this: a restore keys the parent's pages
-  by pid alone. With the option, other memory is dumped in full.
+- Without a stamp (below), soft-dirty is not trusted: a restore keys the
+  parent's pages by pid alone. Other memory is then dumped in full.
+
+### The restore stamp (`--share-stamp`)
+
+Every dump with `--share-images-root` is named by a `share-id` file in its
+directory, written by CRIU after a dump that leaves the tasks running, or by
+the server for any dump it keeps. Hard links and archives keep it.
+
+- **Restore:** after the tasks are caught and before they resume, a restore
+  with `--share-stamp` resets every task's soft-dirty bits. It then writes
+  the stamp: the restored dump's `share-id`, and each task's host pid, pid
+  and start time.
+- **Dump:** a dump whose parent has the stamp's `share-id` trusts soft-dirty
+  for each task whose host pid, pid and start time match a stamp line. A
+  process forked after the restore, or one that took a restored task's pid,
+  never matches, so it is dumped as before. For a trusted task, a page not
+  soft-dirty becomes a hole in the parent (CRIU still checks the parent has
+  it). That covers copied memory and copied-on-write pages too.
+- **After a dump that leaves the tasks running,** CRIU has reset their bits
+  against that dump. It rewrites the stamp with the new dump's `share-id`.
+  Every stamped dump removes the stamp first, so a failed one never leaves a
+  stale stamp behind.
+
+A dump thus holds only what changed since the restore, or since the last
+dump that left the tasks running.
 
 A dump then holds only the pages written since the restore. A restore of it
 maps the pages that remain in the parent chain from the parent's images, so
@@ -60,9 +87,15 @@ GCs) would see the dump's data.
 With `--share-pages-guard`, the restorer installs a seccomp filter on every
 thread of each task with mapped memory, before the dumped filters are
 restored. It makes `madvise` with `MADV_DONTNEED` or `MADV_DONTNEED_LOCKED`
-fail with `EINVAL` when the address falls in one of the task's mapped VMAs (at
-most 64 ranges; more are merged). The program sees the advice refused, and
-its memory stays as it was:
+fail with `EINVAL` when the address falls in one of the task's runs mapped
+from the images. Memory read into the same VMA between runs is private and
+zeroes as usual. Touching runs are merged.
+
+Past 360 ranges, the closest runs are merged too, covering the private pages
+between them. The restore log counts those pages. Refusing on them keeps
+memory, which is the safe side.
+
+The program sees the advice refused, and its memory stays as it was:
 
 - jemalloc treats the extent as not purged;
 - glibc and the Go runtime ignore the result.
@@ -71,7 +104,7 @@ its memory stays as it was:
 
 Limits:
 
-- A call that starts before a mapped VMA and runs into it is not caught.
+- A call that starts before a mapped run and runs into it is not caught.
 - A task in seccomp strict mode gets no guard.
 - The filter is x86-64 only.
 
@@ -109,10 +142,13 @@ version and the build image.
   - two adjacent VMAs;
   - a VMA with holes and pages dirtied after the pre-dump.
 
-  It also runs a PID namespace through three generations of dump and
-  `--share-pages` restore with `--share-images-root`. It checks:
-  - what each dump holds;
-  - a process forked after a restore;
+  It also runs a PID namespace through five generations of dump and
+  `--share-pages` restore with `--share-images-root` and `--share-stamp`. It
+  checks:
+  - what each dump holds, copied memory included;
+  - two dumps in a row that leave the tasks running;
+  - a process forked after a restore, and one that takes a restored task's
+    pid;
   - every page's contents;
-  - the guard.
+  - the guard, including memory read between mapped runs.
 - `sharedpages.sh` in the same directory runs it through the server.

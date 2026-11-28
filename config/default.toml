@@ -51,7 +51,8 @@ dump_compression = "none"
 shared_pages = false
 # With shared_pages, madvise(MADV_DONTNEED) on memory mapped from a dump:
 # "fail" refuses it with EINVAL; "reread" drops the pages, which then read
-# the dump again, not zeros.
+# the dump again, not zeros. "reread" breaks allocators that expect zeroed
+# pages (jemalloc) and is for measurement only.
 shared_pages_discard = "fail"
 # With shared_pages, only mappings of at least this many MiB are mapped from
 # the dump; smaller ones are copied. 0 maps any.

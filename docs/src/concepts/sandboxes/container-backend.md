@@ -72,8 +72,10 @@ It is off by default.
 Such a sandbox can be paused, fully forked and snapshotted like any other,
 which allows branching several levels deep (tree search, say).
 
-- **What each dump holds.** It names the dump the sandbox was restored from
-  as its parent and holds only the pages written since. The parent's files
+- **What each dump holds.** It names the dump the sandbox was restored from,
+  or its last fork or snapshot, as its parent. It holds only the pages written
+  since, including memory the restore copied. A process started after the
+  restore is dumped whole. The parent's files
   are then hard-linked into the new dump, so the dump stands alone: a pause
   survives a restart, and a snapshot's archive launches on any node. The
   links take no space on the node, and every dump in the chain shares its
@@ -88,8 +90,10 @@ What changes for the processes:
   forced purge) do not expect. By default (`shared_pages_discard = "fail"`)
   such calls fail with `EINVAL` and the memory stays as it is: jemalloc then
   treats it as not purged, and glibc and Go ignore the result.
-  `shared_pages_discard = "reread"` lets them through. A call that starts
-  before a shared mapping and runs into it is not caught.
+  `shared_pages_discard = "reread"` lets them through. That mode is for
+  measurement only: it breaks allocators that expect zeroed pages, and the
+  server warns at startup. A call that starts before a shared mapping and
+  runs into it is not caught.
 - **Small mappings.** `shared_pages_min_vma_mb` keeps mappings smaller than
   it private (copied).
 - **Processes with children.** A process with children in the dump restores

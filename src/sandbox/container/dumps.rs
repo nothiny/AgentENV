@@ -197,6 +197,7 @@ impl DumpCache {
             }
             return Err(err);
         }
+        ensure_share_id(&staging)?;
         std::fs::rename(&staging, &dir)
             .with_context(|| format!("move {} to {}", staging.display(), dir.display()))?;
         let bytes = super::snapshot::dir_bytes(&dir)?;
@@ -218,6 +219,7 @@ impl DumpCache {
             .with_context(|| format!("create {}", self.root.display()))?;
         let target = self.root.join(key);
         remove_dir(&target)?;
+        ensure_share_id(dir)?;
         std::fs::rename(dir, &target)
             .with_context(|| format!("move {} to {}", dir.display(), target.display()))?;
         let bytes = super::snapshot::dir_bytes(&target)?;
@@ -244,10 +246,12 @@ impl DumpCache {
         let key = format!("linked-{}", uuid::Uuid::now_v7().simple());
         let staging = self.root.join(format!("{key}.tmp"));
         let target = self.root.join(&key);
-        let linked = super::chain::link_tree(dir, &staging).and_then(|()| {
-            std::fs::rename(&staging, &target)
-                .with_context(|| format!("move {} to {}", staging.display(), target.display()))
-        });
+        let linked = ensure_share_id(dir)
+            .and_then(|()| super::chain::link_tree(dir, &staging))
+            .and_then(|()| {
+                std::fs::rename(&staging, &target)
+                    .with_context(|| format!("move {} to {}", staging.display(), target.display()))
+            });
         if let Err(err) = linked {
             if let Err(cleanup) = remove_dir(&staging) {
                 warn!(dump = %staging.display(), error = %format_args!("{cleanup:#}"), "failed to remove a partly linked dump");
@@ -347,6 +351,21 @@ impl DumpCache {
         keys
     }
 }
+
+/// Names the dump in `dir`, if CRIU has not: a restore stamps its
+/// processes against this name, and a later dump trusts their soft-dirty
+/// bits only against a parent of that name (images/criu/README.md).
+fn ensure_share_id(dir: &Path) -> Result<()> {
+    let path = dir.join(SHARE_ID);
+    if path.exists() {
+        return Ok(());
+    }
+    std::fs::write(&path, format!("{}\n", uuid::Uuid::now_v7().simple()))
+        .with_context(|| format!("write {}", path.display()))
+}
+
+/// CRIU's name for a dump's content (`share-stamp`).
+const SHARE_ID: &str = "share-id";
 
 fn check_key(key: &str) -> Result<()> {
     if key.is_empty()
@@ -475,7 +494,8 @@ mod tests {
         std::fs::create_dir_all(&captured)?;
         std::fs::write(captured.join("pages-1.img"), vec![1u8; 1 << 20])?;
         let other = archive(temp.path(), "other", 1 << 20).await?;
-        let cache = cache(temp.path(), 1 << 20);
+        // Room for one, with its share-id.
+        let cache = cache(temp.path(), (1 << 20) + 4096);
         cache.adopt("kept", &captured)?;
         assert!(!captured.exists());
         let lease = cache.acquire("kept", Path::new("/nonexistent.tar")).await?;

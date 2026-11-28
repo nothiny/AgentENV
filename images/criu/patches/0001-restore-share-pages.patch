@@ -1,13 +1,14 @@
 diff --git a/criu/config.c b/criu/config.c
-index 1322a49..7b316fd 100644
+index 1322a49..6325f7f 100644
 --- a/criu/config.c
 +++ b/criu/config.c
-@@ -700,9 +700,13 @@ int parse_options(int argc, char **argv, bool *usage_error, bool *has_exec_cmd,
+@@ -700,9 +700,14 @@ int parse_options(int argc, char **argv, bool *usage_error, bool *has_exec_cmd,
  		BOOL_OPT("skip-file-rwx-check", &opts.skip_file_rwx_check),
  		{ "lsm-mount-context", required_argument, 0, 1099 },
  		{ "network-lock", required_argument, 0, 1100 },
 +		{ "share-images-root", required_argument, 0, 1110 },
 +		{ "share-pages-min-vma", required_argument, 0, 1111 },
++		{ "share-stamp", required_argument, 0, 1112 },
  		BOOL_OPT("mntns-compat-mode", &opts.mntns_compat_mode),
  		BOOL_OPT("unprivileged", &opts.unprivileged),
  		BOOL_OPT("ghost-fiemap", &opts.ghost_fiemap),
@@ -16,7 +17,7 @@ index 1322a49..7b316fd 100644
  		{},
  	};
  
-@@ -1030,6 +1034,12 @@ int parse_options(int argc, char **argv, bool *usage_error, bool *has_exec_cmd,
+@@ -1030,6 +1035,15 @@ int parse_options(int argc, char **argv, bool *usage_error, bool *has_exec_cmd,
  		case 1099:
  			SET_CHAR_OPTS(lsm_mount_context, optarg);
  			break;
@@ -26,14 +27,54 @@ index 1322a49..7b316fd 100644
 +		case 1111:
 +			opts.share_pages_min_vma = atol(optarg);
 +			break;
++		case 1112:
++			SET_CHAR_OPTS(share_stamp, optarg);
++			break;
  		case 1100:
  			has_network_lock_opt = true;
  			if (!strcmp("iptables", optarg)) {
+@@ -1124,6 +1138,10 @@ int check_options(void)
+ 		}
+ 	}
+ 
++	/* Stamped dumps reset soft-dirty, so the next one builds on them. */
++	if (opts.share_stamp && opts.mode == CR_DUMP && kdat.has_dirty_track)
++		opts.track_mem = true;
++
+ 	if (opts.track_mem && !kdat.has_dirty_track) {
+ 		pr_err("Tracking memory is not available. Consider omitting --track-mem option.\n");
+ 		return 1;
+diff --git a/criu/cr-dump.c b/criu/cr-dump.c
+index 302078c..fc5a6a7 100644
+--- a/criu/cr-dump.c
++++ b/criu/cr-dump.c
+@@ -2091,6 +2091,10 @@ static int cr_dump_finish(int ret)
+ 
+ 	cr_plugin_fini(CR_PLUGIN_STAGE__DUMP, ret);
+ 
++	/* The tasks run on with soft-dirty reset against this dump. */
++	if (!ret && !post_dump_ret && opts.final_state == TASK_ALIVE && share_stamp_dumped())
++		pr_warn("share-pages: no stamp; the next dump writes copied memory whole\n");
++
+ 	pstree_switch_state(root_item, (ret || post_dump_ret) ? TASK_ALIVE : opts.final_state);
+ 	timing_stop(TIME_FROZEN);
+ 	free_pstree(root_item);
 diff --git a/criu/cr-restore.c b/criu/cr-restore.c
-index 1f4881d..305e877 100644
+index 1f4881d..d0026f4 100644
 --- a/criu/cr-restore.c
 +++ b/criu/cr-restore.c
-@@ -3304,6 +3304,7 @@ static int sigreturn_restore(pid_t pid, struct task_restore_args *task_args, uns
+@@ -2245,6 +2245,10 @@ skip_ns_bouncing:
+ 	 * mapped memory) could be done sanely once the pie code hands
+ 	 * over the control to master process.
+ 	 */
++	/* Stopped still: soft-dirty is reset against the restored dump. */
++	if (share_stamp_restored())
++		pr_warn("share-pages: no stamp; a dump of these tasks writes copied memory whole\n");
++
+ 	pr_info("Run late stage hook from criu master for external devices\n");
+ 	for_each_pstree_item(item) {
+ 		if (!task_alive(item))
+@@ -3304,6 +3308,7 @@ static int sigreturn_restore(pid_t pid, struct task_restore_args *task_args, uns
  	RST_MEM_FIXUP_PPTR(task_args->helpers);
  	RST_MEM_FIXUP_PPTR(task_args->zombies);
  	RST_MEM_FIXUP_PPTR(task_args->vma_ios);
@@ -41,7 +82,7 @@ index 1f4881d..305e877 100644
  	RST_MEM_FIXUP_PPTR(task_args->inotify_fds);
  
  	task_args->compatible_mode = core_is_compat(core);
-@@ -3461,6 +3462,9 @@ static int sigreturn_restore(pid_t pid, struct task_restore_args *task_args, uns
+@@ -3461,6 +3466,9 @@ static int sigreturn_restore(pid_t pid, struct task_restore_args *task_args, uns
  	task_args->thread_args = thread_args;
  
  	task_args->auto_dedup = opts.auto_dedup;
@@ -52,10 +93,10 @@ index 1f4881d..305e877 100644
  	/*
  	 * In the restorer we need to know if it is SELinux or not. For SELinux
 diff --git a/criu/include/cr_options.h b/criu/include/cr_options.h
-index ab0bd8f..da383d2 100644
+index ab0bd8f..594f2e9 100644
 --- a/criu/include/cr_options.h
 +++ b/criu/include/cr_options.h
-@@ -180,6 +180,14 @@ struct cr_options {
+@@ -180,6 +180,16 @@ struct cr_options {
  	bool aufs; /* auto-detected, not via cli */
  	bool overlayfs;
  	int ghost_fiemap;
@@ -67,6 +108,8 @@ index ab0bd8f..da383d2 100644
 +	long share_pages_min_vma;
 +	/* Dump: private mappings of page images under this directory are anonymous memory */
 +	char *share_images_root;
++	/* Restore writes, dump reads and rewrites: which tasks' soft-dirty bits are against which dump */
++	char *share_stamp;
  #ifdef CONFIG_BINFMT_MISC_VIRTUALIZED
  	bool has_binfmt_misc; /* auto-detected */
  #endif
@@ -83,6 +126,21 @@ index afa7d5e..ad151a2 100644
  #define VMA_EXT_PLUGIN	  (1 << 27)
  #define VMA_CLOSE	  (1 << 28)
  #define VMA_NO_PROT_WRITE (1 << 29)
+diff --git a/criu/include/mem.h b/criu/include/mem.h
+index 3618c9c..b83b2d8 100644
+--- a/criu/include/mem.h
++++ b/criu/include/mem.h
+@@ -25,6 +25,10 @@ struct mem_dump_ctl {
+ extern bool vma_has_guard_gap_hidden(struct vma_area *vma);
+ extern bool page_is_zero(u64 pme);
+ extern bool page_in_parent(bool dirty);
++/* --share-stamp: after a restore, before the tasks resume. */
++extern int share_stamp_restored(void);
++/* --share-stamp: after a dump that leaves the tasks running. */
++extern int share_stamp_dumped(void);
+ extern int prepare_mm_pid(struct pstree_item *i);
+ extern void prepare_cow_vmas(void);
+ extern int do_task_reset_dirty_track(int pid);
 diff --git a/criu/include/pagemap.h b/criu/include/pagemap.h
 index 3ae15de..324ddbe 100644
 --- a/criu/include/pagemap.h
@@ -193,10 +251,18 @@ index b8ddfc1..cc41111 100644
  
  		struct /* for restore */ {
 diff --git a/criu/mem.c b/criu/mem.c
-index c9578ef..78bb545 100644
+index c9578ef..2951f70 100644
 --- a/criu/mem.c
 +++ b/criu/mem.c
-@@ -379,6 +379,142 @@ static int detect_pid_reuse(struct pstree_item *item, struct proc_pid_stat *pps,
+@@ -31,6 +31,7 @@
+ #include "prctl.h"
+ #include "compel/infect-util.h"
+ #include "pidfd-store.h"
++#include "proc_parse.h"
+ 
+ #include "protobuf.h"
+ #include "images/pagemap.pb-c.h"
+@@ -379,6 +380,366 @@ static int detect_pid_reuse(struct pstree_item *item, struct proc_pid_stat *pps,
  	return 0;
  }
  
@@ -295,7 +361,7 @@ index c9578ef..78bb545 100644
 + * swapped; every other page reads the image's data, and is a hole if the
 + * parent has exactly that page, or is dumped (the parasite reads it in).
 + */
-+static int generate_share_iovs(struct vma_area *vma, struct page_pipe *pp, u64 *pvaddr)
++static int generate_share_iovs(struct vma_area *vma, struct page_pipe *pp, u64 *pvaddr, bool trusted)
 +{
 +	unsigned long nr_written = 0, nr_holes = 0;
 +	unsigned long vaddr = *pvaddr;
@@ -313,8 +379,19 @@ index c9578ef..78bb545 100644
 +		for (i = 0; i < n; i++, vaddr += PAGE_SIZE) {
 +			u64 pme = map[i];
 +			bool written = (pme & PME_SWAP) || ((pme & PME_PRESENT) && !(pme & PME_FILE));
++			bool hole;
 +
-+			if (!written && share_page_in_parent(vma, vaddr)) {
++			/*
++			 * A trusted task's copied page not written since the
++			 * stamp is the parent's; any other page that still
++			 * reads the image is the parent's if it maps the same
++			 * image there.
++			 */
++			if (written)
++				hole = trusted && !(pme & PME_SOFT_DIRTY);
++			else
++				hole = share_page_in_parent(vma, vaddr);
++			if (hole) {
 +				ret = page_pipe_add_hole(pp, vaddr, PP_HOLE_PARENT);
 +				if (!ret)
 +					nr_holes++;
@@ -336,10 +413,223 @@ index c9578ef..78bb545 100644
 +	return ret;
 +}
 +
++/*
++ * --share-stamp. Soft-dirty bits say which pages a task wrote since they
++ * were last reset, but not against which dump, nor whether the task at a
++ * pid is the one that was there. The stamp says both: the share-id of a
++ * dump, and the tasks (host pid, pid, start time) whose bits were reset
++ * when that dump was restored, or when it was dumped with the tasks left
++ * running. A dump whose parent has that share-id trusts soft-dirty for
++ * those tasks: their unwritten pages become holes in the parent. Every
++ * dump with the stamp first removes it, since it resets the bits, and
++ * writes it again only once it has succeeded with the tasks running.
++ */
++#define SHARE_ID_FILE "share-id"
++#define SHARE_ID_LEN 64
++
++struct share_stamp_task {
++	int real, vpid;
++	unsigned long long start;
++};
++
++static struct {
++	bool loaded;
++	/* The parent is the stamped dump. */
++	bool matches;
++	struct share_stamp_task *tasks;
++	int nr;
++} share_stamp;
++
++/* The share-id of the images at dfd, 1 if there is one. */
++static int read_share_id(int dfd, char *id)
++{
++	ssize_t n;
++	int fd;
++
++	fd = openat(dfd, SHARE_ID_FILE, O_RDONLY);
++	if (fd < 0)
++		return errno == ENOENT ? 0 : -1;
++	n = read(fd, id, SHARE_ID_LEN - 1);
++	close(fd);
++	if (n <= 0)
++		return 0;
++	id[n] = 0;
++	id[strcspn(id, "\n")] = 0;
++	return id[0] ? 1 : 0;
++}
++
++static int write_stamp(const char *id)
++{
++	char tmp[PATH_MAX];
++	struct pstree_item *item;
++	FILE *f;
++
++	snprintf(tmp, sizeof(tmp), "%s.tmp", opts.share_stamp);
++	f = fopen(tmp, "w");
++	if (!f) {
++		pr_perror("Can't write %s", tmp);
++		return -1;
++	}
++	fprintf(f, "%s\n", id);
++	for_each_pstree_item(item) {
++		struct proc_pid_stat st;
++
++		if (!task_alive(item))
++			continue;
++		if (parse_pid_stat(item->pid->real, &st)) {
++			fclose(f);
++			unlink(tmp);
++			return -1;
++		}
++		fprintf(f, "%d %d %llu\n", item->pid->real, vpid(item), st.start_time);
++	}
++	if (fclose(f) || rename(tmp, opts.share_stamp)) {
++		pr_perror("Can't write %s", opts.share_stamp);
++		unlink(tmp);
++		return -1;
++	}
++	pr_info("share-pages: stamped the tasks against dump %s\n", id);
++	return 0;
++}
++
++/* Resets every task's soft-dirty bits; 1 if the kernel cannot. */
++static int reset_all_dirty_tracks(void)
++{
++	struct pstree_item *item;
++
++	if (!kdat.has_dirty_track)
++		return 1;
++	for_each_pstree_item(item) {
++		int ret;
++
++		if (!task_alive(item))
++			continue;
++		ret = do_task_reset_dirty_track(item->pid->real);
++		if (ret)
++			return ret;
++	}
++	return 0;
++}
++
++int share_stamp_restored(void)
++{
++	char id[SHARE_ID_LEN];
++	int ret;
++
++	if (!opts.share_stamp || !opts.share_pages)
++		return 0;
++	unlink(opts.share_stamp);
++	ret = read_share_id(get_service_fd(IMG_FD_OFF), id);
++	if (ret <= 0)
++		return ret;
++	ret = reset_all_dirty_tracks();
++	if (ret)
++		return ret < 0 ? -1 : 0;
++	return write_stamp(id);
++}
++
++int share_stamp_dumped(void)
++{
++	char id[SHARE_ID_LEN];
++	unsigned char r[16];
++	int dfd = get_service_fd(IMG_FD_OFF), fd, i, ret;
++
++	if (!opts.share_stamp || !opts.track_mem)
++		return 0;
++	ret = read_share_id(dfd, id);
++	if (ret < 0)
++		return -1;
++	if (!ret) {
++		fd = open("/dev/urandom", O_RDONLY);
++		if (fd < 0 || read(fd, r, sizeof(r)) != sizeof(r)) {
++			pr_perror("Can't make a share-id");
++			close_safe(&fd);
++			return -1;
++		}
++		close(fd);
++		for (i = 0; i < sizeof(r); i++)
++			sprintf(id + 2 * i, "%02x", r[i]);
++		fd = openat(dfd, SHARE_ID_FILE, O_WRONLY | O_CREAT | O_EXCL, 0644);
++		if (fd < 0 || dprintf(fd, "%s\n", id) < 0) {
++			pr_perror("Can't write the share-id");
++			close_safe(&fd);
++			return -1;
++		}
++		close(fd);
++	}
++	return write_stamp(id);
++}
++
++/* Reads the stamp once per dump, and removes it: this dump resets the bits. */
++static void share_stamp_load(void)
++{
++	char parent[SHARE_ID_LEN], id[SHARE_ID_LEN];
++	char line[128];
++	int pfd = -1;
++	FILE *f;
++
++	if (share_stamp.loaded)
++		return;
++	share_stamp.loaded = true;
++	if (!opts.share_stamp)
++		return;
++	f = fopen(opts.share_stamp, "r");
++	if (!f)
++		return;
++	if (!fgets(id, sizeof(id), f)) {
++		fclose(f);
++		goto out;
++	}
++	id[strcspn(id, "\n")] = 0;
++	while (fgets(line, sizeof(line), f)) {
++		struct share_stamp_task t, *tasks;
++
++		if (sscanf(line, "%d %d %llu", &t.real, &t.vpid, &t.start) != 3)
++			continue;
++		tasks = xrealloc(share_stamp.tasks, (share_stamp.nr + 1) * sizeof(t));
++		if (!tasks)
++			break;
++		share_stamp.tasks = tasks;
++		share_stamp.tasks[share_stamp.nr++] = t;
++	}
++	fclose(f);
++	if (opts.img_parent && !open_parent(get_service_fd(IMG_FD_OFF), &pfd) && pfd >= 0) {
++		share_stamp.matches = read_share_id(pfd, parent) > 0 && !strcmp(parent, id);
++		close(pfd);
++	}
++	pr_info("share-pages: stamp %s, %d tasks, %s the parent\n", id, share_stamp.nr,
++		share_stamp.matches ? "matching" : "not matching");
++out:
++	unlink(opts.share_stamp);
++}
++
++/* Whether soft-dirty of item is against the parent (see share_stamp_load). */
++static bool share_task_trusted(struct pstree_item *item, struct proc_pid_stat *stat)
++{
++	struct proc_pid_stat buf;
++	int i;
++
++	share_stamp_load();
++	if (!share_stamp.matches)
++		return false;
++	if (!stat) {
++		if (parse_pid_stat(item->pid->real, &buf))
++			return false;
++		stat = &buf;
++	}
++	for (i = 0; i < share_stamp.nr; i++) {
++		struct share_stamp_task *t = &share_stamp.tasks[i];
++
++		if (t->real == item->pid->real && t->vpid == vpid(item) && t->start == stat->start_time)
++			return true;
++	}
++	return false;
++}
++
  static int generate_vma_iovs(struct pstree_item *item, struct vma_area *vma, struct page_pipe *pp,
  			     struct page_xfer *xfer, struct parasite_dump_pages_args *args, struct parasite_ctl *ctl,
  			     pmc_t *pmc, bool has_parent, bool pre_dump, int parent_predump_mode)
-@@ -456,14 +592,17 @@ static int generate_vma_iovs(struct pstree_item *item, struct vma_area *vma, str
+@@ -456,14 +817,17 @@ static int generate_vma_iovs(struct pstree_item *item, struct vma_area *vma, str
  		has_parent = false;
  	}
  
@@ -353,13 +643,13 @@ index c9578ef..78bb545 100644
  again:
 -	ret = generate_iovs(item, vma, pp, pmc, &vaddr, has_parent);
 +	if (vma->share_path)
-+		ret = generate_share_iovs(vma, pp, &vaddr);
++		ret = generate_share_iovs(vma, pp, &vaddr, has_parent);
 +	else
 +		ret = generate_iovs(item, vma, pp, pmc, &vaddr, has_parent);
  	if (ret == -EAGAIN) {
  		BUG_ON(!(pp->flags & PP_CHUNK_MODE));
  
-@@ -541,7 +680,15 @@ static int __parasite_dump_pages_seized(struct pstree_item *item, struct parasit
+@@ -541,7 +905,15 @@ static int __parasite_dump_pages_seized(struct pstree_item *item, struct parasit
  			xfer.parent = NULL + 1;
  	}
  
@@ -376,16 +666,21 @@ index c9578ef..78bb545 100644
  		possible_pid_reuse = detect_pid_reuse(item, mdc->stat, mdc->parent_ie);
  		if (possible_pid_reuse == -1)
  			goto out_xfer;
-@@ -551,7 +698,7 @@ static int __parasite_dump_pages_seized(struct pstree_item *item, struct parasit
+@@ -551,7 +923,12 @@ static int __parasite_dump_pages_seized(struct pstree_item *item, struct parasit
  	 * Step 1 -- generate the pagemap
  	 */
  	args->off = 0;
 -	has_parent = !!xfer.parent && !possible_pid_reuse;
-+	has_parent = !!xfer.parent && !possible_pid_reuse && !opts.share_images_root;
++	if (opts.share_images_root)
++		has_parent = !!xfer.parent && share_task_trusted(item, mdc->stat);
++	else
++		has_parent = !!xfer.parent && !possible_pid_reuse;
++	pr_info("share-pages: pid %d %s soft-dirty against the parent\n", item->pid->real,
++		has_parent ? "trusts" : "does not trust");
  	if (mdc->parent_ie)
  		parent_predump_mode = mdc->parent_ie->pre_dump_mode;
  
-@@ -592,6 +739,7 @@ static int __parasite_dump_pages_seized(struct pstree_item *item, struct parasit
+@@ -592,6 +969,7 @@ static int __parasite_dump_pages_seized(struct pstree_item *item, struct parasit
  		goto out_xfer;
  	exit_code = 0;
  out_xfer:
@@ -393,7 +688,7 @@ index c9578ef..78bb545 100644
  	if (!mdc->pre_dump)
  		xfer.close(&xfer);
  out_pp:
-@@ -1076,6 +1224,73 @@ static int premap_priv_vmas(struct pstree_item *t, struct vm_area_list *vmas, vo
+@@ -1076,6 +1454,73 @@ static int premap_priv_vmas(struct pstree_item *t, struct vm_area_list *vmas, vo
  	return ret;
  }
  
@@ -467,7 +762,7 @@ index c9578ef..78bb545 100644
  static int restore_priv_vma_content(struct pstree_item *t, struct page_read *pr)
  {
  	struct vma_area *vma;
-@@ -1089,6 +1304,7 @@ static int restore_priv_vma_content(struct pstree_item *t, struct page_read *pr)
+@@ -1089,6 +1534,7 @@ static int restore_priv_vma_content(struct pstree_item *t, struct page_read *pr)
  	unsigned int nr_compared = 0;
  	unsigned int nr_enqueued = 0;
  	unsigned int nr_lazy = 0;
@@ -475,7 +770,7 @@ index c9578ef..78bb545 100644
  	unsigned long va;
  
  	vma = list_first_entry(vmas, struct vma_area, list);
-@@ -1207,6 +1423,15 @@ static int restore_priv_vma_content(struct pstree_item *t, struct page_read *pr)
+@@ -1207,6 +1653,15 @@ static int restore_priv_vma_content(struct pstree_item *t, struct page_read *pr)
  
  				nr = min_t(int, nr_pages - i, (vma->e->end - va) / PAGE_SIZE);
  
@@ -491,7 +786,7 @@ index c9578ef..78bb545 100644
  				ret = pr->read_pages(pr, va, nr, p, PR_ASYNC);
  				if (ret < 0)
  					goto err_read;
-@@ -1263,6 +1488,7 @@ err_read:
+@@ -1263,6 +1718,7 @@ err_read:
  	pr_info("nr_dropped_pages:  %d\n", nr_dropped);
  	pr_info("nr_enqueued:       %d\n", nr_enqueued);
  	pr_info("nr_lazy:           %d\n", nr_lazy);
@@ -499,7 +794,7 @@ index c9578ef..78bb545 100644
  
  	return 0;
  
-@@ -1494,5 +1720,20 @@ int prepare_vmas(struct pstree_item *t, struct task_restore_args *ta)
+@@ -1494,5 +1950,20 @@ int prepare_vmas(struct pstree_item *t, struct task_restore_args *ta)
  			vma_premmaped_start(vme) = vma->premmaped_addr;
  	}
  
@@ -580,7 +875,7 @@ index 85bb922..c0235e9 100644
  {
  	int fd;
 diff --git a/criu/pie/restorer.c b/criu/pie/restorer.c
-index 348ce66..19e2ed2 100644
+index 348ce66..d0353ef 100644
 --- a/criu/pie/restorer.c
 +++ b/criu/pie/restorer.c
 @@ -43,6 +43,7 @@
@@ -591,7 +886,7 @@ index 348ce66..19e2ed2 100644
  
  #include "images/creds.pb-c.h"
  #include "images/mm.pb-c.h"
-@@ -1503,6 +1504,298 @@ static int fd_poll(int inotify_fd)
+@@ -1503,6 +1504,313 @@ static int fd_poll(int inotify_fd)
  	return sys_ppoll(&pfd, 1, &tmo, NULL, sizeof(sigset_t));
  }
  
@@ -600,11 +895,15 @@ index 348ce66..19e2ed2 100644
 + * reads the file back, not zeros, so on memory mapped from the images it
 + * would hand a program the dump's data where it expects zeros. A seccomp
 + * filter makes such calls fail with EINVAL instead: the program sees the
-+ * advice refused and its data unchanged. Its ranges are the VMAs with
-+ * shared runs, merged to at most SHARE_GUARD_MAX. A call starting before a
-+ * range is not caught.
++ * advice refused and its data unchanged. Its ranges are exactly the runs
++ * mapped from the images: memory read into a VMA beside them is private
++ * and zeroes as usual. Touching runs merge; past SHARE_GUARD_MAX the
++ * closest merge too, covering the private pages between them (refused
++ * advice keeps memory, which is the safe side; the log counts them). The
++ * scan is linear, and only madvise(MADV_DONTNEED) calls reach it. A call
++ * starting before a range is not caught.
 + */
-+#define SHARE_GUARD_MAX 64
++#define SHARE_GUARD_MAX 360
 +#define SHARE_GUARD_HEAD 16
 +#define SHARE_GUARD_RANGE 11
 +
@@ -612,6 +911,8 @@ index 348ce66..19e2ed2 100644
 +	unsigned long start, end;
 +} guard_ranges[SHARE_GUARD_MAX];
 +static unsigned int guard_n;
++/* Private pages the guard covers after merging past SHARE_GUARD_MAX. */
++static unsigned long guard_overcover;
 +static struct sock_filter guard_prog[SHARE_GUARD_HEAD + SHARE_GUARD_MAX * SHARE_GUARD_RANGE + 1];
 +static unsigned short guard_len;
 +
@@ -645,6 +946,7 @@ index 348ce66..19e2ed2 100644
 +			best = i;
 +		}
 +	}
++	guard_overcover += gap / PAGE_SIZE;
 +	if (start < guard_ranges[best].start)
 +		guard_ranges[best].start = start;
 +	if (end > guard_ranges[best].end)
@@ -700,7 +1002,8 @@ index 348ce66..19e2ed2 100644
 +	}
 +	f[n++] = GUARD_STMT(BPF_RET | BPF_K, GUARD_ALLOW);
 +	guard_len = n;
-+	pr_info("share-pages: guarding %u ranges against MADV_DONTNEED\n", guard_n);
++	pr_info("share-pages: guarding %u ranges against MADV_DONTNEED (%lu private pages covered by merging)\n",
++		guard_n, guard_overcover);
 +#endif
 +}
 +
@@ -784,7 +1087,7 @@ index 348ce66..19e2ed2 100644
 +						   args->vma_ios_fd, off);
 +
 +			if (m == base) {
-+				guard_add(vma->start, vma->end);
++				guard_add(base, base + piece);
 +				*mapped += piece;
 +				base += piece;
 +				off += piece;
@@ -859,9 +1162,16 @@ index 348ce66..19e2ed2 100644
 +	unsigned long dst = vma_entry->start;
 +	unsigned long len = vma_entry_len(vma_entry);
 +	unsigned long guard = 0, tmp;
++	unsigned int i;
 +
 +	pr_info("Remap %lx->%lx len %lx in pieces\n", src, dst, len);
-+	guard_add(dst, dst + len);
++	/* The runs mapped from the images, not the gaps read between them. */
++	for (i = 0; i < args->share_runs_n; i++) {
++		struct restore_share_run *run = args->share_runs + i;
++
++		if (run->start >= dst && run->start < dst + len)
++			guard_add(run->start, run->start + run->len);
++	}
 +	if (src == dst)
 +		return 0;
 +
@@ -890,7 +1200,7 @@ index 348ce66..19e2ed2 100644
  /*
   * Call preadv() but limit size of the read. Zero `max_to_read` skips the limit.
   */
-@@ -1749,7 +2042,8 @@ __visible long __export_restore_task(struct task_restore_args *args)
+@@ -1749,7 +2057,8 @@ __visible long __export_restore_task(struct task_restore_args *args)
  		if (vma_entry_is(vma_entry, VMA_AREA_SHSTK))
  			continue;
  
@@ -900,7 +1210,7 @@ index 348ce66..19e2ed2 100644
  			goto core_restore_end;
  	}
  
-@@ -1773,7 +2067,8 @@ __visible long __export_restore_task(struct task_restore_args *args)
+@@ -1773,7 +2082,8 @@ __visible long __export_restore_task(struct task_restore_args *args)
  		if (vma_entry_is(vma_entry, VMA_AREA_SHSTK))
  			continue;
  
@@ -910,7 +1220,7 @@ index 348ce66..19e2ed2 100644
  			goto core_restore_end;
  	}
  
-@@ -1824,6 +2119,14 @@ __visible long __export_restore_task(struct task_restore_args *args)
+@@ -1824,6 +2134,14 @@ __visible long __export_restore_task(struct task_restore_args *args)
  		ssize_t r;
  
  		while (nr) {
@@ -925,7 +1235,7 @@ index 348ce66..19e2ed2 100644
  			pr_debug("Preadv %lx:%d... (%d iovs)\n", (unsigned long)iovs->iov_base, (int)iovs->iov_len, nr);
  			/*
  			 * If we're requested to punch holes in the file after reading we do
-@@ -1866,6 +2169,11 @@ __visible long __export_restore_task(struct task_restore_args *args)
+@@ -1866,6 +2184,11 @@ __visible long __export_restore_task(struct task_restore_args *args)
  		rio = ((void *)rio) + RIO_SIZE(rio->nr_iovs);
  	}
  
@@ -937,7 +1247,7 @@ index 348ce66..19e2ed2 100644
  	if (args->vma_ios_fd != -1)
  		sys_close(args->vma_ios_fd);
  
-@@ -2176,6 +2484,10 @@ __visible long __export_restore_task(struct task_restore_args *args)
+@@ -2176,6 +2499,10 @@ __visible long __export_restore_task(struct task_restore_args *args)
  	if (ret)
  		goto core_restore_end;
  

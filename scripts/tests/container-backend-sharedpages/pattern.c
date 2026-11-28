@@ -3,6 +3,8 @@
 //   SIGUSR1  verify every page          -> "<label> verify ok|bad N"
 //   SIGUSR2  write every 10th page      -> "<label> wrote N"
 //   SIGHUP   write every page           -> "<label> wrote N"
+//   SIGWINCH write every 100th page     -> "<label> wrote N" (pages the
+//            10% write also writes, with the same value)
 //   SIGALRM  write page 1, MADV_DONTNEED it, read it back
 //            -> "<label> dontneed zero|snapshot|other", or
 //               "<label> dontneed refused <errno>" if madvise failed and
@@ -67,6 +69,7 @@ int main(int argc, char **argv) {
     signal(SIGUSR2, on_signal);
     signal(SIGHUP, on_signal);
     signal(SIGALRM, on_signal);
+    signal(SIGWINCH, on_signal);
     log_line("ready", (long)getpid());
     for (;;) {
         pause();
@@ -84,6 +87,7 @@ int main(int argc, char **argv) {
         }
         case SIGUSR2: write_every(10); break;
         case SIGHUP: write_every(1); break;
+        case SIGWINCH: write_every(100); break;
         case SIGALRM: {
             uint64_t *page = mem + 512;
             page[0] = 0x1234;

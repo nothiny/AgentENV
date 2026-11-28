@@ -108,6 +108,9 @@ const RESTORE_POLL: Duration = Duration::from_millis(10);
 /// Where a dump keeps the pre-dump it builds on, relative to its own
 /// directory (CRIU links it as `parent`).
 const PRE_DUMP_DIR: &str = "pre";
+/// Where CRIU records, for a sandbox with shared pages, which of its
+/// processes write soft-dirty bits against which dump (`share-stamp`).
+const SHARE_STAMP: &str = "criu-share.stamp";
 /// The first envd probe after a restore; later ones back off to the usual.
 /// The runtime reports the container running a moment before its
 /// processes resume, so a short first probe retries soon after.
@@ -192,6 +195,15 @@ impl ContainerSandboxFactory {
                 false
             };
         crate::types::set_container_shared_pages(shared_pages);
+        if shared_pages
+            && config.container.shared_pages_discard == crate::cfg::SharedPagesDiscard::Reread
+        {
+            warn!(
+                "container.shared_pages_discard = \"reread\": MADV_DONTNEED on shared memory \
+                 reads the dump back instead of zeros, which breaks allocators that expect \
+                 zeroed pages (jemalloc)"
+            );
+        }
         let restores = NodeRestores::new(
             config.container.restore_concurrency,
             paths.dump_cache_base.clone(),
@@ -1125,6 +1137,14 @@ impl ContainerSandbox {
         let (criu_dir, rootfs_image_config) = self
             .capture_frozen(dir.path(), "container-fork-seal", "a full fork")
             .await?;
+        if self.shared_pages {
+            match self.restores.dumps.link(&criu_dir) {
+                Ok(lease) => self.rebase(lease),
+                Err(err) => {
+                    warn!(container = %self.container_id, error = %format_args!("{err:#}"), "cannot build later dumps on the fork's; they write copied memory whole")
+                }
+            }
+        }
         self.fork_capture(dir, criu_dir, rootfs_image_config, tools_image_config)
     }
 
@@ -1802,11 +1822,20 @@ impl ContainerSandbox {
         let root = &self.paths.dump_cache_base;
         std::fs::create_dir_all(root).with_context(|| format!("create {}", root.display()))?;
         Ok(bundle::SharePages {
+            stamp: self.work_dir.join(SHARE_STAMP),
             guard: config.shared_pages_discard == crate::cfg::SharedPagesDiscard::Fail,
             min_vma_pages: config.shared_pages_min_vma_mb.saturating_mul(256),
             images_root: std::fs::canonicalize(root)
                 .with_context(|| format!("resolve {}", root.display()))?,
         })
+    }
+
+    /// Builds this sandbox's later dumps on `lease`'s, a dump CRIU just made
+    /// of it with the processes left running: CRIU stamped their soft-dirty
+    /// bits against that dump (see images/criu/README.md).
+    fn rebase(&self, lease: DumpLease) {
+        info!(container = %self.container_id, dump = %lease.path().display(), "later dumps build on this one");
+        *self.dump_lease.lock().unwrap() = Some(lease);
     }
 
     /// For a sandbox that maps the dump it holds: the CRIU parent of its
@@ -2315,6 +2344,8 @@ impl SandboxBackend for ContainerSandbox {
                 for dir in ["criu", "rootfs", "drives"] {
                     let _ = std::fs::remove_dir_all(root.join(dir));
                 }
+                // The root itself, if nothing else is in it.
+                let _ = std::fs::remove_dir(root);
                 let resumed = self.thaw_paused().await;
                 Err(capture_failure(err, resumed))
             }
@@ -2359,6 +2390,13 @@ impl SandboxBackend for ContainerSandbox {
                 warn!(dump = %criu_dir.display(), error = %format_args!("{err:#}"), "failed to keep the snapshot dump for launches; they will unpack it");
                 std::fs::remove_dir_all(&criu_dir)
                     .with_context(|| format!("remove {}", criu_dir.display()))?;
+            } else if self.shared_pages {
+                match self.restores.dumps.acquire(&dump_id, &archive).await {
+                    Ok(lease) => self.rebase(lease),
+                    Err(err) => {
+                        warn!(container = %self.container_id, error = %format_args!("{err:#}"), "cannot build later dumps on the snapshot's; they write copied memory whole")
+                    }
+                }
             }
             Ok::<_, anyhow::Error>(manifest)
         }
