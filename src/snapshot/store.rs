@@ -21,7 +21,8 @@ use crate::repository::backends::common::write_dense_overlaybd_layer_to_file;
 use crate::repository::{
     BlobBody, BlobKey, LayerRole, Repository, RepositoryError, RepositoryResult, SnapshotFile,
 };
-use crate::snapshot::SandboxSnapshotManifest;
+use crate::snapshot::dump_layer::pack_level;
+use crate::snapshot::{DumpLayerRef, SandboxSnapshotManifest};
 
 /// What was stored for one snapshot before its record is committed.
 #[derive(Debug)]
@@ -172,6 +173,9 @@ impl<'a, R: Repository + ?Sized> LayerStore<'a, R> {
                 BlobBody::File(&manifest.vm_state.path),
             )
             .await?;
+        if let Some(section) = manifest.container.as_ref() {
+            self.store_dump_layers(id, &section.dump_layers).await?;
+        }
         let manifest_bytes = serde_json::to_vec_pretty(manifest)
             .map_err(|error| RepositoryError::backend("serialize firecracker manifest", error))?;
         self.repository
@@ -210,6 +214,85 @@ impl<'a, R: Repository + ?Sized> LayerStore<'a, R> {
             });
         }
         Ok((rootfs_layers, memory_layers, attached_drives))
+    }
+
+    /// Stores the levels of a chain-referenced container dump the
+    /// repository lacks; the others are already shared by the snapshots
+    /// whose chains have them, and cost nothing again.
+    async fn store_dump_layers(
+        &mut self,
+        id: &SnapshotId,
+        layers: &[DumpLayerRef],
+    ) -> RepositoryResult<()> {
+        let (mut stored, mut stored_bytes, mut shared) = (0usize, 0u64, 0usize);
+        for layer in layers {
+            let key = BlobKey::Layer {
+                digest: layer.digest.clone(),
+                role: LayerRole::Dump,
+            };
+            if self.repository.has_blob(&key).await? {
+                shared += 1;
+                continue;
+            }
+            let mut repacked = None;
+            let path = match (&layer.path, &layer.dir) {
+                (Some(path), _) => path.clone(),
+                // A level an earlier capture packed, whose snapshot was never
+                // stored: pack it again.
+                (None, Some(dir)) => {
+                    let staged = self.repository.staging_file()?;
+                    let packed =
+                        pack_level(dir.clone(), staged.path().to_path_buf(), layer.compressed)
+                            .await
+                            .map_err(|error| {
+                                RepositoryError::backend(
+                                    format!("pack dump level {}", dir.display()),
+                                    error,
+                                )
+                            })?;
+                    if packed.digest != layer.digest {
+                        return Err(RepositoryError::Backend {
+                            message: format!(
+                                "dump level {} packs to {}, not the {} its record names",
+                                dir.display(),
+                                packed.digest,
+                                layer.digest
+                            ),
+                            source: None,
+                        });
+                    }
+                    let path = staged.path().to_path_buf();
+                    repacked = Some(staged);
+                    path
+                }
+                (None, None) => {
+                    return Err(RepositoryError::InvalidRequest {
+                        reason: format!(
+                            "dump layer {} is neither stored nor on this node",
+                            layer.digest
+                        ),
+                    })
+                }
+            };
+            self.repository
+                .put_blob(&key, BlobBody::File(&path))
+                .await?;
+            drop(repacked);
+            stored += 1;
+            stored_bytes += layer.bytes;
+        }
+        if !layers.is_empty() {
+            info!(
+                snapshot_id = %id,
+                levels = layers.len(),
+                layers_stored = stored,
+                layer_bytes_stored = stored_bytes,
+                layers_shared = shared,
+                chain_bytes = layers.iter().map(|layer| layer.bytes).sum::<u64>(),
+                "snapshot dump layers stored"
+            );
+        }
+        Ok(())
     }
 
     /// Publishes a disk image to its source registry when the policy asks

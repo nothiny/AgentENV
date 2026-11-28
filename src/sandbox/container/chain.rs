@@ -33,6 +33,52 @@ pub(super) fn depth(dir: &Path) -> usize {
     depth
 }
 
+/// The levels of the dump chain at `dir`, `dir` first, each followed by
+/// the dump its parent link leads to.
+pub(super) fn levels(dir: &Path) -> Vec<PathBuf> {
+    let mut levels = vec![dir.to_path_buf()];
+    while levels.len() <= MAX_DEPTH * 4 && levels[levels.len() - 1].join(PARENT_LINK).is_dir() {
+        let next = levels[levels.len() - 1].join(PARENT_LINK);
+        levels.push(next);
+    }
+    levels
+}
+
+/// Builds at `dst` the self-contained dump whose levels are `levels`, the
+/// top one first, each a directory of one dump's images: hard links to
+/// each level's files, every level under the one above at [`PARENT_DIR`].
+pub(super) fn assemble(levels: &[&Path], dst: &Path) -> Result<()> {
+    let mut at = dst.to_path_buf();
+    for (index, level) in levels.iter().enumerate() {
+        if index > 0 {
+            let link = at.join(PARENT_LINK);
+            std::os::unix::fs::symlink(PARENT_DIR, &link)
+                .with_context(|| format!("link {} to {PARENT_DIR}", link.display()))?;
+            at = at.join(PARENT_DIR);
+        }
+        link_tree(level, &at)?;
+    }
+    Ok(())
+}
+
+/// Hard-links (or copies) the regular files of the level `src`, its own
+/// images, into a new directory `dst`.
+pub(super) fn link_level(src: &Path, dst: &Path) -> Result<()> {
+    std::fs::create_dir_all(dst).with_context(|| format!("create {}", dst.display()))?;
+    for entry in std::fs::read_dir(src).with_context(|| format!("read {}", src.display()))? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let (from, to) = (entry.path(), dst.join(entry.file_name()));
+        if std::fs::hard_link(&from, &to).is_err() {
+            std::fs::copy(&from, &to)
+                .with_context(|| format!("copy {} to {}", from.display(), to.display()))?;
+        }
+    }
+    Ok(())
+}
+
 /// The path of the directory `to` relative to the directory `from`, as
 /// CRIU's `--parent-path` takes it. Both are absolute; neither need exist.
 pub(super) fn relative(from: &Path, to: &Path) -> Result<PathBuf> {
@@ -179,6 +225,30 @@ mod tests {
             std::fs::read_link(g2.join(PARENT_LINK))?,
             PathBuf::from(PARENT_DIR)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn an_assembled_chain_links_every_level_under_the_one_above() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut levels = Vec::new();
+        for name in ["top", "mid", "root"] {
+            let level = temp.path().join(name);
+            std::fs::create_dir_all(&level)?;
+            std::fs::write(level.join("pages-1.img"), name)?;
+            levels.push(level);
+        }
+        let dst = temp.path().join("chain");
+        let refs: Vec<&Path> = levels.iter().map(PathBuf::as_path).collect();
+        assemble(&refs, &dst)?;
+        let found = super::levels(&dst);
+        assert_eq!(found.len(), 3);
+        assert_eq!(depth(&dst), 2);
+        for (level, source) in found.iter().zip(&levels) {
+            let a = std::fs::metadata(level.join("pages-1.img"))?;
+            let b = std::fs::metadata(source.join("pages-1.img"))?;
+            assert_eq!(a.ino(), b.ino(), "{} is not a link", level.display());
+        }
         Ok(())
     }
 

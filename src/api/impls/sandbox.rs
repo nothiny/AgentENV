@@ -2404,8 +2404,27 @@ impl Sandboxes<()> for ApiImpl {
             None => None,
         };
 
+        let dump_layout = match body.dump_layout.as_deref() {
+            None => None,
+            Some("self-contained") => Some(crate::cfg::SnapshotDumpLayout::SelfContained),
+            Some("chain") => Some(crate::cfg::SnapshotDumpLayout::Chain),
+            Some(other) => {
+                return Ok(
+                    SandboxesSandboxIdSnapshotsPostResponse::Status400_BadRequest(Self::error(
+                        400,
+                        format!(
+                            "invalid dumpLayout {other:?}: expected \"self-contained\" or \"chain\""
+                        ),
+                    )),
+                );
+            }
+        };
+        let options = crate::sandbox::SnapshotOptions { dump_layout };
         let capture = match timer
-            .time("capture", self.orchestrator.capture_snapshot(sandbox_id))
+            .time(
+                "capture",
+                self.orchestrator.capture_snapshot_with(sandbox_id, options),
+            )
             .await
         {
             Ok(capture) => capture,

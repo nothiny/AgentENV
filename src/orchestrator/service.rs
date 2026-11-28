@@ -19,7 +19,7 @@ use crate::sandbox::{
     FirecrackerSandboxFactory, FreshSandboxBuildSpec, PausedSandboxState, RuntimeArtifactSet,
     SandboxAccessTokenGenerator, SandboxBackend, SandboxBackendFactory, SandboxCaptureError,
     SandboxForkResult, SandboxForkSpec, SandboxLaunchConfig, SandboxLogEntry, SandboxNetworkPolicy,
-    SandboxRuntimeInfo, UnstoppedForkChild,
+    SandboxRuntimeInfo, SnapshotOptions, UnstoppedForkChild,
 };
 use crate::snapshot::SnapshotRuntimeVersions;
 use crate::types::{
@@ -2048,6 +2048,16 @@ where
         self: &Arc<Self>,
         sandbox_id: SandboxId,
     ) -> Result<SnapshotCaptureResult> {
+        self.capture_snapshot_with(sandbox_id, SnapshotOptions::default())
+            .await
+    }
+
+    /// Captures a snapshot of a running sandbox, with a request's options.
+    pub async fn capture_snapshot_with(
+        self: &Arc<Self>,
+        sandbox_id: SandboxId,
+        options: SnapshotOptions,
+    ) -> Result<SnapshotCaptureResult> {
         self.require_capability(sandbox_id, BackendCapability::Snapshot)
             .await?;
         // Refuse what the backend already knows it cannot capture, before
@@ -2063,7 +2073,7 @@ where
         }
         let this = Arc::clone(self);
         self.run_cancellation_safe("snapshot", sandbox_id, async move {
-            this.capture_snapshot_inner(sandbox_id).await
+            this.capture_snapshot_inner(sandbox_id, options).await
         })
         .await
     }
@@ -2195,12 +2205,13 @@ where
     async fn capture_snapshot_inner(
         self: Arc<Self>,
         sandbox_id: SandboxId,
+        options: SnapshotOptions,
     ) -> Result<SnapshotCaptureResult> {
         info!("capturing sandbox snapshot");
         let handle = self.begin_snapshot_operation(sandbox_id).await?;
         let result = {
             let mut sandbox = handle.lock().await;
-            sandbox.snapshot().await
+            sandbox.snapshot_with(options).await
         };
         let captured_snapshot = match result {
             Ok(captured_snapshot) => captured_snapshot,

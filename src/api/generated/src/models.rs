@@ -9248,12 +9248,22 @@ pub struct SandboxSnapshotRequest {
     #[validate(custom(function = "check_xss_string"))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+
+    /// Container backend only. How the snapshot stores its process dump, overriding the node's container.snapshot_dump_layout. self-contained stores one archive of the whole dump chain; chain stores each level as a content-addressed layer shared with the snapshots whose chains have it, so only the pages written since the parent are stored and transferred.
+    /// Note: inline enums are not fully supported by openapi-generator
+    #[serde(rename = "dumpLayout")]
+    #[validate(custom(function = "check_xss_string"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dump_layout: Option<String>,
 }
 
 impl SandboxSnapshotRequest {
     #[allow(clippy::new_without_default, clippy::too_many_arguments)]
     pub fn new() -> SandboxSnapshotRequest {
-        SandboxSnapshotRequest { name: None }
+        SandboxSnapshotRequest {
+            name: None,
+            dump_layout: None,
+        }
     }
 }
 
@@ -9266,6 +9276,9 @@ impl std::fmt::Display for SandboxSnapshotRequest {
             self.name
                 .as_ref()
                 .map(|name| ["name".to_string(), name.to_string()].join(",")),
+            self.dump_layout
+                .as_ref()
+                .map(|dump_layout| ["dumpLayout".to_string(), dump_layout.to_string()].join(",")),
         ];
 
         write!(
@@ -9288,6 +9301,7 @@ impl std::str::FromStr for SandboxSnapshotRequest {
         #[allow(dead_code)]
         struct IntermediateRep {
             pub name: Vec<String>,
+            pub dump_layout: Vec<String>,
         }
 
         let mut intermediate_rep = IntermediateRep::default();
@@ -9313,6 +9327,10 @@ impl std::str::FromStr for SandboxSnapshotRequest {
                     "name" => intermediate_rep.name.push(
                         <String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?,
                     ),
+                    #[allow(clippy::redundant_clone)]
+                    "dumpLayout" => intermediate_rep.dump_layout.push(
+                        <String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?,
+                    ),
                     _ => {
                         return std::result::Result::Err(
                             "Unexpected key while parsing SandboxSnapshotRequest".to_string(),
@@ -9328,6 +9346,7 @@ impl std::str::FromStr for SandboxSnapshotRequest {
         // Use the intermediate representation to return the struct
         std::result::Result::Ok(SandboxSnapshotRequest {
             name: intermediate_rep.name.into_iter().next(),
+            dump_layout: intermediate_rep.dump_layout.into_iter().next(),
         })
     }
 }

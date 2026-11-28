@@ -69,6 +69,7 @@ fn upload_artifact(key: &BlobKey) -> OssUploadArtifact {
             LayerRole::Rootfs => OssUploadArtifact::RootfsLayer,
             LayerRole::AttachedDrive => OssUploadArtifact::AttachedDriveLayer,
             LayerRole::Memory => OssUploadArtifact::MemoryLayer,
+            LayerRole::Dump => OssUploadArtifact::DumpLayer,
         },
         BlobKey::Snapshot(_, SnapshotFile::VmState) => OssUploadArtifact::VmState,
         BlobKey::Snapshot(_, SnapshotFile::FirecrackerManifest) => {

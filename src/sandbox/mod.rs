@@ -39,7 +39,8 @@ pub use access::{EnvdAccessToken, SandboxAccessTokenGenerator};
 pub use backend::{
     publish_captured, CapturedRootfs, CapturedSandboxSnapshot, PausedSandboxState, SandboxBackend,
     SandboxBackendFactory, SandboxCaptureError, SandboxCaptureResult, SandboxExecutor,
-    SandboxForkCapture, SandboxForkResult, SandboxForkSpec, SandboxRuntimeInfo, UnstoppedForkChild,
+    SandboxForkCapture, SandboxForkResult, SandboxForkSpec, SandboxRuntimeInfo, SnapshotOptions,
+    UnstoppedForkChild,
 };
 pub use backend_registry::BackendRegistry;
 pub use container::{ContainerSandbox, ContainerSandboxFactory};

@@ -89,6 +89,43 @@ pub struct ContainerSnapshotSection {
     /// have none, and their dump goes by the snapshot's ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dump_id: Option<String>,
+    /// For a chain-referenced capture, the levels of its dump chain, the
+    /// full dump first: each a content-addressed layer of the repository,
+    /// stored once for every snapshot whose chain has it. `vm_state` then
+    /// holds only an index, and a launch restores from these. Empty for a
+    /// self-contained capture, whose `vm_state` holds the whole chain.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dump_layers: Vec<DumpLayerRef>,
+}
+
+/// One level of a dump chain: the CRIU images of one dump, without its
+/// parent, as a tar (zstd-compressed with the node's `dump_compression`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DumpLayerRef {
+    /// `sha256:<hex>` of the archive.
+    pub digest: String,
+    /// The archive's size.
+    pub bytes: u64,
+    /// Whether the archive is zstd-compressed.
+    #[serde(default)]
+    pub compressed: bool,
+    /// The archive on this node: where a capture packed it, or where a
+    /// launch's resolver fetched it. Not stored.
+    #[serde(skip)]
+    pub path: Option<PathBuf>,
+    /// For a level a capture found already packed: its images on this
+    /// node, which the store packs again (to the same digest) only if the
+    /// repository lacks the layer. Not stored.
+    #[serde(skip)]
+    pub dir: Option<PathBuf>,
+}
+
+impl DumpLayerRef {
+    /// The digest's hex part, which names the level on a node.
+    pub fn hex(&self) -> &str {
+        self.digest.strip_prefix("sha256:").unwrap_or(&self.digest)
+    }
 }
 
 /// A drive bound into a dumped container.
@@ -386,6 +423,7 @@ mod tests {
                 volume: true,
             }],
             dump_id: Some("01a2dump".into()),
+            dump_layers: Vec::new(),
         }
     }
 

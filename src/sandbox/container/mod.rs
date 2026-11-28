@@ -87,7 +87,7 @@ use super::{
     resolve_tools_image, CustomExtensionParams, EnvdAccessToken, EnvdApi, FreshSandboxBuildSpec,
     SandboxExecutor, SandboxLaunchConfig, SandboxNetworkPolicy, UblkDeviceManager,
 };
-use crate::cfg::{AppConfig, ConfigManager};
+use crate::cfg::{AppConfig, ConfigManager, DumpCompression, SnapshotDumpLayout};
 use crate::snapshot::{RunnableSnapshot, SandboxSnapshotManifest};
 use crate::types::{ExtraDrive, RuntimeArtifactSet, SandboxId, SandboxResources};
 
@@ -597,6 +597,7 @@ impl ContainerSandboxFactory {
                     .clone()
                     .unwrap_or_else(|| snapshot.record().id.to_string()),
                 archive: manifest.vm_state.path.clone(),
+                layers: section.dump_layers.clone(),
             }),
         });
         sandbox.auth_mount = section.auth_mount;
@@ -868,8 +869,10 @@ struct Restore {
 struct SnapshotDump {
     /// The snapshot's id, which names its unpacked dump.
     key: String,
-    /// The tar of the images.
+    /// The tar of the images, for a self-contained snapshot.
     archive: PathBuf,
+    /// The levels of a chain-referenced snapshot's dump, fetched.
+    layers: Vec<crate::snapshot::DumpLayerRef>,
 }
 
 impl ContainerSandbox {
@@ -1287,6 +1290,7 @@ impl ContainerSandbox {
         archive: &Path,
         rootfs_image_config: PathBuf,
         dump_id: &str,
+        dump_layers: Vec<crate::snapshot::DumpLayerRef>,
     ) -> Result<crate::snapshot::SandboxSnapshotManifest> {
         let rootfs_virtual_size = self
             .rootfs_virtual_size
@@ -1313,6 +1317,7 @@ impl ContainerSandbox {
             resources: self.resources,
             mounts: snapshot::mounts_of(&sized),
             dump_id: Some(dump_id.to_owned()),
+            dump_layers,
         };
         crate::snapshot::SandboxSnapshotManifest::new(
             crate::snapshot::CONTAINER_BACKEND,
@@ -1932,12 +1937,16 @@ impl ContainerSandbox {
         }) = &mut self.restore
         {
             let phase = Instant::now();
-            let lease = self
-                .restores
-                .dumps
-                .acquire(&dump.key, &dump.archive)
-                .await
-                .context("unpack the snapshot's process dump")?;
+            let dumps = &self.restores.dumps;
+            let lease = if dump.layers.is_empty() {
+                dumps.acquire(&dump.key, &dump.archive).await
+            } else if let Some(kept) = dumps.existing(&dump.key) {
+                // The capturing node kept the dump.
+                Ok(kept)
+            } else {
+                dumps.acquire_chain(&dump.layers).await
+            }
+            .context("unpack the snapshot's process dump")?;
             *criu_dir = lease.path().to_path_buf();
             timings.dump = Some((phase.elapsed(), lease.source()));
             *self.dump_lease.get_mut().unwrap() = Some(lease);
@@ -2362,6 +2371,14 @@ impl SandboxBackend for ContainerSandbox {
     /// sandbox already runs again. The capture holds the archive and the
     /// sealed rootfs layers until the snapshot is published.
     async fn snapshot(&mut self) -> SandboxCaptureResult<CapturedSandboxSnapshot> {
+        self.snapshot_with(crate::sandbox::SnapshotOptions::default())
+            .await
+    }
+
+    async fn snapshot_with(
+        &mut self,
+        options: crate::sandbox::SnapshotOptions,
+    ) -> SandboxCaptureResult<CapturedSandboxSnapshot> {
         self.check_capture("a sandbox launched from it")
             .context("cannot snapshot this sandbox")
             .map_err(SandboxCaptureError::recoverable)?;
@@ -2374,17 +2391,53 @@ impl SandboxBackend for ContainerSandbox {
         let archive = dir.path().join("criu.tar");
         let dump_id = uuid::Uuid::now_v7().simple().to_string();
         let compression = ConfigManager::global_config().container.dump_compression;
+        let layout = options.dump_layout.unwrap_or(
+            ConfigManager::global_config()
+                .container
+                .snapshot_dump_layout,
+        );
         let manifest = async {
             let started = Instant::now();
-            let bytes = snapshot::pack(criu_dir.clone(), archive.clone(), compression).await?;
-            info!(
-                container = %self.container_id,
-                pack_ms = started.elapsed().as_millis() as u64,
-                archive_bytes = bytes,
-                compression = ?compression,
-                "container snapshot dump archived"
-            );
-            let manifest = self.snapshot_manifest(&archive, rootfs_image_config, &dump_id)?;
+            let dump_layers = match layout {
+                SnapshotDumpLayout::SelfContained => {
+                    let bytes =
+                        snapshot::pack(criu_dir.clone(), archive.clone(), compression).await?;
+                    info!(
+                        container = %self.container_id,
+                        pack_ms = started.elapsed().as_millis() as u64,
+                        archive_bytes = bytes,
+                        compression = ?compression,
+                        "container snapshot dump archived"
+                    );
+                    Vec::new()
+                }
+                SnapshotDumpLayout::Chain => {
+                    // The top level's name goes into its layer, so a sandbox
+                    // launched from it on another node is stamped against it.
+                    dumps::ensure_share_id(&criu_dir)?;
+                    let layers = snapshot::dump_layers(
+                        &criu_dir,
+                        dir.path(),
+                        compression == DumpCompression::Zstd,
+                    )
+                    .await?;
+                    snapshot::write_chain_index(&archive, &layers)?;
+                    let packed: Vec<_> = layers.iter().filter(|l| l.path.is_some()).collect();
+                    info!(
+                        container = %self.container_id,
+                        pack_ms = started.elapsed().as_millis() as u64,
+                        levels = layers.len(),
+                        levels_packed = packed.len(),
+                        packed_bytes = packed.iter().map(|l| l.bytes).sum::<u64>(),
+                        chain_bytes = layers.iter().map(|l| l.bytes).sum::<u64>(),
+                        compression = ?compression,
+                        "container snapshot dump chain layered"
+                    );
+                    layers
+                }
+            };
+            let manifest =
+                self.snapshot_manifest(&archive, rootfs_image_config, &dump_id, dump_layers)?;
             // Launches on this node restore from the dump as it is.
             if let Err(err) = self.restores.dumps.adopt(&dump_id, &criu_dir) {
                 warn!(dump = %criu_dir.display(), error = %format_args!("{err:#}"), "failed to keep the snapshot dump for launches; they will unpack it");

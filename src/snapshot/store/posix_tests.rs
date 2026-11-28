@@ -402,3 +402,108 @@ async fn store_snapshot_preserves_zfile_memory_lower_bytes() {
         1
     );
 }
+
+/// A packed dump level whose pages are `byte`, and where it was packed from.
+async fn dump_level(
+    dir: &std::path::Path,
+    name: &str,
+    byte: u8,
+) -> (crate::snapshot::DumpLayerRef, PathBuf) {
+    let images = dir.join(format!("{name}-images"));
+    fs::create_dir_all(&images).expect("level dir");
+    fs::write(images.join("pages-1.img"), vec![byte; 8192]).expect("pages");
+    let archive = dir.join(format!("{name}.level"));
+    let packed = crate::snapshot::dump_layer::pack_level(images.clone(), archive.clone(), true)
+        .await
+        .expect("pack level");
+    let layer = crate::snapshot::DumpLayerRef {
+        digest: packed.digest,
+        bytes: packed.bytes,
+        compressed: true,
+        path: Some(archive),
+        dir: None,
+    };
+    (layer, images)
+}
+
+fn with_dump_layers(
+    mut manifest: crate::snapshot::SandboxSnapshotManifest,
+    dump_layers: Vec<crate::snapshot::DumpLayerRef>,
+) -> crate::snapshot::SandboxSnapshotManifest {
+    manifest.container = Some(crate::snapshot::ContainerSnapshotSection {
+        runtime: "runc".into(),
+        tools_version: "0.1.2".into(),
+        envd_port: 49983,
+        auth_mount: false,
+        resources: crate::types::SandboxResources::default(),
+        mounts: Vec::new(),
+        dump_id: None,
+        dump_layers,
+    });
+    manifest
+}
+
+fn dump_layer_file(root: &std::path::Path, digest: &str) -> PathBuf {
+    root.join(
+        BlobKey::Layer {
+            digest: digest.to_owned(),
+            role: LayerRole::Dump,
+        }
+        .posix_path(),
+    )
+}
+
+#[tokio::test]
+async fn a_dump_chain_stores_only_the_levels_the_repository_lacks() {
+    let tempdir = TempDir::new().expect("tempdir");
+    let repository = test_repository(&tempdir.path().join("repo"));
+    let local_dir = tempdir.path().join("local");
+    let (_, _, manifest) =
+        write_mock_built_artifacts(local_dir.as_path()).expect("mock built artifacts should write");
+    let (root, root_dir) = dump_level(tempdir.path(), "root", 1).await;
+    let (top, _) = dump_level(tempdir.path(), "top", 2).await;
+
+    let first = with_dump_layers(manifest.clone(), vec![root.clone(), top.clone()]);
+    store_snapshot(&repository, &metadata(&SnapshotId::generate()), &first)
+        .await
+        .expect("store the first snapshot");
+    let stored_root = dump_layer_file(&tempdir.path().join("repo"), &root.digest);
+    let before = fs::metadata(&stored_root).expect("root layer stored").ino();
+
+    // The next snapshot names the root by its record only, and the store
+    // keeps the stored one; its new level is stored.
+    let (next, _) = dump_level(tempdir.path(), "next", 3).await;
+    let recorded = crate::snapshot::DumpLayerRef {
+        path: None,
+        dir: Some(root_dir.clone()),
+        ..root.clone()
+    };
+    let second = with_dump_layers(manifest.clone(), vec![recorded.clone(), next.clone()]);
+    store_snapshot(&repository, &metadata(&SnapshotId::generate()), &second)
+        .await
+        .expect("store the second snapshot");
+    assert_eq!(fs::metadata(&stored_root).expect("root").ino(), before);
+    assert!(dump_layer_file(&tempdir.path().join("repo"), &next.digest).exists());
+
+    // A recorded level the repository lacks is packed again, to its digest.
+    let other = test_repository(&tempdir.path().join("other"));
+    let third = with_dump_layers(manifest.clone(), vec![recorded]);
+    store_snapshot(&other, &metadata(&SnapshotId::generate()), &third)
+        .await
+        .expect("repack a recorded level");
+    assert!(dump_layer_file(&tempdir.path().join("other"), &root.digest).exists());
+
+    // One that is neither stored nor here is refused.
+    let lost = crate::snapshot::DumpLayerRef {
+        path: None,
+        dir: None,
+        ..top
+    };
+    let fresh = test_repository(&tempdir.path().join("fresh"));
+    let fourth = with_dump_layers(manifest, vec![lost]);
+    assert!(
+        store_snapshot(&fresh, &metadata(&SnapshotId::generate()), &fourth)
+            .await
+            .is_err()
+    );
+}

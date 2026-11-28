@@ -4,7 +4,10 @@
 //! processes are dumped with CRIU, the writable volumes and the rootfs sealed.
 //! The snapshot pipeline then stores it like a Firecracker one:
 //! - `vm_state` is a tar of the CRIU images, compressed with zstd if the
-//!   node's `container.dump_compression` says so;
+//!   node's `container.dump_compression` says so; or, with
+//!   `container.snapshot_dump_layout = "chain"`, an index of the dump
+//!   chain's levels, each a content-addressed layer of the repository
+//!   ([`dump_layers`]) that every snapshot whose chain has it shares;
 //! - the rootfs is the sealed OverlayBD stack;
 //! - read-only attached drives are attached drives;
 //! - volumes are published by the volume catalog;
@@ -25,7 +28,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 
 use crate::cfg::DumpCompression;
-use crate::snapshot::{ContainerSnapshotMount, ContainerSnapshotSection};
+use crate::snapshot::dump_layer::pack_level;
+use crate::snapshot::{ContainerSnapshotMount, ContainerSnapshotSection, DumpLayerRef};
 use crate::types::ExtraDrive;
 
 /// The file in a tools image that names its release.
@@ -81,6 +85,62 @@ fn append_images<W: Write>(dir: &Path, writer: W) -> Result<W> {
         .append_dir_all(".", dir)
         .with_context(|| format!("archive {}", dir.display()))?;
     builder.into_inner().context("finish CRIU image archive")
+}
+
+/// The layers of the dump chain at `criu_dir`, the full dump first, for a
+/// chain-referenced snapshot. A level that records its layer (it was
+/// packed by an earlier snapshot, or unpacked from the layer) is named by
+/// it and linked into `capture` for the store, which packs it again (to
+/// the same digest) only if the repository lacks it; the others are packed
+/// into `capture` and record their layer.
+pub(super) async fn dump_layers(
+    criu_dir: &Path,
+    capture: &Path,
+    compressed: bool,
+) -> Result<Vec<DumpLayerRef>> {
+    let levels = super::chain::levels(criu_dir);
+    let mut layers = Vec::with_capacity(levels.len());
+    for (index, level) in levels.iter().enumerate() {
+        let layer = match super::dumps::recorded_layer(level) {
+            Some(recorded) => {
+                let linked = capture.join(format!("level-{index}"));
+                super::chain::link_level(level, &linked)?;
+                DumpLayerRef {
+                    dir: Some(linked),
+                    ..recorded
+                }
+            }
+            None => {
+                let archive = capture.join(format!("level-{index}.tar"));
+                let packed = pack_level(level.clone(), archive.clone(), compressed)
+                    .await
+                    .with_context(|| format!("pack dump level {}", level.display()))?;
+                let layer = DumpLayerRef {
+                    digest: packed.digest,
+                    bytes: packed.bytes,
+                    compressed,
+                    path: Some(archive),
+                    dir: None,
+                };
+                super::dumps::record_layer(level, &layer)?;
+                layer
+            }
+        };
+        layers.push(layer);
+    }
+    layers.reverse();
+    Ok(layers)
+}
+
+/// Writes a chain-referenced snapshot's `vm_state`: an index of its
+/// layers, which a node that predates layers refuses as no archive.
+pub(super) fn write_chain_index(path: &Path, layers: &[DumpLayerRef]) -> Result<()> {
+    let index = serde_json::json!({
+        "layout": "chain",
+        "layers": layers.iter().map(|layer| &layer.digest).collect::<Vec<_>>(),
+    });
+    std::fs::write(path, serde_json::to_vec_pretty(&index)?)
+        .with_context(|| format!("write {}", path.display()))
 }
 
 /// Unpacks the CRIU images in `archive`, a plain or zstd-compressed tar,
@@ -327,6 +387,7 @@ mod tests {
             resources: SandboxResources::default(),
             mounts,
             dump_id: None,
+            dump_layers: Vec::new(),
         }
     }
 

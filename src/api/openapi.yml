@@ -902,6 +902,10 @@ components:
         name:
           type: string
           description: Optional name for the snapshot template. If a snapshot template with this name already exists, a new build will be assigned to the existing template instead of creating a new one.
+        dumpLayout:
+          type: string
+          enum: [self-contained, chain]
+          description: Container backend only. How the snapshot stores its process dump, overriding the node's container.snapshot_dump_layout. self-contained stores one archive of the whole dump chain; chain stores each level as a content-addressed layer shared with the snapshots whose chains have it, so only the pages written since the parent are stored and transferred.
 
     SandboxForkRequest:
       type: object

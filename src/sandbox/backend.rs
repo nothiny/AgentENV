@@ -184,6 +184,13 @@ pub struct SandboxRuntimeInfo {
 /// Unlike [`PausedSandboxState`], this value is intended for one-shot
 /// consumption by snapshot publication code. Concrete backends may use it to
 /// keep temporary artifact directories alive until publication finishes.
+/// What a snapshot request asks of the capture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SnapshotOptions {
+    /// The container backend's dump layout, instead of the node's.
+    pub dump_layout: Option<crate::cfg::SnapshotDumpLayout>,
+}
+
 pub struct CapturedSandboxSnapshot {
     manifest: SandboxSnapshotManifest,
     artifacts: Box<dyn Any + Send>,
@@ -342,6 +349,15 @@ pub trait SandboxBackend: Send + 'static {
     /// runtime before failing, so callers must not keep treating the sandbox
     /// as safely runnable.
     async fn snapshot(&mut self) -> SandboxCaptureResult<CapturedSandboxSnapshot>;
+
+    /// [`Self::snapshot`] with a request's options; a backend they do not
+    /// concern ignores them.
+    async fn snapshot_with(
+        &mut self,
+        _options: SnapshotOptions,
+    ) -> SandboxCaptureResult<CapturedSandboxSnapshot> {
+        self.snapshot().await
+    }
 
     /// Flush and seal writable persistent-volume upper layers while keeping
     /// the sandbox running.

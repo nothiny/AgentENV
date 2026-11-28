@@ -43,6 +43,11 @@ dump_cache_mb = 16384
 pre_dump_min_mb = 256
 # How snapshot process dumps are archived: "none" or "zstd".
 dump_compression = "none"
+# How snapshots store their process dump: "self-contained" (one archive of the
+# whole dump chain per snapshot) or "chain" (one content-addressed layer per
+# chain level, shared by every snapshot whose chain has it: a snapshot of a
+# restored sandbox stores and transfers only the pages written since).
+snapshot_dump_layout = "self-contained"
 # Prototype: restored sandboxes (snapshot launches, full fork children,
 # resumes) map their dump's memory copy-on-write instead of copying it, so
 # sandboxes restored from one dump share its pages, and their own snapshots,

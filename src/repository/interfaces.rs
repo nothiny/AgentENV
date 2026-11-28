@@ -37,6 +37,8 @@ pub enum LayerRole {
     Rootfs,
     AttachedDrive,
     Memory,
+    /// One level of a container snapshot's CRIU dump chain.
+    Dump,
 }
 
 /// The contents [`Repository::put_blob`] stores.

@@ -81,7 +81,32 @@ which allows branching several levels deep (tree search, say).
   links take no space on the node, and every dump in the chain shares its
   page cache.
 - **Chain length.** After 8 levels, a dump is a full one again.
-- **The parent's own files.** A snapshot's archive carries them in full.
+- **The parent's own files.** A self-contained snapshot's archive carries
+  them in full. A chain-referenced one does not; see below.
+
+### Snapshot dump layouts
+
+`container.snapshot_dump_layout` (or `dumpLayout` in a snapshot request) sets
+how a snapshot stores its process dump:
+
+- **`self-contained`** (the default): one archive of the whole dump chain per
+  snapshot. The snapshot needs nothing else to launch, so it can be copied
+  between repositories and launched by nodes that predate layers. Each
+  snapshot stores, uploads and downloads the whole chain.
+- **`chain`**: each level of the chain (one dump without its parent) is a
+  content-addressed layer of the repository, stored once for every snapshot
+  whose chain has it. `vm_state` then holds only an index of the layers. A
+  snapshot of a sandbox restored from another snapshot stores and uploads
+  only its own level: about the pages written since, plus CRIU's metadata. A
+  launch fetches only the levels its node lacks. Each level is unpacked once
+  per node, and every chain that has it links its files, so the launches of
+  all the snapshots of one lineage on a node share their page cache. A
+  sandbox launched from a chain on another node builds its own snapshots on
+  that chain, so they too store only their own level. Nodes that predate
+  layers refuse such a snapshot (its `vm_state` is not an archive).
+
+Layers are kept like the repository's other shared layers: deleting a
+snapshot leaves them.
 
 What changes for the processes:
 
@@ -101,5 +126,5 @@ What changes for the processes:
 
 See the [configuration reference](../../configuration/reference.md) for the
 container keys (`runtime`, `restore_concurrency`, `dump_cache_mb`,
-`pre_dump_min_mb`, `dump_compression`, `shared_pages`,
+`pre_dump_min_mb`, `dump_compression`, `snapshot_dump_layout`, `shared_pages`,
 `shared_pages_discard`, `shared_pages_min_vma_mb`, `criu_path`).

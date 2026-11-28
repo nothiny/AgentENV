@@ -1,6 +1,7 @@
 pub(crate) mod artifact_cache;
 pub mod backends;
 mod catalog;
+pub(crate) mod dump_layer;
 pub mod image_export;
 mod manager;
 #[doc(hidden)]
@@ -32,6 +33,6 @@ pub use types::{
     TemplateBuildErrorReason, TemplateBuildInfo, TemplateBuildStatus, SNAPSHOT_ARTIFACT_LAYOUT,
 };
 pub use types::{
-    ContainerSnapshotMount, ContainerSnapshotSection, SandboxSnapshotManifest, CONTAINER_BACKEND,
-    FIRECRACKER_BACKEND,
+    ContainerSnapshotMount, ContainerSnapshotSection, DumpLayerRef, SandboxSnapshotManifest,
+    CONTAINER_BACKEND, FIRECRACKER_BACKEND,
 };

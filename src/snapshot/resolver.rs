@@ -104,7 +104,9 @@ impl SnapshotRuntimeResolver for RepositoryRuntimeResolver {
                 })?;
         let mut handles: Vec<CacheHandle> = Vec::new();
         let vm_state_path = self.vm_state_path(id, &mut handles).await?;
-        let committed_manifest = self.load_firecracker_manifest(id).await?;
+        let mut committed_manifest = self.load_firecracker_manifest(id).await?;
+        self.fetch_dump_layers(id, &mut committed_manifest, &mut handles)
+            .await?;
 
         let memory_layers = committed
             .memory_layers
@@ -205,6 +207,49 @@ impl RepositoryRuntimeResolver {
         let path = handle.path().to_path_buf();
         handles.push(handle);
         Ok(path)
+    }
+
+    /// Fetches the levels of a chain-referenced container dump to this
+    /// node, through the artifact cache unless the repository has them
+    /// here; levels another snapshot's launch fetched cost nothing again.
+    async fn fetch_dump_layers(
+        &self,
+        id: &SnapshotId,
+        manifest: &mut SandboxSnapshotManifest,
+        handles: &mut Vec<CacheHandle>,
+    ) -> RepositoryResult<()> {
+        let Some(section) = manifest.container.as_mut() else {
+            return Ok(());
+        };
+        for layer in &mut section.dump_layers {
+            let key = BlobKey::Layer {
+                digest: layer.digest.clone(),
+                role: LayerRole::Dump,
+            };
+            if let BlobLocation::Local(path) = self.repository.locate_blob(&key)? {
+                if !path.exists() {
+                    return Err(RepositoryError::ArtifactNotFound {
+                        artifact: format!("dump layer at {}", path.display()),
+                    });
+                }
+                layer.path = Some(path);
+                continue;
+            }
+            let cache_key = format!("dump-layers/{}", layer.hex());
+            let handle = self
+                .cache
+                .ensure_cached(&cache_key, |dest| {
+                    let key = &key;
+                    async move { Ok(self.repository.fetch_blob(key, &dest).await?) }
+                })
+                .await
+                .map_err(|error| RepositoryError::ArtifactNotFound {
+                    artifact: format!("dump layer {} of snapshot '{id}': {error}", layer.digest),
+                })?;
+            layer.path = Some(handle.path().to_path_buf());
+            handles.push(handle);
+        }
+        Ok(())
     }
 
     async fn load_firecracker_manifest(

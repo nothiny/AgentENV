@@ -174,6 +174,13 @@ pub struct ContainerConfig {
     /// How snapshot process dumps are archived: `none` or `zstd`.
     #[config(default = "none")]
     pub dump_compression: DumpCompression,
+    /// How a snapshot stores its process dump: `self-contained`, one archive
+    /// of the whole dump chain per snapshot; or `chain`, one
+    /// content-addressed layer per level of the chain, stored once for
+    /// every snapshot whose chain has it, so a snapshot of a restored
+    /// sandbox stores and transfers only the pages written since its parent.
+    #[config(default = "self-contained")]
+    pub snapshot_dump_layout: SnapshotDumpLayout,
     /// Prototype: restored sandboxes (snapshot launches, full fork children,
     /// resumes) map their dump's memory copy-on-write instead of copying
     /// it, so sandboxes restored from one dump share its pages, and their own
@@ -205,6 +212,17 @@ pub enum DumpCompression {
     None,
     /// A tar compressed with zstd at a fast level, on several threads.
     Zstd,
+}
+
+/// How a container snapshot stores its process dump.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SnapshotDumpLayout {
+    /// One archive of the whole chain: the snapshot needs nothing else.
+    #[default]
+    SelfContained,
+    /// A layer per chain level, shared with the snapshots that have it.
+    Chain,
 }
 
 /// What `madvise(MADV_DONTNEED)` does on memory mapped from a dump.
@@ -1896,6 +1914,10 @@ mod tests {
         assert_eq!(config.container.dump_cache_mb, 16384);
         assert_eq!(config.container.pre_dump_min_mb, 256);
         assert_eq!(config.container.dump_compression, DumpCompression::None);
+        assert_eq!(
+            config.container.snapshot_dump_layout,
+            SnapshotDumpLayout::SelfContained
+        );
         assert_eq!(
             config.container.shared_pages_discard,
             SharedPagesDiscard::Fail

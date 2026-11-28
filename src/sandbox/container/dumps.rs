@@ -134,6 +134,101 @@ impl DumpCache {
     /// already. Concurrent launches of one snapshot unpack it once.
     pub(super) async fn acquire(self: &Arc<Self>, key: &str, archive: &Path) -> Result<DumpLease> {
         check_key(key)?;
+        self.lease(key, false, || self.unpack(key, archive, true))
+            .await
+    }
+
+    /// The dump `key` if this node has it, unpacked or kept from its
+    /// capture.
+    pub(super) fn existing(self: &Arc<Self>, key: &str) -> Option<DumpLease> {
+        let entries = self.entries.lock().unwrap();
+        let entry = entries.get(key)?;
+        let (path, _) = entry.dump.get()?;
+        entry.usage.lock().unwrap().holders += 1;
+        Some(DumpLease {
+            cache: Arc::clone(self),
+            entry: Arc::clone(entry),
+            path: path.clone(),
+            source: DumpSource::Hit,
+        })
+    }
+
+    /// The dump whose chain is `layers`, the full dump first, each fetched
+    /// to its `path`. Each level is unpacked once on this node, as an entry
+    /// of its own that every chain with it shares; the lease is on a
+    /// self-contained dump of hard links to them, so launches of every
+    /// snapshot of one lineage share their files and page cache.
+    pub(super) async fn acquire_chain(
+        self: &Arc<Self>,
+        layers: &[crate::snapshot::DumpLayerRef],
+    ) -> Result<DumpLease> {
+        let top = layers.last().context("a chain has at least one level")?;
+        let key = format!("chain-{}", top.hex());
+        check_key(&key)?;
+        if let Some(lease) = self.existing(&key) {
+            return Ok(lease);
+        }
+        let mut levels = Vec::with_capacity(layers.len());
+        let mut source = DumpSource::Hit;
+        for layer in layers.iter().rev() {
+            let level = format!("layer-{}", layer.hex());
+            check_key(&level)?;
+            let archive = layer
+                .path
+                .as_deref()
+                .with_context(|| format!("dump layer {} was not fetched", layer.digest))?;
+            let lease = self
+                .lease(&level, false, || async {
+                    let unpacked = self.unpack(&level, archive, false).await?;
+                    record_layer(&unpacked.0, layer)?;
+                    Ok(unpacked)
+                })
+                .await?;
+            if lease.source() == DumpSource::Miss {
+                source = DumpSource::Miss;
+            }
+            levels.push(lease);
+        }
+        let mut lease = self
+            .lease(&key, true, || async {
+                let started = Instant::now();
+                let dir = self.root.join(&key);
+                let staging = self
+                    .root
+                    .join(format!("{key}.tmp-{}", uuid::Uuid::now_v7().simple()));
+                remove_dir(&dir)?;
+                let paths: Vec<&Path> = levels.iter().map(DumpLease::path).collect();
+                let assembled = super::chain::assemble(&paths, &staging).and_then(|()| {
+                    std::fs::rename(&staging, &dir)
+                        .with_context(|| format!("move {} to {}", staging.display(), dir.display()))
+                });
+                if let Err(err) = assembled {
+                    if let Err(cleanup) = remove_dir(&staging) {
+                        warn!(dump = %staging.display(), error = %format_args!("{cleanup:#}"), "failed to remove a partly assembled dump");
+                    }
+                    return Err(err.context("assemble the dump chain"));
+                }
+                info!(
+                    dump = key,
+                    levels = paths.len(),
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "dump chain assembled"
+                );
+                // Its bytes are its levels': it takes no room of its own.
+                Ok((dir, 0))
+            })
+            .await?;
+        lease.source = source;
+        Ok(lease)
+    }
+
+    /// A lease on entry `key`, made by `init` unless it exists. Concurrent
+    /// callers wait for one `init`.
+    async fn lease<F, Fut>(self: &Arc<Self>, key: &str, linked: bool, init: F) -> Result<DumpLease>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<(PathBuf, u64)>>,
+    {
         let entry = {
             let mut entries = self.entries.lock().unwrap();
             let entry = Arc::clone(entries.entry(key.to_owned()).or_insert_with(|| {
@@ -143,7 +238,7 @@ impl DumpCache {
                         holders: 0,
                         last_used: Instant::now(),
                     }),
-                    linked: false,
+                    linked,
                 })
             }));
             // Under the map's lock, so eviction never sees it idle.
@@ -156,14 +251,14 @@ impl DumpCache {
         } else {
             DumpSource::Shared
         };
-        let unpacked = entry
+        let made = entry
             .dump
             .get_or_try_init(|| {
                 source = DumpSource::Miss;
-                self.unpack(key, archive)
+                init()
             })
             .await;
-        let path = match unpacked {
+        let path = match made {
             Ok((path, _)) => path.clone(),
             Err(err) => return Err(err),
         };
@@ -180,7 +275,9 @@ impl DumpCache {
         Ok(lease)
     }
 
-    async fn unpack(&self, key: &str, archive: &Path) -> Result<(PathBuf, u64)> {
+    /// Unpacks `archive` as entry `key`; `name` gives a dump without a
+    /// [`SHARE_ID`] one (a level of a chain keeps exactly its own files).
+    async fn unpack(&self, key: &str, archive: &Path, name: bool) -> Result<(PathBuf, u64)> {
         let started = Instant::now();
         let size = std::fs::metadata(archive)
             .with_context(|| format!("read {}", archive.display()))?
@@ -197,7 +294,9 @@ impl DumpCache {
             }
             return Err(err);
         }
-        ensure_share_id(&staging)?;
+        if name {
+            ensure_share_id(&staging)?;
+        }
         std::fs::rename(&staging, &dir)
             .with_context(|| format!("move {} to {}", staging.display(), dir.display()))?;
         let bytes = super::snapshot::dir_bytes(&dir)?;
@@ -355,7 +454,7 @@ impl DumpCache {
 /// Names the dump in `dir`, if CRIU has not: a restore stamps its
 /// processes against this name, and a later dump trusts their soft-dirty
 /// bits only against a parent of that name (images/criu/README.md).
-fn ensure_share_id(dir: &Path) -> Result<()> {
+pub(super) fn ensure_share_id(dir: &Path) -> Result<()> {
     let path = dir.join(SHARE_ID);
     if path.exists() {
         return Ok(());
@@ -366,6 +465,31 @@ fn ensure_share_id(dir: &Path) -> Result<()> {
 
 /// CRIU's name for a dump's content (`share-stamp`).
 const SHARE_ID: &str = "share-id";
+
+/// The layer the level `dir` was packed into or unpacked from, if it says.
+pub(super) fn recorded_layer(dir: &Path) -> Option<crate::snapshot::DumpLayerRef> {
+    let bytes = std::fs::read(dir.join(crate::snapshot::dump_layer::LAYER_FILE)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Records in the level `dir` the layer it was packed into or unpacked
+/// from, unless it has a record: a later capture whose chain has it then
+/// names the layer without packing it again. Written once, since the file
+/// may be a hard link shared with other chains.
+pub(super) fn record_layer(dir: &Path, layer: &crate::snapshot::DumpLayerRef) -> Result<()> {
+    let path = dir.join(crate::snapshot::dump_layer::LAYER_FILE);
+    if path.exists() {
+        return Ok(());
+    }
+    let staging = dir.join(format!(
+        "{}.tmp-{}",
+        crate::snapshot::dump_layer::LAYER_FILE,
+        uuid::Uuid::now_v7().simple()
+    ));
+    std::fs::write(&staging, serde_json::to_vec(layer)?)
+        .with_context(|| format!("write {}", staging.display()))?;
+    std::fs::rename(&staging, &path).with_context(|| format!("write {}", path.display()))
+}
 
 fn check_key(key: &str) -> Result<()> {
     if key.is_empty()
@@ -577,6 +701,82 @@ mod tests {
         assert!(!waiting.is_finished());
         drop(first);
         let _third = tokio::time::timeout(std::time::Duration::from_secs(5), waiting).await???;
+        Ok(())
+    }
+
+    /// Packs `levels` (name, page byte) as a chain, the full dump first.
+    async fn chain(
+        dir: &Path,
+        levels: &[(&str, u8)],
+    ) -> Result<Vec<crate::snapshot::DumpLayerRef>> {
+        let mut layers = Vec::new();
+        for (name, byte) in levels {
+            let images = dir.join(format!("{name}-level"));
+            std::fs::create_dir_all(&images)?;
+            std::fs::write(images.join("pages-1.img"), vec![*byte; 4096])?;
+            let archive = dir.join(format!("{name}.level"));
+            let packed =
+                crate::snapshot::dump_layer::pack_level(images, archive.clone(), false).await?;
+            layers.push(crate::snapshot::DumpLayerRef {
+                digest: packed.digest,
+                bytes: packed.bytes,
+                compressed: false,
+                path: Some(archive),
+                dir: None,
+            });
+        }
+        Ok(layers)
+    }
+
+    #[tokio::test]
+    async fn chains_of_one_lineage_share_their_levels() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cache = cache(temp.path(), u64::MAX);
+        let layers = chain(temp.path(), &[("root", 1), ("mid", 2), ("top", 3)]).await?;
+        let long = cache.acquire_chain(&layers).await?;
+        assert_eq!(long.source(), DumpSource::Miss);
+        let levels = super::super::chain::levels(long.path());
+        assert_eq!(levels.len(), 3);
+        for (level, (layer, byte)) in levels.iter().zip(layers.iter().rev().zip([3u8, 2, 1])) {
+            assert_eq!(std::fs::read(level.join("pages-1.img"))?, vec![byte; 4096]);
+            assert_eq!(
+                recorded_layer(level).map(|l| l.digest),
+                Some(layer.digest.clone())
+            );
+            // Its own files only: no share-id is made up for a level.
+            assert!(!level.join(SHARE_ID).exists());
+        }
+        // A shorter chain of the same lineage unpacks nothing again, and
+        // its levels are the same files.
+        let short = cache.acquire_chain(&layers[..2]).await?;
+        assert_eq!(short.source(), DumpSource::Hit);
+        use std::os::unix::fs::MetadataExt;
+        let a = std::fs::metadata(levels[1].join("pages-1.img"))?.ino();
+        let b = std::fs::metadata(short.path().join("pages-1.img"))?.ino();
+        assert_eq!(a, b);
+        // A chain dump outlives the eviction of its levels.
+        drop(short);
+        let small = Arc::new(DumpCache::new(temp.path().join("other"), 0));
+        let held = small.acquire_chain(&layers).await?;
+        assert!(small.cached().iter().all(|key| key.starts_with("chain-")));
+        assert_eq!(
+            std::fs::read(super::super::chain::levels(held.path())[2].join("pages-1.img"))?,
+            vec![1u8; 4096]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_kept_capture_is_found_by_its_key() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cache = cache(temp.path(), u64::MAX);
+        let dump = temp.path().join("capture");
+        std::fs::create_dir_all(&dump)?;
+        std::fs::write(dump.join("pages-1.img"), b"x")?;
+        assert!(cache.existing("dump_a").is_none());
+        cache.adopt("dump_a", &dump)?;
+        let lease = cache.existing("dump_a").expect("adopted");
+        assert_eq!(lease.path(), temp.path().join("cache/dump_a"));
         Ok(())
     }
 }
