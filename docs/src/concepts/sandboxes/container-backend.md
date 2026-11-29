@@ -108,6 +108,30 @@ how a snapshot stores its process dump:
 Layers are kept like the repository's other shared layers: deleting a
 snapshot leaves them.
 
+### Lazy launch across nodes (prototype)
+
+On a node that lacks some of a chain's levels, those levels are cold: by
+default a launch downloads and unpacks them all before it restores. With
+`container.dump_lazy_fetch = true` (uncompressed layers, a repository that
+reads ranges, and `/dev/fuse`):
+
+- the launch fetches each such level's small CRIU images, and links its page
+  images to read-only files of a FUSE mount the server serves under the dump
+  cache. CRIU maps them as it maps any dump, and the restore goes on;
+- a read of a range that has not arrived fetches it from the repository at
+  once;
+- the rest arrives in the background: first the pages the snapshot's
+  processes had read when it was taken (its *hot set*, which a chain
+  snapshot records from the page tables of its mappings), then the
+  snapshot's own level, then everything else. Hot ranges are read ahead into
+  the page cache too. `dump_lazy_fetch_concurrency` bounds the reads in
+  flight.
+
+All sandboxes on the node share one page cache per level. Their own pauses,
+forks and snapshots dump incrementally on these files as on any dump. A
+pause, and a self-contained snapshot, wait for the levels they map and copy
+their page images in, since those must outlive the server or leave the node.
+
 What changes for the processes:
 
 - **`MADV_DONTNEED` on shared memory.** On a private file mapping, dropped
@@ -126,5 +150,6 @@ What changes for the processes:
 
 See the [configuration reference](../../configuration/reference.md) for the
 container keys (`runtime`, `restore_concurrency`, `dump_cache_mb`,
-`pre_dump_min_mb`, `dump_compression`, `snapshot_dump_layout`, `shared_pages`,
+`pre_dump_min_mb`, `dump_compression`, `snapshot_dump_layout`, `dump_lazy_fetch`,
+`dump_lazy_fetch_concurrency`, `shared_pages`,
 `shared_pages_discard`, `shared_pages_min_vma_mb`, `criu_path`).

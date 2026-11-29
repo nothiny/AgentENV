@@ -33,6 +33,6 @@ pub use types::{
     TemplateBuildErrorReason, TemplateBuildInfo, TemplateBuildStatus, SNAPSHOT_ARTIFACT_LAYOUT,
 };
 pub use types::{
-    ContainerSnapshotMount, ContainerSnapshotSection, DumpLayerRef, SandboxSnapshotManifest,
-    CONTAINER_BACKEND, FIRECRACKER_BACKEND,
+    ContainerSnapshotMount, ContainerSnapshotSection, DumpLayerFile, DumpLayerRef, HotRuns,
+    SandboxSnapshotManifest, CONTAINER_BACKEND, FIRECRACKER_BACKEND,
 };

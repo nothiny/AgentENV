@@ -6,8 +6,9 @@
 # API key); they share only a posix_fs snapshot repository, which stands
 # for the object store and the network between them.
 #
-# For each layout, chain and then self-contained (the control), with
-# shared pages on:
+# For each pass, chain, lazy (chain with container.dump_lazy_fetch, with
+# CHAIN_DELAY_MS, default 20, added to every ranged read as a network) and
+# self-contained (the control), with shared pages on:
 #   node A: a source holds MIB MiB of a known pattern (pattern.c) and is
 #     snapshotted (S1); a launch L of S1 writes 1% and is snapshotted (S2),
 #     writes 1% again and is snapshotted (S3). Every snapshot reports how
@@ -16,7 +17,10 @@
 #     MADV_DONTNEED on mapped memory is refused); reports the dump bytes it
 #     unpacked for each. The launch K of S3 writes 10% and is snapshotted
 #     (S4).
+#     The S2 launch is paused and, after a restart of the node, resumed.
 #   node A again: launches S4, which reads the pattern as K left it.
+# Lazily, node B has S3 ready after fetching only the levels' small images
+# and what the restore reads, under a quarter of the chain.
 # With chain, the repository grows by about S1 and then about 1% per
 # snapshot (10% for S4), S2 unpacks nothing on B after S3, and S3 and S4
 # each store one new layer;
@@ -28,7 +32,8 @@
 #   docker exec -e CHAIN_TOOLS_VERSION=0.1.2-dev.3 \
 #     -e 'CHAIN_TOOLS_URL=ocidir:///state/tools-oci:{version}' \
 #     yzd-aenv-ct-dev bash /src/scripts/tests/container-backend-sharedpages/multinode-chain.sh
-# CHAIN_MIB (default 256), CHAIN_RUNTIME (runc), CHAIN_CRIU
+# CHAIN_PASSES (default "chain lazy self-contained"), CHAIN_MIB (default
+# 256), CHAIN_RUNTIME (runc), CHAIN_CRIU
 # (/state/criu-shared/criu), CHAIN_IMAGE (ubuntu:22.04).
 #
 # It refuses to run beside another server, and runs in a private mount
@@ -73,7 +78,11 @@ FAILURES=0
 SERVER_PID=
 NODE=
 LAYOUT=
-declare -A REPO_MIB UNPACK_MIB HTTP_S
+CFG_LAYOUT=
+LAZY=0
+# Milliseconds per ranged read in the lazy pass, standing in for the network.
+DELAY_MS=${CHAIN_DELAY_MS:-20}
+declare -A REPO_MIB UNPACK_MIB HTTP_S FETCH_MIB
 
 pass() { echo "PASS  $*"; }
 fail() { echo "FAIL  $*"; FAILURES=$((FAILURES + 1)); }
@@ -101,13 +110,16 @@ start_node() { # node
     grep -q "^snapshot_store = \"$REPO\"" "$dir/server.toml" ||
         { echo "cannot point node $1 at the shared repository"; exit 1; }
     printf '\n[container]\nruntime = "%s"\nshared_pages = true\ncriu_path = "%s"\nsnapshot_dump_layout = "%s"\n' \
-        "$RUNTIME" "$CRIU" "$LAYOUT" >> "$dir/server.toml"
+        "$RUNTIME" "$CRIU" "$CFG_LAYOUT" >> "$dir/server.toml"
+    [ "$LAZY" = 1 ] && echo 'dump_lazy_fetch = true' >> "$dir/server.toml"
     if [ -n "${CHAIN_TOOLS_VERSION:-}" ]; then
         sed -i "/^\[tools\]/a version = \"$CHAIN_TOOLS_VERSION\"\nurl = \"$CHAIN_TOOLS_URL\"" "$dir/server.toml"
     fi
     echo "=== $LAYOUT node $1" >> "$LOG"
     NODE_LOG=$dir/server.log
-    AENV_HOME_PATH=$home AENV_CONFIG_PATH=$dir/server.toml \
+    local delay=0
+    [ "$LAZY" = 1 ] && delay=$DELAY_MS
+    AENV_HOME_PATH=$home AENV_CONFIG_PATH=$dir/server.toml AENV_TEST_DUMP_RANGE_DELAY_MS=$delay \
         API_ADDR=127.0.0.1:$PORT "$SERVER" >> "$NODE_LOG" 2>&1 &
     SERVER_PID=$!
     local ready=no
@@ -175,13 +187,20 @@ snapshot() { # box name -> SNAP; records how much the repository grew
     check "$LAYOUT: snapshot $2 on node $NODE (HTTP $STATUS, repository +${REPO_MIB[$LAYOUT,$2]} MiB)" \
         test "$STATUS" = 201 -a -n "$SNAP"
 }
-launch_counted() { # template name -> ID; records the dump bytes it unpacked
-    local before
+launch_counted() { # template name -> ID; records the dump bytes it unpacked or fetched first
+    local before lines images lazy
     before=$(unpacked_bytes)
+    lines=$(plain | wc -l)
     launch "$1"
     UNPACK_MIB[$LAYOUT,$2]=$(mib $(( $(unpacked_bytes) - before )))
     HTTP_S[$LAYOUT,launch-$2]=$SECONDS_TAKEN
-    check "$LAYOUT: node $NODE launches $2 (HTTP $STATUS, unpacked ${UNPACK_MIB[$LAYOUT,$2]} MiB)" \
+    # Lazily: the images fetched for its levels, and the pages read by ready.
+    images=$(plain | tail -n +"$((lines + 1))" | grep 'dump level images fetched' |
+        grep -o 'fetched_bytes=[0-9]*' | cut -d= -f2 | awk '{s += $1} END {print s + 0}')
+    lazy=$(plain | grep 'container ready' | grep "aenv-$ID" | tail -1 |
+        grep -o 'lazy_fetched_bytes=[0-9]*' | cut -d= -f2)
+    FETCH_MIB[$LAYOUT,$2]=$(mib $((images + ${lazy:-0})))
+    check "$LAYOUT: node $NODE launches $2 (HTTP $STATUS, unpacked ${UNPACK_MIB[$LAYOUT,$2]} MiB, fetched ${FETCH_MIB[$LAYOUT,$2]} MiB by ready)" \
         test -n "$ID"
 }
 # Pages a 1% write (pattern.c's SIGWINCH: every 100th page) changes.
@@ -194,8 +213,11 @@ verifies_as() { # box label expected-answer ("verify ok" or "verify bad N")
     [ "$got" = "$3" ]
 }
 
-run_layout() { # chain|self-contained
+run_layout() { # chain|lazy|self-contained
     LAYOUT=$1
+    CFG_LAYOUT=$1
+    LAZY=0
+    if [ "$1" = lazy ]; then CFG_LAYOUT=chain; LAZY=1; fi
     REPO=$ISO/$LAYOUT/repository
     mkdir -p "$REPO" "$ISO/$LAYOUT/a" "$ISO/$LAYOUT/b"
     local S L K S1 S2 S3 S4 n
@@ -213,17 +235,21 @@ run_layout() { # chain|self-contained
     launch "$S1"
     L=$ID
     check "$LAYOUT: launch L of S1 (HTTP $STATUS)" test -n "$L"
+    # L reads the whole pattern: what a lazy node fetches first.
+    check "$LAYOUT: L reads the pattern" verifies_as "$L" l-read "verify ok"
     check "$LAYOUT: L writes 1%" test "$(ask "$L" l-write1 WINCH | cut -d' ' -f1)" = wrote
     snapshot "$L" S2
     S2=$SNAP
     check "$LAYOUT: L writes 1% again" test "$(ask "$L" l-write2 WINCH | cut -d' ' -f1)" = wrote
     snapshot "$L" S3
     S3=$SNAP
-    if [ "$LAYOUT" = chain ]; then
+    if [ "$CFG_LAYOUT" = chain ]; then
         n=$(plain | grep 'snapshot dump layers stored' | tail -1 | grep -o 'layers_stored=[0-9]*' | cut -d= -f2)
-        check "chain: S3 stores one new layer (${n:-none})" test "${n:-0}" = 1
+        check "$LAYOUT: S3 stores one new layer (${n:-none})" test "${n:-0}" = 1
+        n=$(plain | grep 'hot set recorded' | tail -1 | grep -o ' pages=[0-9]*' | cut -d= -f2)
+        check "$LAYOUT: S3 records L's hot set (${n:-none} pages)" test "${n:-0}" -ge $((MIB << 7))
         call POST "/sandboxes/$L/snapshots" '{"dumpLayout":"sideways"}'
-        check "chain: an unknown dumpLayout is refused (HTTP $STATUS)" test "$STATUS" = 400
+        check "$LAYOUT: an unknown dumpLayout is refused (HTTP $STATUS)" test "$STATUS" = 400
     fi
     for id in "$S" "$L"; do call DELETE "/sandboxes/$id"; done
     stop_node
@@ -239,13 +265,29 @@ run_layout() { # chain|self-contained
         check "chain: S2 unpacks nothing after S3 on node b (${UNPACK_MIB[$LAYOUT,S2]} MiB)" \
             test "${UNPACK_MIB[$LAYOUT,S2]}" = 0
     fi
+    if [ "$LAZY" = 1 ]; then
+        check "lazy: node b had S3 ready after fetching under a quarter of its chain (${FETCH_MIB[$LAYOUT,S3]} MiB)" \
+            test "$(( ${FETCH_MIB[$LAYOUT,S3]} * 4 ))" -lt "${REPO_MIB[$LAYOUT,S1]}"
+        check "lazy: S2 fetches nothing more on node b (${FETCH_MIB[$LAYOUT,S2]} MiB)" \
+            test "${FETCH_MIB[$LAYOUT,S2]}" -le 1
+        n=$(plain | grep -c 'lazy dump level fetched')
+        check "lazy: node b fetched levels lazily ($n levels whole)" test "$n" -ge 1
+    fi
     check "$LAYOUT: K writes 10%" test "$(ask "$K" k-write USR2 | cut -d' ' -f1)" = wrote
     snapshot "$K" S4
     S4=$SNAP
-    if [ "$LAYOUT" = chain ]; then
+    if [ "$CFG_LAYOUT" = chain ]; then
         n=$(plain | grep 'snapshot dump layers stored' | tail -1 | grep -o 'layers_stored=[0-9]*' | cut -d= -f2)
-        check "chain: S4 on node b stores one new layer (${n:-none})" test "${n:-0}" = 1
+        check "$LAYOUT: S4 on node b stores one new layer (${n:-none})" test "${n:-0}" = 1
     fi
+    # A pause outlives the node's server, and the levels it maps.
+    call POST "/sandboxes/$K2/pause"
+    check "$LAYOUT: pause node b's S2 launch (HTTP $STATUS)" test "${STATUS:0:1}" = 2
+    stop_node
+    start_node b
+    call POST "/sandboxes/$K2/resume" '{"timeout":900}'
+    check "$LAYOUT: resume it after a restart (HTTP $STATUS)" test "${STATUS:0:1}" = 2
+    check "$LAYOUT: the resumed one reads L's writes" verifies_as "$K2" b-resumed "verify bad $ONE_PERCENT"
     n=$(ask "$K2" b-dontneed ALRM | cut -d' ' -f2-3)
     check "$LAYOUT: MADV_DONTNEED on node b's mapped memory is refused ($n)" test "$n" = "refused 22"
     for id in "$K" "$K2"; do call DELETE "/sandboxes/$id"; done
@@ -269,28 +311,28 @@ gcc -O2 -Wall -Wextra -Werror -static -o "$ISO/pattern" "$HERE/pattern.c" || { e
 check "the patched CRIU shares pages" "$CRIU" check --share-pages
 ublk_before=$(ls /dev/ | grep -c '^ublkb')
 
-run_layout chain
-run_layout self-contained
+for pass in ${CHAIN_PASSES:-chain lazy self-contained}; do run_layout "$pass"; done
 
 ublk_after=$(ls /dev/ | grep -c '^ublkb')
 check "no ublk block devices left ($ublk_before before, $ublk_after after)" test "$ublk_after" -le "$ublk_before"
 
 # The chain must cost a fraction of the whole chain per incremental snapshot.
-for s in S2 S3 S4; do
+[ -n "${REPO_MIB[chain,S1]:-}" ] && for s in S2 S3 S4; do
     check "chain: $s grows the repository by under a quarter of S1 (${REPO_MIB[chain,$s]} of ${REPO_MIB[chain,S1]} MiB)" \
         test "$(( ${REPO_MIB[chain,$s]} * 4 ))" -lt "${REPO_MIB[chain,S1]}"
 done
 
 echo
-echo "MiB of repository growth per snapshot, and of dumps unpacked per launch (MIB=$MIB, $RUNTIME):"
-printf '  %-15s %8s %8s %8s %8s | %10s %10s %10s\n' layout S1 S2 S3 S4 "B:S3" "B:S2" "A:S4"
-for layout in chain self-contained; do
-    printf '  %-15s %8s %8s %8s %8s | %10s %10s %10s\n' "$layout" \
+echo "MiB of repository growth per snapshot, and of dumps unpacked / fetched before ready per launch (MIB=$MIB, $RUNTIME; lazy with ${DELAY_MS} ms per ranged read):"
+printf '  %-15s %8s %8s %8s %8s | %12s %12s %12s\n' layout S1 S2 S3 S4 "B:S3" "B:S2" "A:S4"
+for layout in chain lazy self-contained; do
+    cell() { echo "${UNPACK_MIB[$layout,$1]:-}/${FETCH_MIB[$layout,$1]:-}"; }
+    printf '  %-15s %8s %8s %8s %8s | %12s %12s %12s\n' "$layout" \
         "${REPO_MIB[$layout,S1]:-}" "${REPO_MIB[$layout,S2]:-}" "${REPO_MIB[$layout,S3]:-}" "${REPO_MIB[$layout,S4]:-}" \
-        "${UNPACK_MIB[$layout,S3]:-}" "${UNPACK_MIB[$layout,S2]:-}" "${UNPACK_MIB[$layout,S4]:-}"
+        "$(cell S3)" "$(cell S2)" "$(cell S4)"
 done
 echo "Seconds per snapshot request and per launch:"
-for layout in chain self-contained; do
+for layout in chain lazy self-contained; do
     echo "  $layout: snapshot S1 ${HTTP_S[$layout,S1]:-} S2 ${HTTP_S[$layout,S2]:-} S3 ${HTTP_S[$layout,S3]:-} S4 ${HTTP_S[$layout,S4]:-}; launch B:S3 ${HTTP_S[$layout,launch-S3]:-} B:S2 ${HTTP_S[$layout,launch-S2]:-} A:S4 ${HTTP_S[$layout,launch-S4]:-}"
 done
 cp "$LOG" /state/multinode-chain-server.log 2>/dev/null

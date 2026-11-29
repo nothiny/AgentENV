@@ -96,11 +96,36 @@ pub struct ContainerSnapshotSection {
     /// self-contained capture, whose `vm_state` holds the whole chain.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dump_layers: Vec<DumpLayerRef>,
+    /// For a chain-referenced capture, the pages of its chain's levels
+    /// the processes had read when it was taken: a node that fetches the
+    /// levels lazily fetches these first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hot: Vec<HotRuns>,
+}
+
+/// Pages of one file of one dump level, as runs of `(first page, pages)`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HotRuns {
+    /// The level's layer digest.
+    pub digest: String,
+    pub file: String,
+    pub runs: Vec<(u64, u64)>,
+}
+
+/// One file of a dump level's archive.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DumpLayerFile {
+    pub name: String,
+    /// Where its contents start in the (uncompressed) archive.
+    pub offset: u64,
+    pub size: u64,
 }
 
 /// One level of a dump chain: the CRIU images of one dump, without its
 /// parent, as a tar (zstd-compressed with the node's `dump_compression`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DumpLayerRef {
     /// `sha256:<hex>` of the archive.
@@ -110,6 +135,14 @@ pub struct DumpLayerRef {
     /// Whether the archive is zstd-compressed.
     #[serde(default)]
     pub compressed: bool,
+    /// Where each file is in an uncompressed archive, so a node can read
+    /// one without the rest. Empty for a compressed one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<DumpLayerFile>,
+    /// Where a launch reads the layer's ranges from, when its resolver
+    /// leaves it in the repository to be fetched as it is read. Not stored.
+    #[serde(skip)]
+    pub source: Option<crate::snapshot::dump_layer::DumpLayerSource>,
     /// The archive on this node: where a capture packed it, or where a
     /// launch's resolver fetched it. Not stored.
     #[serde(skip)]
@@ -424,6 +457,7 @@ mod tests {
             }],
             dump_id: Some("01a2dump".into()),
             dump_layers: Vec::new(),
+            hot: Vec::new(),
         }
     }
 

@@ -8,8 +8,8 @@ pub use crate::types::{ExternalLayer, ManagedLayer, OverlaybdLayerRef, SnapshotA
 pub use artifacts::SNAPSHOT_ARTIFACT_LAYOUT;
 pub use drive::{CommittedAttachedDrive, ResolvedAttachedDrive};
 pub use manifest::{
-    ContainerSnapshotMount, ContainerSnapshotSection, DumpLayerRef, SandboxSnapshotManifest,
-    CONTAINER_BACKEND, FIRECRACKER_BACKEND,
+    ContainerSnapshotMount, ContainerSnapshotSection, DumpLayerFile, DumpLayerRef, HotRuns,
+    SandboxSnapshotManifest, CONTAINER_BACKEND, FIRECRACKER_BACKEND,
 };
 pub(crate) use snapshot::{rootfs_snapshot_image_tag, RuntimeArtifactLease};
 pub use snapshot::{

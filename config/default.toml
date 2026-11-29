@@ -48,6 +48,14 @@ dump_compression = "none"
 # chain level, shared by every snapshot whose chain has it: a snapshot of a
 # restored sandbox stores and transfers only the pages written since).
 snapshot_dump_layout = "self-contained"
+# Prototype, with shared_pages: launch a chain-referenced snapshot whose levels
+# this node lacks after fetching only their small images; the page images are
+# mapped from files that fill as they are read, and fetched in the background,
+# the pages the snapshot's processes had read first. Needs dump_compression =
+# "none" and FUSE.
+dump_lazy_fetch = false
+# Ranged reads in flight at once for the background fetch.
+dump_lazy_fetch_concurrency = 4
 # Prototype: restored sandboxes (snapshot launches, full fork children,
 # resumes) map their dump's memory copy-on-write instead of copying it, so
 # sandboxes restored from one dump share its pages, and their own snapshots,

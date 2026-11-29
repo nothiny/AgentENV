@@ -91,6 +91,31 @@ impl Repository for PosixFsRepository {
         })
     }
 
+    async fn read_blob_range(
+        &self,
+        key: &BlobKey,
+        offset: u64,
+        len: u64,
+    ) -> RepositoryResult<Vec<u8>> {
+        let path = self.artifact_store.blob_path(key);
+        tokio::task::spawn_blocking(move || {
+            use std::os::unix::fs::FileExt;
+            let file = std::fs::File::open(&path)?;
+            let mut buf = vec![0u8; len as usize];
+            file.read_exact_at(&mut buf, offset)?;
+            Ok::<_, std::io::Error>(buf)
+        })
+        .await
+        .map_err(|error| RepositoryError::backend("join ranged blob read", error))?
+        .map_err(|error| {
+            RepositoryError::backend(format!("read {len} bytes at {offset} of a blob"), error)
+        })
+    }
+
+    fn reads_blob_ranges(&self) -> bool {
+        true
+    }
+
     async fn read_blob(&self, key: &BlobKey) -> RepositoryResult<Vec<u8>> {
         let path = self.artifact_store.blob_path(key);
         match tokio::fs::read(&path).await {

@@ -119,8 +119,9 @@ pub(super) async fn dump_layers(
                     digest: packed.digest,
                     bytes: packed.bytes,
                     compressed,
+                    files: packed.files,
                     path: Some(archive),
-                    dir: None,
+                    ..DumpLayerRef::default()
                 };
                 super::dumps::record_layer(level, &layer)?;
                 layer
@@ -388,6 +389,7 @@ mod tests {
             mounts,
             dump_id: None,
             dump_layers: Vec::new(),
+            hot: Vec::new(),
         }
     }
 

@@ -67,6 +67,8 @@ pub(super) struct DumpCache {
     /// Bytes of idle dumps to keep; dumps in use are never removed.
     capacity: u64,
     entries: Mutex<HashMap<String, Arc<Entry>>>,
+    /// Levels fetched as they are read, once a launch needs one.
+    lazy: Mutex<Option<Arc<super::lazy::LazyStore>>>,
 }
 
 struct Entry {
@@ -76,6 +78,8 @@ struct Entry {
     usage: Mutex<Usage>,
     /// Made by [`DumpCache::link`] for one sandbox: removed once idle.
     linked: bool,
+    /// The lazily fetched levels its files link to, served while it is.
+    pins: std::sync::OnceLock<Vec<Arc<super::lazy::LazyLevel>>>,
 }
 
 struct Usage {
@@ -89,6 +93,8 @@ pub(super) struct DumpLease {
     entry: Arc<Entry>,
     path: PathBuf,
     source: DumpSource,
+    /// What its lazily fetched levels had when it was taken.
+    lazy_base: u64,
 }
 
 impl DumpLease {
@@ -98,6 +104,25 @@ impl DumpLease {
 
     pub(super) fn source(&self) -> DumpSource {
         self.source
+    }
+
+    /// Bytes of the lazily fetched levels it links to fetched since it was
+    /// taken.
+    pub(super) fn lazy_fetched(&self) -> u64 {
+        self.lazy_total().saturating_sub(self.lazy_base)
+    }
+
+    fn lazy_total(&self) -> u64 {
+        self.entry
+            .pins
+            .get()
+            .map_or(0, |levels| levels.iter().map(|level| level.fetched()).sum())
+    }
+
+    /// Counts its lazily fetched bytes from now.
+    fn counted_from_now(mut self) -> Self {
+        self.lazy_base = self.lazy_total();
+        self
     }
 }
 
@@ -127,7 +152,43 @@ impl DumpCache {
             root,
             capacity,
             entries: Mutex::new(HashMap::new()),
+            lazy: Mutex::new(None),
         }
+    }
+
+    /// The node's lazily fetched levels, set up on first use.
+    fn lazy(&self) -> Result<Arc<super::lazy::LazyStore>> {
+        let mut lazy = self.lazy.lock().unwrap();
+        if let Some(store) = lazy.as_ref() {
+            return Ok(Arc::clone(store));
+        }
+        let workers = crate::cfg::ConfigManager::global_config()
+            .container
+            .dump_lazy_fetch_concurrency;
+        let store = Arc::new(super::lazy::LazyStore::new(&self.root, workers)?);
+        *lazy = Some(Arc::clone(&store));
+        Ok(store)
+    }
+
+    /// Makes the dump at `dir` stand without this node's lazily fetched
+    /// levels: links to their page images become the files, once fetched.
+    pub(super) async fn materialize_lazy(&self, dir: &Path) -> Result<()> {
+        let Some(store) = self.lazy.lock().unwrap().clone() else {
+            return Ok(());
+        };
+        let dir = dir.to_path_buf();
+        let started = Instant::now();
+        let replaced = tokio::task::spawn_blocking(move || store.materialize(&dir))
+            .await
+            .context("join lazy level materialization")??;
+        if replaced > 0 {
+            info!(
+                files = replaced,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "lazily fetched page images copied into a dump"
+            );
+        }
+        Ok(())
     }
 
     /// The dump of snapshot `key`, unpacked from `archive` unless it is
@@ -150,6 +211,7 @@ impl DumpCache {
             entry: Arc::clone(entry),
             path: path.clone(),
             source: DumpSource::Hit,
+            lazy_base: 0,
         })
     }
 
@@ -161,33 +223,56 @@ impl DumpCache {
     pub(super) async fn acquire_chain(
         self: &Arc<Self>,
         layers: &[crate::snapshot::DumpLayerRef],
+        hot: &[crate::snapshot::HotRuns],
     ) -> Result<DumpLease> {
         let top = layers.last().context("a chain has at least one level")?;
         let key = format!("chain-{}", top.hex());
         check_key(&key)?;
         if let Some(lease) = self.existing(&key) {
-            return Ok(lease);
+            return Ok(lease.counted_from_now());
         }
         let mut levels = Vec::with_capacity(layers.len());
         let mut source = DumpSource::Hit;
+        let mut pins = Vec::new();
+        let mut served = Vec::new();
         for layer in layers.iter().rev() {
             let level = format!("layer-{}", layer.hex());
             check_key(&level)?;
-            let archive = layer
-                .path
-                .as_deref()
-                .with_context(|| format!("dump layer {} was not fetched", layer.digest))?;
-            let lease = self
-                .lease(&level, false, || async {
+            let lease = if layer.source.is_some() {
+                let store = self.lazy()?;
+                let new = Mutex::new(None);
+                let lease = self
+                    .lease(&level, false, || async {
+                        let (dir, bytes, lazy) = self.fetch_lazy(&level, layer, &store).await?;
+                        *new.lock().unwrap() = lazy;
+                        Ok((dir, bytes))
+                    })
+                    .await?;
+                if let Some(lazy) = new.into_inner().unwrap() {
+                    let _ = lease.entry.pins.set(vec![Arc::clone(&lazy)]);
+                    served.push((lazy, layer.digest.clone()));
+                }
+                lease
+            } else {
+                let archive = layer
+                    .path
+                    .as_deref()
+                    .with_context(|| format!("dump layer {} was not fetched", layer.digest))?;
+                self.lease(&level, false, || async {
                     let unpacked = self.unpack(&level, archive, false).await?;
                     record_layer(&unpacked.0, layer)?;
                     Ok(unpacked)
                 })
-                .await?;
+                .await?
+            };
             if lease.source() == DumpSource::Miss {
                 source = DumpSource::Miss;
             }
+            pins.extend(lease.entry.pins.get().cloned().unwrap_or_default());
             levels.push(lease);
+        }
+        if !served.is_empty() {
+            self.lazy()?.prefetch(&served, hot, top.hex());
         }
         let mut lease = self
             .lease(&key, true, || async {
@@ -218,8 +303,93 @@ impl DumpCache {
                 Ok((dir, 0))
             })
             .await?;
+        // Its links lead to these levels: they are served while it exists.
+        let _ = lease.entry.pins.set(pins);
         lease.source = source;
-        Ok(lease)
+        Ok(lease.counted_from_now())
+    }
+
+    /// Makes the level `key` of `layer` with what a restore reads first:
+    /// its small images, fetched, and links to its page images, served as
+    /// they are read ([`super::lazy`]). Returns its directory, its size and
+    /// the level served, if it has page images.
+    async fn fetch_lazy(
+        &self,
+        key: &str,
+        layer: &crate::snapshot::DumpLayerRef,
+        store: &super::lazy::LazyStore,
+    ) -> Result<(PathBuf, u64, Option<Arc<super::lazy::LazyLevel>>)> {
+        let started = Instant::now();
+        let source = layer
+            .source
+            .clone()
+            .context("a lazy level needs its source")?;
+        let lazy = store.register(layer)?;
+        let dir = self.root.join(key);
+        let staging = self
+            .root
+            .join(format!("{key}.tmp-{}", uuid::Uuid::now_v7().simple()));
+        remove_dir(&dir)?;
+        std::fs::create_dir_all(&staging)
+            .with_context(|| format!("create {}", staging.display()))?;
+        let mut files = layer.files.clone();
+        files.sort_by_key(|file| file.offset);
+        // Runs of small images, each one ranged read.
+        let mut fetched = 0u64;
+        let mut groups: Vec<Vec<&crate::snapshot::DumpLayerFile>> = Vec::new();
+        let mut open = false;
+        for file in &files {
+            if lazy.is_some() && super::lazy::is_page_image(&file.name) {
+                // Relative: CRIU opens it from the images' directory, in the
+                // restored container's mount namespace.
+                let link = staging.join(&file.name);
+                let target =
+                    super::chain::relative(&dir, &store.file_path(layer.hex(), &file.name))?;
+                std::os::unix::fs::symlink(&target, &link)
+                    .with_context(|| format!("link {}", link.display()))?;
+                open = false;
+                continue;
+            }
+            if !open {
+                groups.push(Vec::new());
+                open = true;
+            }
+            groups.last_mut().unwrap().push(file);
+        }
+        for group in groups {
+            let (first, last) = (group[0], group[group.len() - 1]);
+            let len = last.offset + last.size - first.offset;
+            tokio::time::sleep(super::lazy::network_delay()).await;
+            let bytes = source
+                .0
+                .read(first.offset, len)
+                .await
+                .with_context(|| format!("fetch the images of dump layer {}", layer.digest))?;
+            anyhow::ensure!(
+                bytes.len() as u64 == len,
+                "dump layer {} is short",
+                layer.digest
+            );
+            fetched += len;
+            for file in group {
+                let at = (file.offset - first.offset) as usize;
+                let path = staging.join(&file.name);
+                std::fs::write(&path, &bytes[at..at + file.size as usize])
+                    .with_context(|| format!("write {}", path.display()))?;
+            }
+        }
+        std::fs::rename(&staging, &dir)
+            .with_context(|| format!("move {} to {}", staging.display(), dir.display()))?;
+        record_layer(&dir, layer)?;
+        info!(
+            level = key,
+            lazy = lazy.is_some(),
+            fetched_bytes = fetched,
+            layer_bytes = layer.bytes,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "dump level images fetched"
+        );
+        Ok((dir, layer.bytes, lazy))
     }
 
     /// A lease on entry `key`, made by `init` unless it exists. Concurrent
@@ -239,6 +409,7 @@ impl DumpCache {
                         last_used: Instant::now(),
                     }),
                     linked,
+                    pins: std::sync::OnceLock::new(),
                 })
             }));
             // Under the map's lock, so eviction never sees it idle.
@@ -268,6 +439,7 @@ impl DumpCache {
             entry,
             path,
             source,
+            lazy_base: 0,
         };
         if source == DumpSource::Miss {
             self.evict();
@@ -329,6 +501,7 @@ impl DumpCache {
                 last_used: Instant::now(),
             }),
             linked: false,
+            pins: std::sync::OnceLock::new(),
         });
         self.entries.lock().unwrap().insert(key.to_owned(), entry);
         info!(snapshot = key, bytes, "snapshot dump kept from its capture");
@@ -365,6 +538,7 @@ impl DumpCache {
                 last_used: Instant::now(),
             }),
             linked: true,
+            pins: std::sync::OnceLock::new(),
         });
         self.entries
             .lock()
@@ -376,6 +550,7 @@ impl DumpCache {
             entry,
             path: target,
             source: DumpSource::Hit,
+            lazy_base: 0,
         })
     }
 
@@ -722,7 +897,7 @@ mod tests {
                 bytes: packed.bytes,
                 compressed: false,
                 path: Some(archive),
-                dir: None,
+                ..crate::snapshot::DumpLayerRef::default()
             });
         }
         Ok(layers)
@@ -733,7 +908,7 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let cache = cache(temp.path(), u64::MAX);
         let layers = chain(temp.path(), &[("root", 1), ("mid", 2), ("top", 3)]).await?;
-        let long = cache.acquire_chain(&layers).await?;
+        let long = cache.acquire_chain(&layers, &[]).await?;
         assert_eq!(long.source(), DumpSource::Miss);
         let levels = super::super::chain::levels(long.path());
         assert_eq!(levels.len(), 3);
@@ -748,7 +923,7 @@ mod tests {
         }
         // A shorter chain of the same lineage unpacks nothing again, and
         // its levels are the same files.
-        let short = cache.acquire_chain(&layers[..2]).await?;
+        let short = cache.acquire_chain(&layers[..2], &[]).await?;
         assert_eq!(short.source(), DumpSource::Hit);
         use std::os::unix::fs::MetadataExt;
         let a = std::fs::metadata(levels[1].join("pages-1.img"))?.ino();
@@ -757,7 +932,7 @@ mod tests {
         // A chain dump outlives the eviction of its levels.
         drop(short);
         let small = Arc::new(DumpCache::new(temp.path().join("other"), 0));
-        let held = small.acquire_chain(&layers).await?;
+        let held = small.acquire_chain(&layers, &[]).await?;
         assert!(small.cached().iter().all(|key| key.starts_with("chain-")));
         assert_eq!(
             std::fs::read(super::super::chain::levels(held.path())[2].join("pages-1.img"))?,

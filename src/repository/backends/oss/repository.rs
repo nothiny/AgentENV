@@ -151,6 +151,29 @@ impl Repository for OssRepository {
         }
     }
 
+    async fn read_blob_range(
+        &self,
+        key: &BlobKey,
+        offset: u64,
+        len: u64,
+    ) -> RepositoryResult<Vec<u8>> {
+        let object_key = key.path();
+        self.client
+            .get_range(&object_key, offset, len)
+            .await
+            .map(|bytes| bytes.to_vec())
+            .map_err(|error| {
+                RepositoryError::backend(
+                    format!("read {len} bytes at {offset} of '{object_key}'"),
+                    error,
+                )
+            })
+    }
+
+    fn reads_blob_ranges(&self) -> bool {
+        true
+    }
+
     async fn delete_snapshot_blobs(&self, id: &SnapshotId) -> RepositoryResult<()> {
         let prefix = format!("{}/", BlobKey::snapshot_dir(id));
         self.client

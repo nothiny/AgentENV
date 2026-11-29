@@ -187,6 +187,23 @@ impl OssClient {
         result
     }
 
+    /// Reads `len` bytes of an object from `offset`.
+    pub(crate) async fn get_range(&self, key: &str, offset: u64, len: u64) -> Result<Bytes> {
+        let mut metric = MetricGuard::operation(OSS_OPERATION_DURATION, "get_range");
+        let result = self
+            .run_with_key(key, |operator, key| async move {
+                operator
+                    .read_with(&key)
+                    .range(offset..offset + len)
+                    .await
+                    .map(|buffer| buffer.to_bytes())
+            })
+            .await
+            .with_context(|| format!("oss get {len} bytes at {offset} of '{key}'"));
+        metric.finish(&result);
+        result
+    }
+
     /// Reads a small object together with its backend version token for a
     /// conditional update. Returns `None` when the object changed between
     /// reading its version and its bytes; the caller backs off and retries.

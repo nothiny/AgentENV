@@ -112,6 +112,7 @@ sha2 = { version = "0.10", features = ["asm"] }
 hmac = "0.12"
 subtle = "2.6"
 hex = "0.4"
+fuser = { version = "0.15", default-features = false }
 semver = "1"
 iroh = "1.0.3"
 iroh-blobs = "0.103.0"

@@ -131,6 +131,22 @@ pub trait Repository: Send + Sync {
         unsupported("blob storage")
     }
 
+    /// Reads `len` bytes of one blob from `offset`, for readers that need
+    /// only part of a large one.
+    async fn read_blob_range(
+        &self,
+        _key: &BlobKey,
+        _offset: u64,
+        _len: u64,
+    ) -> RepositoryResult<Vec<u8>> {
+        unsupported("ranged blob reads")
+    }
+
+    /// Whether [`Self::read_blob_range`] is supported.
+    fn reads_blob_ranges(&self) -> bool {
+        false
+    }
+
     /// Removes every file of one snapshot. Shared layers stay. Missing files
     /// are considered success.
     async fn delete_snapshot_blobs(&self, _id: &SnapshotId) -> RepositoryResult<()> {

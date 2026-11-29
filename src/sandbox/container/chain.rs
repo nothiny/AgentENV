@@ -107,9 +107,16 @@ fn normal(path: &Path) -> Vec<Component<'_>> {
 }
 
 /// Recreates the tree `src` at `dst` with hard links to its files (copies
-/// where a link fails, as across file systems), keeping symbolic links as
-/// they are.
+/// where a link fails, as across file systems). Symbolic links within the
+/// tree are kept as they are; a relative one that leads out of it (to a
+/// lazily fetched page image) is re-aimed from its new place, since CRIU
+/// opens images relative to their directory, and must find the same file.
 pub(super) fn link_tree(src: &Path, dst: &Path) -> Result<()> {
+    let root = std::fs::canonicalize(src).with_context(|| format!("resolve {}", src.display()))?;
+    link_tree_in(&root, &root, dst)
+}
+
+fn link_tree_in(root: &Path, src: &Path, dst: &Path) -> Result<()> {
     std::fs::create_dir_all(dst).with_context(|| format!("create {}", dst.display()))?;
     for entry in std::fs::read_dir(src).with_context(|| format!("read {}", src.display()))? {
         let entry = entry?;
@@ -117,10 +124,18 @@ pub(super) fn link_tree(src: &Path, dst: &Path) -> Result<()> {
         let to = dst.join(entry.file_name());
         let kind = entry.file_type()?;
         if kind.is_dir() {
-            link_tree(&from, &to)?;
+            link_tree_in(root, &from, &to)?;
         } else if kind.is_symlink() {
-            let target = std::fs::read_link(&from)
+            let mut target = std::fs::read_link(&from)
                 .with_context(|| format!("read link {}", from.display()))?;
+            if target.is_relative() {
+                let points = lexical(&src.join(&target));
+                if !points.starts_with(root) {
+                    let at = std::fs::canonicalize(dst)
+                        .with_context(|| format!("resolve {}", dst.display()))?;
+                    target = relative(&at, &points)?;
+                }
+            }
             std::os::unix::fs::symlink(&target, &to)
                 .with_context(|| format!("link {}", to.display()))?;
         } else if std::fs::hard_link(&from, &to).is_err() {
@@ -129,6 +144,21 @@ pub(super) fn link_tree(src: &Path, dst: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// `path` with `.` and `..` taken out, without the file system.
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 /// Makes the dump `dir` self-contained: if its parent link leads out of
@@ -249,6 +279,31 @@ mod tests {
             let b = std::fs::metadata(source.join("pages-1.img"))?;
             assert_eq!(a.ino(), b.ino(), "{} is not a link", level.display());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn links_out_of_a_tree_still_lead_to_the_same_file() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = std::fs::canonicalize(temp.path())?;
+        let outside = root.join("lazy/abc");
+        std::fs::create_dir_all(&outside)?;
+        std::fs::write(outside.join("pages-1.img"), b"pages")?;
+        let level = root.join("layer-abc");
+        std::fs::create_dir_all(&level)?;
+        std::os::unix::fs::symlink(
+            relative(&level, &outside.join("pages-1.img"))?,
+            level.join("pages-1.img"),
+        )?;
+        std::os::unix::fs::symlink(".parent", level.join("parent"))?;
+        let deep = root.join("chain-x/.parent/.parent");
+        link_tree(&level, &deep)?;
+        assert_eq!(std::fs::read(deep.join("pages-1.img"))?, b"pages");
+        assert_eq!(
+            std::fs::read_link(deep.join("parent"))?,
+            Path::new(".parent")
+        );
+        assert!(std::fs::read_link(deep.join("pages-1.img"))?.is_relative());
         Ok(())
     }
 

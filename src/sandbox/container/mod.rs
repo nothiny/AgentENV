@@ -43,7 +43,9 @@ mod chain;
 mod dumps;
 mod fork;
 mod guest;
+mod hotset;
 mod layers;
+mod lazy;
 mod logfile;
 mod netns;
 mod paused;
@@ -251,6 +253,8 @@ impl ContainerSandboxFactory {
                 (&self.paths.captures_base, "fork captures"),
                 (&self.paths.dump_cache_base, "unpacked snapshot dumps"),
             ] {
+                // Lazily fetched levels were served from a mount in it.
+                lazy::detach(&self.paths.dump_cache_base.join("lazy"));
                 match std::fs::remove_dir_all(dir) {
                     Ok(()) => {}
                     Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
@@ -598,6 +602,7 @@ impl ContainerSandboxFactory {
                     .unwrap_or_else(|| snapshot.record().id.to_string()),
                 archive: manifest.vm_state.path.clone(),
                 layers: section.dump_layers.clone(),
+                hot: section.hot.clone(),
             }),
         });
         sandbox.auth_mount = section.auth_mount;
@@ -873,6 +878,8 @@ struct SnapshotDump {
     archive: PathBuf,
     /// The levels of a chain-referenced snapshot's dump, fetched.
     layers: Vec<crate::snapshot::DumpLayerRef>,
+    /// The pages of those levels the snapshot's processes had read.
+    hot: Vec<crate::snapshot::HotRuns>,
 }
 
 impl ContainerSandbox {
@@ -1077,6 +1084,12 @@ impl ContainerSandbox {
         // A resume, maybe after the dump cache is gone, needs the parent.
         chain::materialize_parent(&criu_dir)
             .context("keep the dump's parent with it")
+            .map_err(SandboxCaptureError::recoverable)?;
+        self.restores
+            .dumps
+            .materialize_lazy(&criu_dir)
+            .await
+            .context("keep the dump's lazily fetched pages with it")
             .map_err(SandboxCaptureError::recoverable)?;
         super::failpoint::fail("container-pause-seal", None)
             .map_err(SandboxCaptureError::recoverable)?;
@@ -1291,6 +1304,7 @@ impl ContainerSandbox {
         rootfs_image_config: PathBuf,
         dump_id: &str,
         dump_layers: Vec<crate::snapshot::DumpLayerRef>,
+        hot: Vec<crate::snapshot::HotRuns>,
     ) -> Result<crate::snapshot::SandboxSnapshotManifest> {
         let rootfs_virtual_size = self
             .rootfs_virtual_size
@@ -1318,6 +1332,7 @@ impl ContainerSandbox {
             mounts: snapshot::mounts_of(&sized),
             dump_id: Some(dump_id.to_owned()),
             dump_layers,
+            hot,
         };
         crate::snapshot::SandboxSnapshotManifest::new(
             crate::snapshot::CONTAINER_BACKEND,
@@ -1843,6 +1858,46 @@ impl ContainerSandbox {
         *self.dump_lease.lock().unwrap() = Some(lease);
     }
 
+    /// The pages of the dump chain this sandbox's processes have read, by
+    /// layer, for a node that fetches the chain lazily to fetch first.
+    async fn hot_set(&self) -> Vec<crate::snapshot::HotRuns> {
+        if !self.shared_pages {
+            return Vec::new();
+        }
+        let started = Instant::now();
+        let cgroup = self.cgroup_dir();
+        let root = self.paths.dump_cache_base.clone();
+        let lazy = std::fs::canonicalize(&root)
+            .unwrap_or_else(|_| root.clone())
+            .join("lazy");
+        let hot = tokio::task::spawn_blocking(move || {
+            hotset::collect(&cgroup, &root, |dir| {
+                if dir.parent() == Some(lazy.as_path()) {
+                    return dir
+                        .file_name()
+                        .map(|hex| format!("sha256:{}", hex.to_string_lossy()));
+                }
+                dumps::recorded_layer(dir).map(|layer| layer.digest)
+            })
+        })
+        .await
+        .unwrap_or_default();
+        let runs: usize = hot.iter().map(|h| h.runs.len()).sum();
+        let pages: u64 = hot
+            .iter()
+            .flat_map(|h| h.runs.iter().map(|(_, count)| count))
+            .sum();
+        info!(
+            container = %self.container_id,
+            files = hot.len(),
+            runs,
+            pages,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "hot set recorded"
+        );
+        hot
+    }
+
     /// For a sandbox that maps the dump it holds: the CRIU parent of its
     /// next dump into `criu_dir`, so the dump writes only the pages written
     /// since. `None` for any other sandbox, and once the chain is
@@ -1944,7 +1999,7 @@ impl ContainerSandbox {
                 // The capturing node kept the dump.
                 Ok(kept)
             } else {
-                dumps.acquire_chain(&dump.layers).await
+                dumps.acquire_chain(&dump.layers, &dump.hot).await
             }
             .context("unpack the snapshot's process dump")?;
             *criu_dir = lease.path().to_path_buf();
@@ -2129,6 +2184,12 @@ impl ContainerSandbox {
             restore_ms = millis(restored),
             envd_ms = millis(Some(answered.saturating_sub(restored.unwrap_or_default()))),
             init_ms = millis(Some(started.elapsed().saturating_sub(answered))),
+            lazy_fetched_bytes = self
+                .dump_lease
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map_or(0, dumps::DumpLease::lazy_fetched),
             "container ready"
         );
         Ok(())
@@ -2396,10 +2457,13 @@ impl SandboxBackend for ContainerSandbox {
                 .container
                 .snapshot_dump_layout,
         );
+        let mut hot = Vec::new();
         let manifest = async {
             let started = Instant::now();
             let dump_layers = match layout {
                 SnapshotDumpLayout::SelfContained => {
+                    // The archive leaves the node: it carries the pages.
+                    self.restores.dumps.materialize_lazy(&criu_dir).await?;
                     let bytes =
                         snapshot::pack(criu_dir.clone(), archive.clone(), compression).await?;
                     info!(
@@ -2422,6 +2486,7 @@ impl SandboxBackend for ContainerSandbox {
                     )
                     .await?;
                     snapshot::write_chain_index(&archive, &layers)?;
+                    hot = self.hot_set().await;
                     let packed: Vec<_> = layers.iter().filter(|l| l.path.is_some()).collect();
                     info!(
                         container = %self.container_id,
@@ -2436,8 +2501,13 @@ impl SandboxBackend for ContainerSandbox {
                     layers
                 }
             };
-            let manifest =
-                self.snapshot_manifest(&archive, rootfs_image_config, &dump_id, dump_layers)?;
+            let manifest = self.snapshot_manifest(
+                &archive,
+                rootfs_image_config,
+                &dump_id,
+                dump_layers,
+                std::mem::take(&mut hot),
+            )?;
             // Launches on this node restore from the dump as it is.
             if let Err(err) = self.restores.dumps.adopt(&dump_id, &criu_dir) {
                 warn!(dump = %criu_dir.display(), error = %format_args!("{err:#}"), "failed to keep the snapshot dump for launches; they will unpack it");

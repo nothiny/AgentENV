@@ -181,6 +181,18 @@ pub struct ContainerConfig {
     /// sandbox stores and transfers only the pages written since its parent.
     #[config(default = "self-contained")]
     pub snapshot_dump_layout: SnapshotDumpLayout,
+    /// Prototype, with `shared_pages`: a launch of a chain-referenced
+    /// snapshot whose levels this node lacks fetches only their small
+    /// images before restoring, maps the page images from files that fill
+    /// as they are read, and fetches the rest in the background, the pages
+    /// the snapshot's processes had read first. Needs uncompressed layers
+    /// (`dump_compression = "none"`) and FUSE.
+    #[config(default = false)]
+    pub dump_lazy_fetch: bool,
+    /// With `dump_lazy_fetch`, ranged reads in flight at once on this node
+    /// for the background fetch.
+    #[config(default = 4usize)]
+    pub dump_lazy_fetch_concurrency: usize,
     /// Prototype: restored sandboxes (snapshot launches, full fork children,
     /// resumes) map their dump's memory copy-on-write instead of copying
     /// it, so sandboxes restored from one dump share its pages, and their own
@@ -1918,6 +1930,8 @@ mod tests {
             config.container.snapshot_dump_layout,
             SnapshotDumpLayout::SelfContained
         );
+        assert!(!config.container.dump_lazy_fetch);
+        assert_eq!(config.container.dump_lazy_fetch_concurrency, 4);
         assert_eq!(
             config.container.shared_pages_discard,
             SharedPagesDiscard::Fail

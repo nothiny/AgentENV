@@ -12,6 +12,7 @@ use futures::{stream, StreamExt, TryStreamExt};
 use tracing::debug;
 
 use super::artifact_cache::{CacheArtifactLease, CacheHandle, LocalArtifactCache};
+use super::dump_layer::{DumpLayerSource, LayerRangeReader};
 use super::p2p;
 use super::runtime_support::{
     hydrate_runtime_manifest, load_firecracker_manifest_from_path, materialize_image_config_error,
@@ -64,6 +65,22 @@ pub(crate) struct RepositoryRuntimeResolver {
     p2p_transport: Option<Arc<dyn P2pTransport>>,
     #[cfg(test)]
     test_consume_enabled: Option<bool>,
+}
+
+/// Ranges of one dump layer, read from the repository.
+struct RepositoryRange {
+    repository: Arc<dyn Repository>,
+    key: BlobKey,
+}
+
+#[async_trait]
+impl LayerRangeReader for RepositoryRange {
+    async fn read(&self, offset: u64, len: u64) -> anyhow::Result<Vec<u8>> {
+        Ok(self
+            .repository
+            .read_blob_range(&self.key, offset, len)
+            .await?)
+    }
 }
 
 impl RepositoryRuntimeResolver {
@@ -221,11 +238,23 @@ impl RepositoryRuntimeResolver {
         let Some(section) = manifest.container.as_mut() else {
             return Ok(());
         };
+        let lazy = crate::cfg::ConfigManager::global_config()
+            .container
+            .dump_lazy_fetch
+            && self.repository.reads_blob_ranges();
         for layer in &mut section.dump_layers {
             let key = BlobKey::Layer {
                 digest: layer.digest.clone(),
                 role: LayerRole::Dump,
             };
+            if lazy && !layer.compressed && !layer.files.is_empty() {
+                // The launch reads what it needs, when it needs it.
+                layer.source = Some(DumpLayerSource(Arc::new(RepositoryRange {
+                    repository: Arc::clone(&self.repository),
+                    key,
+                })));
+                continue;
+            }
             if let BlobLocation::Local(path) = self.repository.locate_blob(&key)? {
                 if !path.exists() {
                     return Err(RepositoryError::ArtifactNotFound {

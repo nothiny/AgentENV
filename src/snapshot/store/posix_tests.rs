@@ -421,7 +421,7 @@ async fn dump_level(
         bytes: packed.bytes,
         compressed: true,
         path: Some(archive),
-        dir: None,
+        ..crate::snapshot::DumpLayerRef::default()
     };
     (layer, images)
 }
@@ -439,6 +439,7 @@ fn with_dump_layers(
         mounts: Vec::new(),
         dump_id: None,
         dump_layers,
+        hot: Vec::new(),
     });
     manifest
 }

@@ -12,8 +12,12 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
+use std::sync::Arc;
+
 use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
+
+use crate::snapshot::DumpLayerFile;
 
 /// Where a level records the layer it was packed into or unpacked from.
 /// It is not part of the level.
@@ -30,7 +34,35 @@ pub(crate) struct PackedLevel {
     /// `sha256:<hex>` of the archive.
     pub digest: String,
     pub bytes: u64,
+    /// Where each file's contents are, for an uncompressed archive.
+    pub files: Vec<DumpLayerFile>,
 }
+
+/// Reads ranges of one dump layer where it is stored.
+#[async_trait::async_trait]
+pub trait LayerRangeReader: Send + Sync {
+    async fn read(&self, offset: u64, len: u64) -> Result<Vec<u8>>;
+}
+
+/// A launch's way to a layer left in the repository (see
+/// [`crate::snapshot::DumpLayerRef::source`]).
+#[derive(Clone)]
+pub struct DumpLayerSource(pub Arc<dyn LayerRangeReader>);
+
+impl std::fmt::Debug for DumpLayerSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DumpLayerSource")
+    }
+}
+
+/// Sources are not part of what a layer is.
+impl PartialEq for DumpLayerSource {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for DumpLayerSource {}
 
 /// Packs the level in `dir` into `archive`: a tar of its regular files in
 /// name order, zstd-compressed if `compressed`.
@@ -58,6 +90,25 @@ fn pack_level_blocking(dir: &Path, archive: &Path, compressed: bool) -> Result<P
         }
     }
     names.sort();
+    // A tar of short names is a 512-byte header and the contents, padded
+    // to 512 bytes, per file.
+    let mut files = Vec::with_capacity(names.len());
+    let mut at = 0u64;
+    let indexable = !compressed && names.iter().all(|name| name.len() < 100);
+    for name in &names {
+        let size = std::fs::metadata(dir.join(name))
+            .with_context(|| format!("read {}", dir.join(name).display()))?
+            .len();
+        files.push(DumpLayerFile {
+            name: name.to_string_lossy().into_owned(),
+            offset: at + 512,
+            size,
+        });
+        at += 512 + size.div_ceil(512) * 512;
+    }
+    if !indexable {
+        files.clear();
+    }
     let file = File::create(archive).with_context(|| format!("create {}", archive.display()))?;
     let writer = BufWriter::with_capacity(
         PACK_BUFFER,
@@ -90,6 +141,7 @@ fn pack_level_blocking(dir: &Path, archive: &Path, compressed: bool) -> Result<P
     Ok(PackedLevel {
         digest: format!("sha256:{}", hex::encode(hashing.hasher.finalize())),
         bytes: hashing.bytes,
+        files,
     })
 }
 
@@ -151,6 +203,26 @@ mod tests {
             assert_eq!(a, b);
             assert_eq!(a.bytes, std::fs::metadata(temp.path().join("a"))?.len());
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_uncompressed_level_says_where_each_file_is() -> Result<()> {
+        use std::os::unix::fs::FileExt;
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("level");
+        level(&dir)?;
+        let archive = temp.path().join("a.tar");
+        let packed = pack_level(dir.clone(), archive.clone(), false).await?;
+        assert_eq!(packed.files.len(), 2);
+        let file = File::open(&archive)?;
+        for entry in &packed.files {
+            let mut got = vec![0u8; entry.size as usize];
+            file.read_exact_at(&mut got, entry.offset)?;
+            assert_eq!(got, std::fs::read(dir.join(&entry.name))?, "{}", entry.name);
+        }
+        let compressed = pack_level(dir, temp.path().join("b"), true).await?;
+        assert!(compressed.files.is_empty());
         Ok(())
     }
 
