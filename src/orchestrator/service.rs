@@ -547,6 +547,17 @@ where
                     envd_access_token: envd_access_token.clone(),
                     extra_drives: launch_extra_drives.clone(),
                     extra_drives_in_snapshot,
+                    share_scope: ConfigManager::global_config()
+                        .container
+                        .dump_share_label
+                        .as_ref()
+                        .map(|label| {
+                            user_metadata
+                                .as_ref()
+                                .and_then(|metadata| metadata.get(label))
+                                .cloned()
+                                .unwrap_or_default()
+                        }),
                 };
 
                 let transitional_metadata = SandboxMetadata {
@@ -609,6 +620,8 @@ where
                     envd_access_token,
                     extra_drives: Vec::new(),
                     extra_drives_in_snapshot: false,
+                    // A fresh sandbox restores no snapshot dump.
+                    share_scope: None,
                 };
                 let build_spec = FreshSandboxBuildSpec {
                     backend,

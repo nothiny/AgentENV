@@ -22,6 +22,15 @@ The container backend uses it when `container.shared_pages = true` and
 `container.criu_path` names the patched binary (see the configuration
 reference).
 
+`patches/0002-restore-userns-base.patch` adds `--userns-base <id>`: a
+restore of processes that ran in a user namespace maps that namespace's
+lowest dumped parent id to `id`, keeping every extent's offset from it.
+Without it CRIU writes the dumped mapping back as it was, so a dump could
+only be restored into the host-id range it was taken in. The container
+backend passes it for every restore of a sandbox that ran in a user
+namespace (`container.user_namespace`), so each restore gets the range of
+its own network slot.
+
 ## What it maps
 
 Runs shorter than 64 pages, `MAP_GROWSDOWN`, hugetlb, AIO-ring and shadow-stack VMAs are always read.

@@ -81,6 +81,10 @@ pub struct ContainerSnapshotSection {
     /// Whether the container had the auth directory bound in, which hands a
     /// restored envd its new access token.
     pub auth_mount: bool,
+    /// Whether the container ran in a user namespace; launches do too.
+    /// Absent from sections written before it existed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub user_namespace: bool,
     pub resources: crate::types::SandboxResources,
     /// The drives bound into the container, in attachment order.
     pub mounts: Vec<ContainerSnapshotMount>,
@@ -449,6 +453,7 @@ mod tests {
             tools_version: "0.1.2".into(),
             envd_port: 49983,
             auth_mount: true,
+            user_namespace: false,
             resources: crate::types::SandboxResources::default(),
             mounts: vec![ContainerSnapshotMount {
                 path: PathBuf::from("/data"),

@@ -103,6 +103,10 @@ pub struct SandboxLaunchConfig {
     /// Runtime-only credential used by envd. The token is never serialized and
     /// its Debug representation is redacted.
     pub envd_access_token: Option<EnvdAccessToken>,
+    /// With `container.dump_share_label`, the launch's value of that
+    /// metadata key (empty without one): launches of a snapshot share its
+    /// unpacked dump, and its pages, only with launches of the same value.
+    pub share_scope: Option<String>,
 }
 
 impl SandboxLaunchConfig {
@@ -117,6 +121,7 @@ impl SandboxLaunchConfig {
             extra_drives_in_snapshot: false,
             custom_extension_params: None,
             envd_access_token: None,
+            share_scope: None,
         }
     }
 

@@ -55,10 +55,48 @@ the processes with CRIU:
 
 ## Isolation
 
-Container sandboxes share the host kernel. They run with a reduced capability
-set, seccomp, their own namespaces and cgroup limits, which is weaker
-isolation than a microVM. Run untrusted code on Firecracker, or on container
-nodes only within one trust domain.
+Container sandboxes share the host kernel, which is weaker isolation than a
+microVM: a kernel bug reachable from the sandbox reaches the host. Run
+untrusted code on Firecracker, or on container nodes only within one trust
+domain. Requests can say which they need with `isolation`: `vm` (Firecracker)
+or `container`; with `backend` omitted it picks the backend, and a template
+captured on the other backend is refused (`isolation_conflict`). A node with
+`container.trusted_label` runs container sandboxes only for sandboxes whose
+metadata sets that key to `true` (`container_not_admitted` otherwise), so
+untrusted callers cannot land on the shared kernel.
+
+Within that, each sandbox gets:
+
+- Its own pid, ipc, uts, mount, cgroup and network namespaces, and cgroup
+  limits on memory, CPU and processes.
+- Docker's default capabilities without `CAP_NET_RAW`, `CAP_MKNOD` and
+  `CAP_SETFCAP`, and `no_new_privs`.
+- A seccomp filter that refuses mounting, namespace creation, kernel
+  modules, `bpf`, `keyctl`, `userfaultfd` and the like (EPERM), io_uring
+  (ENOSYS, so runtimes fall back to plain syscalls), and every socket family
+  but unix, IPv4, IPv6, netlink and packet (EAFNOSUPPORT).
+- With `container.user_namespace = true` (runc): its own user namespace.
+  Root inside is an unprivileged host id from a range of 65536 that no other
+  sandbox on the node holds (by network slot, from `container.userns_base`),
+  so a process that escapes the container's namespaces holds no privilege on
+  the host. The rootfs, tools and drives are idmapped mounts: what the
+  sandbox writes as root is stored as uid 0, so images, layers and volumes
+  are the same with or without it. Restores keep the mode of their dump and
+  map it onto the new sandbox's own range, which takes the patched CRIU's
+  `userns-base` (`images/criu`).
+- With `container.apparmor_profile = "aenv-container"`: the AppArmor profile
+  in `config/apparmor`, after Docker's, which denies mounts and writes to
+  `/proc` and `/sys` outside the sandbox's own entries. Load it on the host
+  first.
+- With `container.io_*`: `io.max` limits on its rootfs and drives, and with
+  `container.io_weight` its share of contended I/O.
+- With `container.lxcfs_root`: LXCFS's `/proc/meminfo`, `cpuinfo`, `stat`,
+  `uptime`, `loadavg`, `diskstats` and `swaps`, which show its own limits
+  and use.
+- With `container.dump_share_label` (e.g. `tenant`): launches of a snapshot
+  share its unpacked dump, page cache and, with shared pages, memory only
+  with launches whose metadata has the same value for that key, so one
+  tenant cannot time another's page cache through a shared dump.
 
 ## Shared memory pages (prototype)
 

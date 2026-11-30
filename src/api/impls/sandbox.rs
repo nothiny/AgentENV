@@ -116,6 +116,60 @@ impl From<OrchestratorError> for models::Error {
     }
 }
 
+/// The backend an `isolation` value asks for.
+fn isolation_backend(isolation: &str) -> Result<SandboxBackendKind, models::Error> {
+    match isolation {
+        "container" => Ok(SandboxBackendKind::Container),
+        "vm" => Ok(SandboxBackendKind::Firecracker),
+        other => Err(with_reason(
+            models::Error::new(
+                400,
+                format!("unknown isolation '{other}': use container or vm"),
+            ),
+            "invalid_isolation",
+        )),
+    }
+}
+
+fn isolation_conflict(isolation: &str, backend: SandboxBackendKind) -> models::Error {
+    with_reason(
+        models::Error::new(
+            400,
+            format!("isolation '{isolation}' does not run on the {backend} backend"),
+        ),
+        "isolation_conflict",
+    )
+}
+
+/// With `container.trusted_label`, only sandboxes whose metadata sets it to
+/// `true` run on the container backend.
+fn admit(
+    backend: SandboxBackendKind,
+    trusted_label: Option<&str>,
+    metadata: Option<&HashMap<String, String>>,
+) -> Result<(), models::Error> {
+    let Some(label) = trusted_label else {
+        return Ok(());
+    };
+    if backend != SandboxBackendKind::Container
+        || metadata
+            .and_then(|metadata| metadata.get(label))
+            .map(String::as_str)
+            == Some("true")
+    {
+        return Ok(());
+    }
+    Err(with_reason(
+        models::Error::new(
+            400,
+            format!(
+                "container sandboxes on this node need metadata {label}=true; use isolation vm"
+            ),
+        ),
+        "container_not_admitted",
+    ))
+}
+
 fn with_reason(mut error: models::Error, reason: &str) -> models::Error {
     error.reason = Some(reason.to_owned());
     error
@@ -203,10 +257,17 @@ fn cold_start_backend(
     body: &models::NewColdSandbox,
     enabled_backends: &[SandboxBackendKind],
 ) -> Result<(SandboxBackendKind, SandboxTimeoutAction), models::Error> {
-    let backend = body
-        .backend
-        .map(SandboxBackendKind::from)
-        .unwrap_or_default();
+    let named = body.backend.map(SandboxBackendKind::from);
+    let backend = match body.isolation.as_deref() {
+        None => named.unwrap_or_default(),
+        Some(isolation) => {
+            let wanted = isolation_backend(isolation)?;
+            if named.is_some_and(|named| named != wanted) {
+                return Err(isolation_conflict(isolation, named.unwrap_or_default()));
+            }
+            wanted
+        }
+    };
     if !enabled_backends.contains(&backend) {
         return Err(OrchestratorError::BackendNotEnabled { backend }.into());
     }
@@ -1075,6 +1136,29 @@ impl ApiImpl {
                 ));
             }
         }
+        // Templates recorded before backends were named are Firecracker's.
+        let backend = record
+            .committed
+            .as_ref()
+            .and_then(|c| c.backend.as_deref())
+            .and_then(|recorded| recorded.parse::<SandboxBackendKind>().ok())
+            .unwrap_or_default();
+        let isolated = match body.isolation.as_deref() {
+            Some(isolation) => isolation_backend(isolation).and_then(|wanted| {
+                (wanted == backend)
+                    .then_some(())
+                    .ok_or_else(|| isolation_conflict(isolation, backend))
+            }),
+            None => Ok(()),
+        };
+        let trusted = ConfigManager::global_config()
+            .container
+            .trusted_label
+            .as_deref();
+        if let Err(error) = isolated.and_then(|()| admit(backend, trusted, body.metadata.as_ref()))
+        {
+            return Ok(SandboxesPostResponse::Status400_BadRequest(error));
+        }
         let snapshot = match timer
             .time(
                 "load_snapshot",
@@ -1311,10 +1395,17 @@ impl Sandboxes<()> for ApiImpl {
         body: &models::NewColdSandbox,
     ) -> Result<SandboxesColdPostResponse, ()> {
         let enabled_backends = &ConfigManager::global_config().enabled_backends;
-        let (backend, timeout_action) = match cold_start_backend(body, enabled_backends) {
-            Ok(selected) => selected,
-            Err(error) => return Ok(SandboxesColdPostResponse::Status400_BadRequest(error)),
-        };
+        let (backend, timeout_action) =
+            match cold_start_backend(body, enabled_backends).and_then(|(backend, action)| {
+                let trusted = ConfigManager::global_config()
+                    .container
+                    .trusted_label
+                    .as_deref();
+                admit(backend, trusted, body.metadata.as_ref()).map(|()| (backend, action))
+            }) {
+                Ok(selected) => selected,
+                Err(error) => return Ok(SandboxesColdPostResponse::Status400_BadRequest(error)),
+            };
         let image_resolver = self.image_resolver();
         let timer = SandboxStageTimer::new("create_cold");
         // TODO: Move cold-start image resolution into an async create operation
@@ -1683,6 +1774,7 @@ impl Sandboxes<()> for ApiImpl {
             custom_extension_params: body.custom_extension_params.clone(),
             mcp: body.mcp.clone(),
             volume_mounts: body.volume_mounts.clone(),
+            isolation: None,
         };
         Ok(
             match self
@@ -3231,6 +3323,63 @@ mod cold_start_backend_tests {
     ) -> (i32, String) {
         let error = result.expect_err("expected a rejection");
         (error.code, error.reason.unwrap_or_default())
+    }
+
+    #[test]
+    fn isolation_picks_the_backend_and_must_agree_with_a_named_one() {
+        let with = |backend, isolation: &str| {
+            let mut request = body(backend);
+            request.isolation = Some(isolation.to_owned());
+            request
+        };
+        let pick =
+            |request: &models::NewColdSandbox| cold_start_backend(request, BOTH).map(|r| r.0);
+        assert_eq!(
+            pick(&with(None, "container")).unwrap(),
+            SandboxBackendKind::Container
+        );
+        assert_eq!(
+            pick(&with(None, "vm")).unwrap(),
+            SandboxBackendKind::Firecracker
+        );
+        assert_eq!(
+            pick(&with(Some(models::SandboxBackend::Container), "container")).unwrap(),
+            SandboxBackendKind::Container
+        );
+        assert_eq!(
+            rejection(cold_start_backend(
+                &with(Some(models::SandboxBackend::Container), "vm"),
+                BOTH
+            )),
+            (400, "isolation_conflict".to_string())
+        );
+        assert_eq!(
+            rejection(cold_start_backend(&with(None, "gvisor"), BOTH)),
+            (400, "invalid_isolation".to_string())
+        );
+        // A backend the node does not run is still refused as such.
+        assert_eq!(
+            rejection(cold_start_backend(
+                &with(None, "container"),
+                &[SandboxBackendKind::Firecracker]
+            )),
+            (400, "backend_not_enabled".to_string())
+        );
+    }
+
+    #[test]
+    fn a_trusted_label_admits_only_labelled_sandboxes_to_containers() {
+        let metadata = |value: &str| HashMap::from([("trusted".to_owned(), value.to_owned())]);
+        let container = SandboxBackendKind::Container;
+        assert!(admit(container, None, None).is_ok());
+        assert!(admit(container, Some("trusted"), Some(&metadata("true"))).is_ok());
+        for refused in [None, Some(metadata("yes")), Some(HashMap::new())] {
+            let error = admit(container, Some("trusted"), refused.as_ref()).unwrap_err();
+            assert_eq!(error.code, 400);
+            assert_eq!(error.reason.as_deref(), Some("container_not_admitted"));
+        }
+        // Firecracker is never gated.
+        assert!(admit(SandboxBackendKind::Firecracker, Some("trusted"), None).is_ok());
     }
 
     #[test]

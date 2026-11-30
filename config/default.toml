@@ -71,6 +71,32 @@ shared_pages_discard = "fail"
 # the dump; smaller ones are copied. 0 maps any.
 shared_pages_min_vma_mb = 0
 # criu_path = "/opt/criu-shared/criu"
+# Run each new sandbox in its own user namespace (runc only): its root is an
+# unprivileged host id from a range no other sandbox on the node holds.
+# Restores keep the mode their dump was taken in; restoring one taken in a
+# user namespace needs criu_path with images/criu's patches.
+user_namespace = false
+# With user_namespace, the first host id of the ranges: the sandbox on network
+# slot N maps container ids 0..65536 to userns_base + N * 65536 and up.
+userns_base = 268435456
+# An AppArmor profile every sandbox runs under, e.g. "aenv-container" from
+# config/apparmor (load it on the host first; startup checks it is loaded).
+# apparmor_profile = "aenv-container"
+# Per sandbox, on its rootfs and each drive (io.max); 0 is unlimited.
+io_read_bps = 0
+io_write_bps = 0
+io_read_iops = 0
+io_write_iops = 0
+# A sandbox's share of contended I/O, 10 to 1000; unset keeps the default.
+# io_weight = 100
+# An LXCFS mount whose proc/ files replace the host's in the sandbox's /proc.
+# lxcfs_root = "/var/lib/lxcfs"
+# A sandbox metadata key (e.g. "tenant"): launches of a snapshot share its
+# unpacked dump and page cache only with launches of the same value.
+# dump_share_label = "tenant"
+# A sandbox metadata key: only sandboxes whose metadata sets it to "true" run
+# on the container backend; others get HTTP 400 container_not_admitted.
+# trusted_label = "trusted"
 
 [firecracker]
 # Use an existing Firecracker executable instead of downloading one. It must

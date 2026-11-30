@@ -3695,6 +3695,13 @@ pub struct NewColdSandbox {
     #[validate(custom(function = "check_xss_string"))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extra_boot_args: Option<String>,
+
+    /// Isolation the sandbox needs: container runs it on the container backend (shared host kernel), vm on Firecracker. With backend omitted it picks the backend; naming both, differently, returns HTTP 400.
+    /// Note: inline enums are not fully supported by openapi-generator
+    #[serde(rename = "isolation")]
+    #[validate(custom(function = "check_xss_string"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub isolation: Option<String>,
 }
 
 impl NewColdSandbox {
@@ -3718,6 +3725,7 @@ impl NewColdSandbox {
             disk_size_mb: None,
             attached_drives: None,
             extra_boot_args: None,
+            isolation: None,
         }
     }
 }
@@ -3773,6 +3781,9 @@ impl std::fmt::Display for NewColdSandbox {
             self.extra_boot_args.as_ref().map(|extra_boot_args| {
                 ["extraBootArgs".to_string(), extra_boot_args.to_string()].join(",")
             }),
+            self.isolation
+                .as_ref()
+                .map(|isolation| ["isolation".to_string(), isolation.to_string()].join(",")),
         ];
 
         write!(
@@ -3812,6 +3823,7 @@ impl std::str::FromStr for NewColdSandbox {
             pub disk_size_mb: Vec<u32>,
             pub attached_drives: Vec<Vec<models::AttachedDrive>>,
             pub extra_boot_args: Vec<String>,
+            pub isolation: Vec<String>,
         }
 
         let mut intermediate_rep = IntermediateRep::default();
@@ -3914,6 +3926,10 @@ impl std::str::FromStr for NewColdSandbox {
                     "extraBootArgs" => intermediate_rep.extra_boot_args.push(
                         <String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?,
                     ),
+                    #[allow(clippy::redundant_clone)]
+                    "isolation" => intermediate_rep.isolation.push(
+                        <String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?,
+                    ),
                     _ => {
                         return std::result::Result::Err(
                             "Unexpected key while parsing NewColdSandbox".to_string(),
@@ -3949,6 +3965,7 @@ impl std::str::FromStr for NewColdSandbox {
             disk_size_mb: intermediate_rep.disk_size_mb.into_iter().next(),
             attached_drives: intermediate_rep.attached_drives.into_iter().next(),
             extra_boot_args: intermediate_rep.extra_boot_args.into_iter().next(),
+            isolation: intermediate_rep.isolation.into_iter().next(),
         })
     }
 }
@@ -4062,6 +4079,13 @@ pub struct NewSandbox {
     #[validate(nested)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub volume_mounts: Option<Vec<models::SandboxVolumeMount>>,
+
+    /// Isolation the sandbox needs: container or vm. A template captured on the other backend returns HTTP 400.
+    /// Note: inline enums are not fully supported by openapi-generator
+    #[serde(rename = "isolation")]
+    #[validate(custom(function = "check_xss_string"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub isolation: Option<String>,
 }
 
 impl NewSandbox {
@@ -4080,6 +4104,7 @@ impl NewSandbox {
             custom_extension_params: None,
             mcp: None,
             volume_mounts: None,
+            isolation: None,
         }
     }
 }
@@ -4124,6 +4149,9 @@ impl std::fmt::Display for NewSandbox {
             // Skipping mcp in query parameter serialization
 
             // Skipping volumeMounts in query parameter serialization
+            self.isolation
+                .as_ref()
+                .map(|isolation| ["isolation".to_string(), isolation.to_string()].join(",")),
         ];
 
         write!(
@@ -4158,6 +4186,7 @@ impl std::str::FromStr for NewSandbox {
                 Vec<std::collections::HashMap<String, crate::types::Object>>,
             pub mcp: Vec<std::collections::HashMap<String, crate::types::Object>>,
             pub volume_mounts: Vec<Vec<models::SandboxVolumeMount>>,
+            pub isolation: Vec<String>,
         }
 
         let mut intermediate_rep = IntermediateRep::default();
@@ -4239,6 +4268,10 @@ impl std::str::FromStr for NewSandbox {
                                 .to_string(),
                         );
                     }
+                    #[allow(clippy::redundant_clone)]
+                    "isolation" => intermediate_rep.isolation.push(
+                        <String as std::str::FromStr>::from_str(val).map_err(|x| x.to_string())?,
+                    ),
                     _ => {
                         return std::result::Result::Err(
                             "Unexpected key while parsing NewSandbox".to_string(),
@@ -4271,6 +4304,7 @@ impl std::str::FromStr for NewSandbox {
                 "Nullable types not supported in NewSandbox".to_string(),
             )?,
             volume_mounts: intermediate_rep.volume_mounts.into_iter().next(),
+            isolation: intermediate_rep.isolation.into_iter().next(),
         })
     }
 }

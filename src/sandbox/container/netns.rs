@@ -50,6 +50,20 @@ pub(super) fn create_netns(path: &Path) -> Result<()> {
     .map_err(|panic| anyhow!("netns creation thread panicked: {panic:?}"))?
 }
 
+/// Binds the network namespace at `source` (a `/proc/<pid>/ns/net`) to
+/// `path`, so it outlives that process.
+pub(super) fn bind_netns(source: &Path, path: &Path) -> Result<()> {
+    File::create(path).with_context(|| format!("create netns file {}", path.display()))?;
+    mount(
+        Some(source),
+        path,
+        None::<&str>,
+        MsFlags::MS_BIND,
+        None::<&str>,
+    )
+    .with_context(|| format!("bind {} to {}", source.display(), path.display()))
+}
+
 /// Unmounts and removes the namespace at `path`. Missing is success.
 pub(super) fn remove_netns(path: &Path) -> Result<()> {
     if !path.exists() {

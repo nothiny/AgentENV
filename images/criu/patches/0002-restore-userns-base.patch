@@ -1,0 +1,91 @@
+--- a/criu/config.c
++++ b/criu/config.c
+@@ -412,6 +412,7 @@
+ 
+ 	/* Default options */
+ 	opts.final_state = TASK_DEAD;
++	opts.userns_base = -1;
+ 	INIT_LIST_HEAD(&opts.ext_mounts);
+ 	INIT_LIST_HEAD(&opts.inherit_fds);
+ 	INIT_LIST_HEAD(&opts.external);
+@@ -703,6 +704,7 @@
+ 		{ "share-images-root", required_argument, 0, 1110 },
+ 		{ "share-pages-min-vma", required_argument, 0, 1111 },
+ 		{ "share-stamp", required_argument, 0, 1112 },
++		{ "userns-base", required_argument, 0, 1113 },
+ 		BOOL_OPT("mntns-compat-mode", &opts.mntns_compat_mode),
+ 		BOOL_OPT("unprivileged", &opts.unprivileged),
+ 		BOOL_OPT("ghost-fiemap", &opts.ghost_fiemap),
+@@ -1044,6 +1046,9 @@
+ 		case 1112:
+ 			SET_CHAR_OPTS(share_stamp, optarg);
+ 			break;
++		case 1113:
++			opts.userns_base = atoll(optarg);
++			break;
+ 		case 1100:
+ 			has_network_lock_opt = true;
+ 			if (!strcmp("iptables", optarg)) {
+--- a/criu/namespaces.c
++++ b/criu/namespaces.c
+@@ -1571,6 +1571,37 @@
+ 	return ret;
+ }
+ 
++/*
++ * --userns-base: move the dumped mapping so that its lowest parent id is
++ * opts.userns_base, keeping every extent's offset from it. A sandbox
++ * restored on another node, or forked, gets its own range of host ids
++ * while the ids inside stay those the dump saw.
++ */
++static int rebase_id_map(UidGidExtent **extents, int n, const char *name)
++{
++	unsigned long long low = UINT32_MAX;
++	int i;
++
++	if (opts.userns_base < 0 || n == 0)
++		return 0;
++	for (i = 0; i < n; i++)
++		if (extents[i]->lower_first < low)
++			low = extents[i]->lower_first;
++	for (i = 0; i < n; i++) {
++		unsigned long long lower = opts.userns_base + (extents[i]->lower_first - low);
++
++		if (lower + extents[i]->count > UINT32_MAX) {
++			pr_err("%s extent %u+%u does not fit at base %lld\n", name, extents[i]->first,
++			       extents[i]->count, opts.userns_base);
++			return -1;
++		}
++		pr_info("%s: %u %u %u -> lower %llu\n", name, extents[i]->first, extents[i]->lower_first,
++			extents[i]->count, lower);
++		extents[i]->lower_first = lower;
++	}
++	return 0;
++}
++
+ int prepare_userns(struct pstree_item *item)
+ {
+ 	struct cr_img *img;
+@@ -1585,6 +1616,10 @@
+ 	if (ret < 0)
+ 		return -1;
+ 
++	if (rebase_id_map(e->uid_map, e->n_uid_map, "uid_map") ||
++	    rebase_id_map(e->gid_map, e->n_gid_map, "gid_map"))
++		return -1;
++
+ 	if (write_id_map(item->pid->real, e->uid_map, e->n_uid_map, "uid_map"))
+ 		return -1;
+ 
+--- a/criu/include/cr_options.h
++++ b/criu/include/cr_options.h
+@@ -190,6 +190,9 @@
+ 	char *share_images_root;
+ 	/* Restore writes, dump reads and rewrites: which tasks' soft-dirty bits are against which dump */
+ 	char *share_stamp;
++	/* Restore: the parent-namespace id the restored user namespace maps its
++	 * lowest dumped id to; every extent keeps its offset from that one */
++	long long userns_base;
+ #ifdef CONFIG_BINFMT_MISC_VIRTUALIZED
+ 	bool has_binfmt_misc; /* auto-detected */
+ #endif

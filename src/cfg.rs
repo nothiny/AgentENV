@@ -212,7 +212,58 @@ pub struct ContainerConfig {
     pub shared_pages_min_vma_mb: u64,
     /// A CRIU to checkpoint and restore with instead of the one on `PATH`,
     /// e.g. one built with images/criu's patches.
+    #[config(env = "AENV_CONTAINER_CRIU_PATH", parse_env = parse_required_path)]
     pub criu_path: Option<PathBuf>,
+    /// Runs each new sandbox in its own user namespace: its root is an
+    /// unprivileged host id from a range no other sandbox on the node
+    /// holds. runc only. Restores keep the mode their dump was taken in;
+    /// restoring a dump taken in one needs `criu_path` with images/criu's
+    /// patches (`userns-base`).
+    #[config(env = "AENV_CONTAINER_USER_NAMESPACE", default = false)]
+    pub user_namespace: bool,
+    /// With `user_namespace`, the first host id of the sandboxes' ranges:
+    /// the sandbox on network slot N maps container ids 0..65536 to
+    /// `userns_base + N * 65536` and up.
+    #[config(default = 268435456u32)]
+    pub userns_base: u32,
+    /// An AppArmor profile every sandbox runs under, such as
+    /// `aenv-container` from config/apparmor. It must be loaded on the
+    /// host: startup refuses a host with AppArmor disabled or without it.
+    #[config(env = "AENV_CONTAINER_APPARMOR_PROFILE", parse_env = parse_trimmed_string)]
+    pub apparmor_profile: Option<String>,
+    /// Per sandbox, on its rootfs and on each of its drives: bytes read per
+    /// second (`io.max`). 0 is unlimited.
+    #[config(default = 0u64)]
+    pub io_read_bps: u64,
+    /// Likewise, bytes written per second.
+    #[config(default = 0u64)]
+    pub io_write_bps: u64,
+    /// Likewise, read operations per second.
+    #[config(default = 0u64)]
+    pub io_read_iops: u64,
+    /// Likewise, write operations per second.
+    #[config(default = 0u64)]
+    pub io_write_iops: u64,
+    /// A sandbox's share of contended I/O against the node's other
+    /// sandboxes, 10 to 1000 (OCI `blockIO.weight`). Unset leaves the
+    /// kernel's default.
+    pub io_weight: Option<u16>,
+    /// An LXCFS mount (e.g. `/var/lib/lxcfs`): its `proc/` files are bound
+    /// over the sandbox's `/proc/meminfo`, `cpuinfo`, `stat`, `uptime`,
+    /// `loadavg`, `diskstats` and `swaps`, so they show the sandbox's limits
+    /// and use instead of the host's. Unset, or missing, binds nothing.
+    pub lxcfs_root: Option<PathBuf>,
+    /// A sandbox metadata key, such as `tenant`: launches of a snapshot
+    /// share its unpacked dump and the page cache behind it (and, with
+    /// `shared_pages`, its memory) only with launches whose metadata has the
+    /// same value for it. Unset shares across every launch on the node.
+    pub dump_share_label: Option<String>,
+    /// A sandbox metadata key: when set, only sandboxes whose metadata has
+    /// it set to `true` may run on this node's container backend (cold
+    /// starts, launches of container snapshots); the rest get HTTP 400
+    /// `container_not_admitted`. Forks and resumes follow their source.
+    /// Unset admits every sandbox.
+    pub trusted_label: Option<String>,
 }
 
 /// How a container snapshot's process dump is archived.
@@ -1208,6 +1259,11 @@ impl AppConfig {
             && self.container.criu_path.is_none()
         {
             bail!("container.shared_pages needs container.criu_path, a CRIU with share-pages");
+        }
+        if let Some(weight) = self.container.io_weight {
+            if !(10..=1000).contains(&weight) {
+                bail!("container.io_weight must be between 10 and 1000, not {weight}");
+            }
         }
         Ok(())
     }

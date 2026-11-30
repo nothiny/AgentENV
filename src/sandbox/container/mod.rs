@@ -33,6 +33,9 @@
 //! thaw. Fork children stack their own uppers on that layer (see
 //! [`layers`]).
 //!
+//! With `container.user_namespace` (runc), each sandbox runs in its own user
+//! namespace on idmapped clones of those mounts (see [`userns`]).
+//!
 //! Drives (volumes and attached drives) are OverlayBD devices mounted on the
 //! host under the work directory and bound into the container. Volume
 //! snapshots freeze the host mount, seal the writable upper as Firecracker
@@ -52,6 +55,7 @@ mod paused;
 mod runtime;
 mod snapshot;
 mod subpath;
+mod userns;
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -72,6 +76,7 @@ use self::dumps::{DumpLease, DumpSource, NodeRestores};
 use self::netns::GuestLink;
 use self::paused::ContainerPausedState;
 use self::runtime::OciRuntime;
+use self::userns::UsernsRange;
 use super::backend::{
     CapturedRootfs, CapturedSandboxSnapshot, PausedSandboxState, SandboxBackend,
     SandboxBackendFactory, SandboxCaptureError, SandboxCaptureResult, SandboxForkCapture,
@@ -353,6 +358,14 @@ fn finish(failures: Vec<String>) -> Result<()> {
 /// Unmounts everything under a sandbox work directory and removes it.
 fn remove_work_dir(dir: &Path) -> Result<()> {
     netns::remove_netns(&dir.join("netns"))?;
+    if let Ok(clones) = std::fs::read_dir(dir.join(bundle::DRIVES_IDMAP)) {
+        for clone in clones.flatten() {
+            unmount(&clone.path())?;
+        }
+    }
+    for clone in [bundle::TOOLS_IDMAP, bundle::ROOTFS_IDMAP] {
+        unmount(&dir.join(clone))?;
+    }
     if let Ok(binds) = std::fs::read_dir(dir.join("binds")) {
         for bind in binds.flatten() {
             unmount(&bind.path())?;
@@ -490,6 +503,9 @@ struct AttachedDrive {
     host_mount: Option<PathBuf>,
     /// The pinned `subPath` under `binds/`, once bound.
     bind: Option<PathBuf>,
+    /// The idmapped clone of what the container binds, under `drives-id/`,
+    /// for a container in a user namespace.
+    idmap: Option<PathBuf>,
     /// Whether the device has been released.
     released: bool,
 }
@@ -509,6 +525,16 @@ impl AttachedDrive {
     fn is_writable_volume(&self) -> bool {
         !self.drive.read_only() && self.drive.snapshot_output_dir().is_some()
     }
+
+    /// The host mount the container binds: a subPath's pinned staging
+    /// mount, never a path looked up inside the drive; else the drive's.
+    fn bind_source(&self) -> Option<PathBuf> {
+        match (&self.bind, self.drive.sub_path()) {
+            (Some(bind), Some(_)) => Some(bind.clone()),
+            (None, Some(_)) => None,
+            (_, None) => self.host_mount.clone(),
+        }
+    }
 }
 
 impl ContainerSandboxFactory {
@@ -523,14 +549,16 @@ impl ContainerSandboxFactory {
         if !nix::unistd::Uid::effective().is_root() {
             bail!("the container backend requires the server to run as root");
         }
-        Ok(ContainerSandbox::new(
+        let mut sandbox = ContainerSandbox::new(
             build_spec,
             launch_config,
             self.runtime.clone(),
             &self.paths,
             Arc::clone(&self.restores),
             layers::LayerRefs::default(),
-        ))
+        );
+        sandbox.user_namespace = ContainerSandbox::fresh_user_namespace(&self.runtime);
+        Ok(sandbox)
     }
 
     /// A new container that restores a container snapshot's processes: the
@@ -577,6 +605,7 @@ impl ContainerSandboxFactory {
             extra_drives,
             extra_boot_args: None,
         };
+        let dump_scope = launch_config.share_scope.as_deref().map(dumps::scope_name);
         let launch = SandboxLaunchConfig {
             extra_drives: Vec::new(),
             ..launch_config
@@ -606,6 +635,8 @@ impl ContainerSandboxFactory {
             }),
         });
         sandbox.auth_mount = section.auth_mount;
+        sandbox.user_namespace = section.user_namespace;
+        sandbox.dump_scope = dump_scope;
         sandbox.new_identity = true;
         sandbox.snapshot_hold = Some(snapshot.clone());
         sandbox.shared_pages = shared_pages;
@@ -708,6 +739,7 @@ impl SandboxBackendFactory for ContainerSandboxFactory {
             dump: None,
         });
         sandbox.auth_mount = state.auth_mount;
+        sandbox.user_namespace = state.user_namespace;
         // The dump is self-contained (see `chain`), whatever the node's
         // setting was when it was paused.
         sandbox.shared_pages = crate::types::container_shared_pages();
@@ -773,6 +805,18 @@ pub struct ContainerSandbox {
     /// cache: it holds that dump for its whole life, and its own dumps name
     /// it as their parent (see `chain`).
     shared_pages: bool,
+    /// Runs in its own user namespace (see [`userns`]): a new sandbox when
+    /// the node is configured so, a restored one when its dump was taken in
+    /// one.
+    user_namespace: bool,
+    /// The host ids its user namespace maps to, from its network slot.
+    userns: Option<UsernsRange>,
+    /// The slot's namespace and link to attach once the runtime has made
+    /// the container's network namespace (in a user namespace only).
+    late_link: Mutex<Option<(PathBuf, GuestLink)>>,
+    /// Names the dump-cache entries a snapshot launch shares: only launches
+    /// with the same `share_scope` share them (see [`dumps::scoped`]).
+    dump_scope: Option<String>,
 }
 
 /// How long the phases of starting a sandbox took, logged once it is ready.
@@ -926,7 +970,16 @@ impl ContainerSandbox {
             dump_lease: Mutex::new(None),
             timings: Mutex::new(StartTimings::default()),
             shared_pages: false,
+            user_namespace: false,
+            userns: None,
+            late_link: Mutex::new(None),
+            dump_scope: None,
         }
+    }
+
+    /// Whether a sandbox started fresh on this node gets a user namespace.
+    fn fresh_user_namespace(runtime: &OciRuntime) -> bool {
+        ConfigManager::global_config().container.user_namespace && runtime.is_runc()
     }
 
     /// Seals the rootfs into a new shared layer directory and returns the
@@ -1134,6 +1187,7 @@ impl ContainerSandbox {
             custom_extension_params: self.custom_extension_params.clone(),
             envd_port: self.envd_port(ConfigManager::global_config()),
             auth_mount: self.auth_mount,
+            user_namespace: self.user_namespace,
         })
     }
 
@@ -1283,6 +1337,7 @@ impl ContainerSandbox {
             tools_image_config,
             envd_port: self.envd_port(ConfigManager::global_config()),
             auth_mount: self.auth_mount,
+            user_namespace: self.user_namespace,
             drives,
             build_spec: self.build_spec.clone(),
             snapshot_id: self.launch.snapshot_id.clone(),
@@ -1328,6 +1383,7 @@ impl ContainerSandbox {
             tools_version: snapshot::tools_version(&self.work_dir)?,
             envd_port: self.envd_port(ConfigManager::global_config()),
             auth_mount: self.auth_mount,
+            user_namespace: self.user_namespace,
             resources: self.resources,
             mounts: snapshot::mounts_of(&sized),
             dump_id: Some(dump_id.to_owned()),
@@ -1523,14 +1579,16 @@ impl ContainerSandbox {
             envd_access_token: spec.envd_access_token.clone(),
             ..Default::default()
         };
-        ContainerSandbox::new(
+        let mut child = ContainerSandbox::new(
             build_spec,
             launch,
             self.runtime.clone(),
             &self.paths,
             Arc::clone(&self.restores),
             self.layers.inherit(),
-        )
+        );
+        child.user_namespace = Self::fresh_user_namespace(&self.runtime);
+        child
     }
 
     fn log_path(&self) -> PathBuf {
@@ -1642,6 +1700,7 @@ impl ContainerSandbox {
                 runtime,
                 host_mount: None,
                 bind: None,
+                idmap: None,
                 released: false,
             });
         }
@@ -1666,6 +1725,10 @@ impl ContainerSandbox {
     /// Unbinds, unmounts and releases one drive. Each step is recorded, so a
     /// failed release can be retried by the next `stop`.
     async fn release_drive(attached: &mut AttachedDrive) -> Result<()> {
+        if let Some(idmap) = &attached.idmap {
+            unmount(idmap)?;
+            attached.idmap = None;
+        }
         if let Some(bind) = &attached.bind {
             unmount(bind)?;
             attached.bind = None;
@@ -1688,13 +1751,7 @@ impl ContainerSandbox {
         self.drives
             .iter()
             .filter_map(|attached| {
-                // A subPath binds from its pinned staging mount, never from a
-                // path looked up inside the drive.
-                let source = match (&attached.bind, attached.drive.sub_path()) {
-                    (Some(bind), Some(_)) => bind.clone(),
-                    (None, Some(_)) => return None,
-                    (_, None) => attached.host_mount.clone()?,
-                };
+                let source = attached.idmap.clone().or_else(|| attached.bind_source())?;
                 Some(DriveBind {
                     source,
                     destination: attached.drive.mount_path().to_path_buf(),
@@ -1777,10 +1834,19 @@ impl ContainerSandbox {
             prefix,
         };
         let slot_netns = slot.namespace_path();
+        let slot_index = slot.idx;
         self.slot = Some(slot);
 
         let guest_netns = self.work_dir.join("netns");
         self.guest_netns = Some(guest_netns.clone());
+        if self.user_namespace {
+            // The runtime makes the network namespace inside the user
+            // namespace; it is attached once the container runs.
+            let base = ConfigManager::global_config().container.userns_base;
+            self.userns = Some(UsernsRange::for_slot(base, slot_index)?);
+            *self.late_link.get_mut().unwrap() = Some((slot_netns, link));
+            return Ok((link, phases));
+        }
         let (netns, veth) = tokio::task::spawn_blocking(move || -> Result<_> {
             let started = Instant::now();
             netns::create_netns(&guest_netns)?;
@@ -1794,6 +1860,83 @@ impl ContainerSandbox {
         phases.netns = netns;
         phases.veth = veth;
         Ok((link, phases))
+    }
+
+    /// The block devices the container writes through, (major, minor): the
+    /// rootfs and every drive, for its I/O limits.
+    fn block_devices(&self) -> Result<Vec<(u64, u64)>> {
+        use std::os::unix::fs::MetadataExt;
+        let rootfs = self
+            .rootfs
+            .iter()
+            .map(|device| device.device_path().to_path_buf());
+        let drives = self.drives.iter().map(|attached| attached.device.clone());
+        rootfs
+            .chain(drives)
+            .map(|path| {
+                let rdev = std::fs::metadata(&path)
+                    .with_context(|| format!("stat {}", path.display()))?
+                    .rdev();
+                Ok((nix::sys::stat::major(rdev), nix::sys::stat::minor(rdev)))
+            })
+            .collect()
+    }
+
+    /// Mounts the idmapped clones a container in a user namespace runs on:
+    /// its rootfs, the tools and every drive bind.
+    fn idmap_mounts(&mut self, range: UsernsRange) -> Result<()> {
+        let userns = userns::mapping_namespace(range)?;
+        for (plain, clone, read_only) in [
+            ("rootfs", bundle::ROOTFS_IDMAP, false),
+            ("tools", bundle::TOOLS_IDMAP, true),
+        ] {
+            let target = self.work_dir.join(clone);
+            userns::idmap_clone(&self.work_dir.join(plain), &target, &userns, read_only)?;
+            self.mounts.push(target);
+        }
+        let clones = self.work_dir.join(bundle::DRIVES_IDMAP);
+        for (index, attached) in self.drives.iter_mut().enumerate() {
+            let Some(source) = attached.bind_source() else {
+                continue;
+            };
+            let target = clones.join(index.to_string());
+            userns::idmap_clone(&source, &target, &userns, attached.drive.read_only())?;
+            attached.idmap = Some(target);
+        }
+        Ok(())
+    }
+
+    /// For a container in a user namespace: once the runtime has made its
+    /// init, binds the network namespace it made at `netns` and joins the
+    /// slot to it, as [`Self::attach_network`] does before the start for
+    /// any other container.
+    async fn attach_late_network(&self) -> Result<()> {
+        let Some((slot_netns, link)) = self.late_link.lock().unwrap().take() else {
+            return Ok(());
+        };
+        let guest_netns = self
+            .guest_netns
+            .clone()
+            .context("container has no netns path")?;
+        let started = Instant::now();
+        let pid = loop {
+            if let Some(pid) = self.runtime.init_pid(&self.container_id).await? {
+                break pid;
+            }
+            tokio::time::sleep(RESTORE_POLL).await;
+        };
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            netns::bind_netns(Path::new(&format!("/proc/{pid}/ns/net")), &guest_netns)?;
+            netns::attach_guest(&slot_netns, &guest_netns, link)
+        })
+        .await
+        .context("join container network setup")??;
+        debug!(
+            container = %self.container_id,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "network attached to the runtime's namespace"
+        );
+        Ok(())
     }
 
     fn start_runtime(&mut self) -> Result<()> {
@@ -1873,9 +2016,9 @@ impl ContainerSandbox {
         let hot = tokio::task::spawn_blocking(move || {
             hotset::collect(&cgroup, &root, |dir| {
                 if dir.parent() == Some(lazy.as_path()) {
-                    return dir
-                        .file_name()
-                        .map(|hex| format!("sha256:{}", hex.to_string_lossy()));
+                    return dir.file_name().map(|name| {
+                        format!("sha256:{}", dumps::lazy_digest_hex(&name.to_string_lossy()))
+                    });
                 }
                 dumps::recorded_layer(dir).map(|layer| layer.digest)
             })
@@ -1939,6 +2082,13 @@ impl ContainerSandbox {
 
     async fn start_inner(&mut self) -> Result<()> {
         let config = ConfigManager::global_config();
+        if self.user_namespace && !self.runtime.is_runc() {
+            bail!(
+                "this sandbox runs in a user namespace, which only runc supports; \
+                 this node runs {}",
+                self.runtime.binary()
+            );
+        }
         let mut timings = StartTimings::default();
         if self.restore.is_some() {
             let queued = Instant::now();
@@ -1958,6 +2108,9 @@ impl ContainerSandbox {
         let (link, phases) = self.attach_network().await?;
         timings.network = Some(phase.elapsed());
         timings.network_phases = Some(phases);
+        if let Some(range) = self.userns {
+            self.idmap_mounts(range)?;
+        }
         let dns = self
             .slot
             .as_ref()
@@ -1968,6 +2121,7 @@ impl ContainerSandbox {
             (Some(_), true) => Some(self.share_pages_options()?),
             _ => None,
         };
+        let block_devices = self.block_devices()?;
         bundle::write_bundle(&BundleSpec {
             work_dir: &self.work_dir,
             hostname: HOSTNAME,
@@ -1981,6 +2135,11 @@ impl ContainerSandbox {
             restore: self.restore.is_some(),
             share_pages: share_pages.as_ref(),
             auth: self.auth_mount,
+            userns: self.userns,
+            apparmor_profile: config.container.apparmor_profile.as_deref(),
+            io: bundle::IoLimits::from_config(&config.container),
+            block_devices: &block_devices,
+            lxcfs_root: config.container.lxcfs_root.as_deref(),
         })?;
         if self.new_identity {
             self.hand_over_access_token()?;
@@ -1993,13 +2152,15 @@ impl ContainerSandbox {
         {
             let phase = Instant::now();
             let dumps = &self.restores.dumps;
+            let scope = self.dump_scope.as_deref();
+            let key = dumps::scoped(scope, &dump.key);
             let lease = if dump.layers.is_empty() {
-                dumps.acquire(&dump.key, &dump.archive).await
-            } else if let Some(kept) = dumps.existing(&dump.key) {
+                dumps.acquire(&key, &dump.archive).await
+            } else if let Some(kept) = dumps.existing(&key) {
                 // The capturing node kept the dump.
                 Ok(kept)
             } else {
-                dumps.acquire_chain(&dump.layers, &dump.hot).await
+                dumps.acquire_chain(&dump.layers, &dump.hot, scope).await
             }
             .context("unpack the snapshot's process dump")?;
             *criu_dir = lease.path().to_path_buf();
@@ -2084,9 +2245,11 @@ impl ContainerSandbox {
         let ready = tokio::time::timeout(timeout, async {
             let poll = Duration::from_millis(config.envd.poll_ms);
             if self.restore.is_none() {
+                self.attach_late_network().await?;
                 return envd.wait_for_ready(timeout, poll).await;
             }
             self.wait_restored().await?;
+            self.attach_late_network().await?;
             // CRIU has read the dump and filled the memory: the next restore
             // may go. Shared pages keep mapping the dump.
             self.restore_permit.lock().unwrap().take();

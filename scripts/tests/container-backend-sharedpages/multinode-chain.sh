@@ -50,6 +50,9 @@ if [ "${1:-}" != --isolated ]; then
         exit 2
     fi
     ISO=$(mktemp -d /state/multinode-chain-iso.XXXXXX)
+    # The nodes' homes are under it: a sandbox in a user namespace
+    # (AENV_CONTAINER_USER_NAMESPACE) must be able to reach its bundle.
+    chmod 755 "$ISO"
     mkdir -p "$ISO"/{run,tmp,cli}
     rc=0
     unshare --mount --propagation private bash "$0" --isolated "$ISO" || rc=$?

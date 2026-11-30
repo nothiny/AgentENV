@@ -435,6 +435,7 @@ fn with_dump_layers(
         tools_version: "0.1.2".into(),
         envd_port: 49983,
         auth_mount: false,
+        user_namespace: false,
         resources: crate::types::SandboxResources::default(),
         mounts: Vec::new(),
         dump_id: None,

@@ -385,6 +385,7 @@ mod tests {
             tools_version: "0.1.2".into(),
             envd_port: 49983,
             auth_mount: true,
+            user_namespace: false,
             resources: SandboxResources::default(),
             mounts,
             dump_id: None,

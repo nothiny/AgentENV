@@ -167,7 +167,72 @@ fn check_container_runtime(config: &AppConfig) -> Result<()> {
              remove \"container\" from enabled_backends to run without root"
         );
     }
-    missing_container_tools(&config.container.runtime, |tool| which::which(tool).is_ok())
+    missing_container_tools(&config.container.runtime, |tool| which::which(tool).is_ok())?;
+    if config.container.user_namespace {
+        check_searchable_by_others(&config.home_path)?;
+    }
+    if let Some(profile) = &config.container.apparmor_profile {
+        check_apparmor_profile(
+            profile,
+            fs::read_to_string("/sys/module/apparmor/parameters/enabled").ok(),
+            fs::read_to_string("/sys/kernel/security/apparmor/profiles").ok(),
+        )?;
+    }
+    Ok(())
+}
+
+/// A container in a user namespace is set up by its own unprivileged root,
+/// which must reach its bundle under `home_path`: every directory on the
+/// way must be searchable by others. Directories not made yet are made so.
+fn check_searchable_by_others(home: &std::path::Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    for dir in home.ancestors() {
+        let Ok(metadata) = fs::metadata(dir) else {
+            continue;
+        };
+        let mode = metadata.permissions().mode();
+        if mode & 0o001 == 0 {
+            anyhow::bail!(
+                "container.user_namespace needs {} searchable by others (mode {:o}): \
+                 sandboxes reach their bundle under home_path ({}) as unprivileged users",
+                dir.display(),
+                mode & 0o7777,
+                home.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// `container.apparmor_profile` must be loaded: runc ignores a profile on a
+/// host without AppArmor, which would run sandboxes unconfined. When the
+/// loaded profiles cannot be listed (securityfs not mounted), runc still
+/// refuses to start a container under a profile that is not loaded.
+fn check_apparmor_profile(
+    profile: &str,
+    enabled: Option<String>,
+    profiles: Option<String>,
+) -> Result<()> {
+    let load = "load it as root with `apparmor_parser -r -W config/apparmor/aenv-container`";
+    if enabled.as_deref().map(str::trim) != Some("Y") {
+        anyhow::bail!(
+            "container.apparmor_profile is \"{profile}\" but AppArmor is not enabled on this host"
+        );
+    }
+    match profiles {
+        Some(list)
+            if !list
+                .lines()
+                .any(|line| line.split(' ').next() == Some(profile)) =>
+        {
+            anyhow::bail!("AppArmor profile \"{profile}\" is not loaded; {load}")
+        }
+        Some(_) => Ok(()),
+        None => {
+            warn!(profile, "cannot list loaded AppArmor profiles; runc will refuse the profile if it is not loaded");
+            Ok(())
+        }
+    }
 }
 
 fn missing_container_tools(runtime: &str, present: impl Fn(&str) -> bool) -> Result<()> {
@@ -187,8 +252,44 @@ fn missing_container_tools(runtime: &str, present: impl Fn(&str) -> bool) -> Res
 
 #[cfg(test)]
 mod tests {
+    use super::check_apparmor_profile;
     use super::is_valid_runtime_account_name;
     use super::missing_container_tools;
+
+    #[test]
+    fn a_home_under_a_private_directory_is_refused_for_user_namespaces() -> anyhow::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir()?;
+        let home = temp.path().join("private/home");
+        std::fs::create_dir_all(&home)?;
+        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o755))?;
+        std::fs::set_permissions(
+            temp.path().join("private"),
+            std::fs::Permissions::from_mode(0o700),
+        )?;
+        let err = super::check_searchable_by_others(&home).unwrap_err();
+        assert!(err.to_string().contains("private"), "{err}");
+        std::fs::set_permissions(
+            temp.path().join("private"),
+            std::fs::Permissions::from_mode(0o711),
+        )?;
+        super::check_searchable_by_others(&home)?;
+        Ok(())
+    }
+
+    #[test]
+    fn an_apparmor_profile_must_be_loaded_where_that_can_be_seen() {
+        let loaded = Some("aenv-container (enforce)\nfoo (complain)\n".to_owned());
+        let on = || Some("Y\n".to_owned());
+        assert!(check_apparmor_profile("aenv-container", on(), loaded.clone()).is_ok());
+        let err = check_apparmor_profile("aenv", on(), loaded.clone()).unwrap_err();
+        assert!(err.to_string().contains("not loaded"), "{err}");
+        let err = check_apparmor_profile("aenv-container", Some("N\n".into()), loaded).unwrap_err();
+        assert!(err.to_string().contains("not enabled"), "{err}");
+        assert!(check_apparmor_profile("aenv-container", None, None).is_err());
+        // Unlisted: left to runc, which refuses a profile that is not loaded.
+        assert!(check_apparmor_profile("aenv-container", on(), None).is_ok());
+    }
 
     #[test]
     fn container_tools_are_reported_when_missing() {

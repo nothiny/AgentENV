@@ -12,6 +12,10 @@
 //! netns              the container's network namespace
 //! config.json
 //! ```
+//!
+//! A container in a user namespace also has `rootfs-id/`, `tools-id/` and
+//! `drives-id/<n>`, idmapped clones of those mounts (see [`super::userns`]);
+//! its `netns` is bound from the namespace the runtime made once it runs.
 
 use std::fs;
 use std::net::Ipv4Addr;
@@ -20,6 +24,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 
+use super::userns::UsernsRange;
 use crate::types::SandboxResources;
 
 /// Container counterpart of the tools drive's `pivot-init`, run once by
@@ -51,16 +56,17 @@ fn inittab(envd_port: u16) -> String {
     )
 }
 
-/// Docker's default capability set, without `CAP_NET_RAW`.
+/// Docker's default capability set, without `CAP_NET_RAW`, `CAP_MKNOD` (the
+/// bundle provides the device nodes) and `CAP_SETFCAP` (package scripts that
+/// `setcap` fall back to setuid bits). `CAP_AUDIT_WRITE` stays: sudo refuses
+/// to run when it cannot write its audit record.
 const CAPABILITIES: &[&str] = &[
     "CAP_CHOWN",
     "CAP_DAC_OVERRIDE",
     "CAP_FSETID",
     "CAP_FOWNER",
-    "CAP_MKNOD",
     "CAP_SETGID",
     "CAP_SETUID",
-    "CAP_SETFCAP",
     "CAP_SETPCAP",
     "CAP_NET_BIND_SERVICE",
     "CAP_SYS_CHROOT",
@@ -140,8 +146,22 @@ const NAMESPACE_CLONE_FLAGS: &[u64] = &[
     0x4000_0000, // CLONE_NEWNET
 ];
 
+/// io_uring reaches much of the kernel through one interface and is where
+/// many recent privilege escalations were found. Reported missing, so
+/// runtimes that probe for it fall back to plain syscalls.
+const IO_URING_SYSCALLS: &[&str] = &["io_uring_setup", "io_uring_enter", "io_uring_register"];
+
+/// Socket families a sandbox may open: unix, IPv4, IPv6, netlink (`ip`,
+/// glibc's interface queries) and packet (which needs `CAP_NET_RAW`
+/// anyway). The rest are rarely used protocol code with a history of bugs
+/// (AF_ALG, AF_VSOCK, AF_TIPC, AF_RDS, ...), refused as unsupported: below
+/// `FIRST_DENIED_FAMILY` one by one, from it on wholesale.
+const DENIED_SOCKET_FAMILIES: &[u64] = &[3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15];
+const FIRST_DENIED_FAMILY: u64 = 18;
+
 const EPERM: u32 = 1;
 const ENOSYS: u32 = 38;
+const EAFNOSUPPORT: u32 = 97;
 
 fn seccomp_architectures() -> &'static [&'static str] {
     if cfg!(target_arch = "aarch64") {
@@ -158,6 +178,7 @@ pub(super) fn seccomp_profile() -> Value {
         // clone3 passes flags in memory, beyond a filter's reach. Report it
         // missing so libc falls back to clone, whose flags are checked below.
         json!({"names": ["clone3"], "action": "SCMP_ACT_ERRNO", "errnoRet": ENOSYS}),
+        json!({"names": IO_URING_SYSCALLS, "action": "SCMP_ACT_ERRNO", "errnoRet": ENOSYS}),
     ];
     syscalls.extend(NAMESPACE_CLONE_FLAGS.iter().map(|flag| {
         json!({
@@ -167,6 +188,20 @@ pub(super) fn seccomp_profile() -> Value {
             "args": [{"index": 0, "value": flag, "valueTwo": flag, "op": "SCMP_CMP_MASKED_EQ"}]
         })
     }));
+    let socket_family = |value: u64, op: &str| {
+        json!({
+            "names": ["socket"],
+            "action": "SCMP_ACT_ERRNO",
+            "errnoRet": EAFNOSUPPORT,
+            "args": [{"index": 0, "value": value, "op": op}]
+        })
+    };
+    syscalls.extend(
+        DENIED_SOCKET_FAMILIES
+            .iter()
+            .map(|&family| socket_family(family, "SCMP_CMP_EQ")),
+    );
+    syscalls.push(socket_family(FIRST_DENIED_FAMILY, "SCMP_CMP_GE"));
     json!({
         "defaultAction": "SCMP_ACT_ALLOW",
         "architectures": seccomp_architectures(),
@@ -201,7 +236,85 @@ pub(super) struct BundleSpec<'a> {
     /// container has it; a restore has it when the dumped container did,
     /// since CRIU restores exactly the mounts it dumped.
     pub auth: bool,
+    /// The container's user namespace mapping, if it has one (see
+    /// [`super::userns`]). The runtime then creates the user and network
+    /// namespaces, the root is the idmapped [`ROOTFS_IDMAP`], the tools
+    /// come from [`TOOLS_IDMAP`], and a restore rebases the dumped mapping
+    /// onto this one.
+    pub userns: Option<UsernsRange>,
+    /// The AppArmor profile the container's processes run under.
+    pub apparmor_profile: Option<&'a str>,
+    /// I/O limits, applied to each of `block_devices` (major, minor): the
+    /// rootfs and the drives.
+    pub io: IoLimits,
+    pub block_devices: &'a [(u64, u64)],
+    /// An LXCFS mount whose `proc/` files replace the host's in `/proc`.
+    pub lxcfs_root: Option<&'a Path>,
 }
+
+/// A sandbox's I/O limits (`container.io_*`): 0 is unlimited.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct IoLimits {
+    pub read_bps: u64,
+    pub write_bps: u64,
+    pub read_iops: u64,
+    pub write_iops: u64,
+    pub weight: Option<u16>,
+}
+
+impl IoLimits {
+    pub fn from_config(config: &crate::cfg::ContainerConfig) -> Self {
+        Self {
+            read_bps: config.io_read_bps,
+            write_bps: config.io_write_bps,
+            read_iops: config.io_read_iops,
+            write_iops: config.io_write_iops,
+            weight: config.io_weight,
+        }
+    }
+
+    /// `linux.resources.blockIO`, or `None` with no limit set.
+    fn block_io(self, devices: &[(u64, u64)]) -> Option<Value> {
+        let mut block_io = serde_json::Map::new();
+        if let Some(weight) = self.weight {
+            block_io.insert("weight".into(), json!(weight));
+        }
+        for (key, rate) in [
+            ("throttleReadBpsDevice", self.read_bps),
+            ("throttleWriteBpsDevice", self.write_bps),
+            ("throttleReadIOPSDevice", self.read_iops),
+            ("throttleWriteIOPSDevice", self.write_iops),
+        ] {
+            if rate > 0 && !devices.is_empty() {
+                let limits: Vec<Value> = devices
+                    .iter()
+                    .map(|&(major, minor)| json!({"major": major, "minor": minor, "rate": rate}))
+                    .collect();
+                block_io.insert(key.into(), Value::Array(limits));
+            }
+        }
+        (!block_io.is_empty()).then_some(Value::Object(block_io))
+    }
+}
+
+/// The LXCFS files bound over the sandbox's `/proc`.
+const LXCFS_PROC_FILES: &[&str] = &[
+    "meminfo",
+    "cpuinfo",
+    "stat",
+    "uptime",
+    "loadavg",
+    "diskstats",
+    "swaps",
+];
+
+/// The idmapped clone of the rootfs mount a container in a user namespace
+/// runs on; `rootfs` stays the server's.
+pub(super) const ROOTFS_IDMAP: &str = "rootfs-id";
+/// The idmapped clone of the tools mount, likewise.
+pub(super) const TOOLS_IDMAP: &str = "tools-id";
+/// Where the idmapped clones of drive binds go, one per drive.
+pub(super) const DRIVES_IDMAP: &str = "drives-id";
 
 /// Host directory, in the work directory, that the container sees at
 /// [`AUTH_MOUNT`]: control files only the server writes.
@@ -243,8 +356,16 @@ pub(super) struct SharePages {
     pub images_root: PathBuf,
 }
 
-fn criu_config(cgroups_path: &str, share_pages: Option<&SharePages>) -> String {
+fn criu_config(
+    cgroups_path: &str,
+    share_pages: Option<&SharePages>,
+    userns: Option<UsernsRange>,
+) -> String {
     let mut config = format!("tcp-close\ncgroup-root {cgroups_path}\n");
+    if let Some(range) = userns {
+        // The dump's mapping is its source's range; this container has its own.
+        config.push_str(&format!("userns-base {}\n", range.base));
+    }
     if let Some(share) = share_pages {
         config.push_str("share-pages\n");
         if share.guard {
@@ -287,7 +408,7 @@ pub(super) fn write_bundle(spec: &BundleSpec<'_>) -> Result<()> {
     if spec.restore {
         fs::write(
             dir.join(CRIU_CONFIG),
-            criu_config(spec.cgroups_path, spec.share_pages),
+            criu_config(spec.cgroups_path, spec.share_pages, spec.userns),
         )
         .context("write CRIU config")?;
     }
@@ -321,6 +442,16 @@ pub(super) fn oci_config(spec: &BundleSpec<'_>) -> Value {
         .collect();
     let memory_bytes = u64::from(spec.resources.memory_mib) * 1024 * 1024;
     let cpu_quota = u64::from(spec.resources.cpu_count.max(1)) * CPU_PERIOD_US;
+    let (rootfs, tools) = match spec.userns {
+        Some(_) => (ROOTFS_IDMAP, TOOLS_IDMAP),
+        None => ("rootfs", "tools"),
+    };
+    // In a user namespace the runtime makes the network namespace, owned by
+    // it; the server attaches the veth once the container runs.
+    let network = match spec.userns {
+        Some(_) => json!({"type": "network"}),
+        None => json!({"type": "network", "path": dir.join("netns")}),
+    };
     let mut config = json!({
         "ociVersion": "1.0.2",
         "process": {
@@ -340,7 +471,7 @@ pub(super) fn oci_config(spec: &BundleSpec<'_>) -> Value {
             "rlimits": [{"type": "RLIMIT_NOFILE", "hard": 1_048_576u64, "soft": 1_048_576u64}],
             "noNewPrivileges": true
         },
-        "root": {"path": dir.join("rootfs"), "readonly": false},
+        "root": {"path": dir.join(rootfs), "readonly": false},
         "hostname": spec.hostname,
         "mounts": [
             {"destination": "/proc", "type": "proc", "source": "proc"},
@@ -358,7 +489,7 @@ pub(super) fn oci_config(spec: &BundleSpec<'_>) -> Value {
              "options": ["nosuid", "noexec", "nodev", "relatime", "ro"]},
             {"destination": "/run", "type": "tmpfs", "source": "tmpfs",
              "options": ["nosuid", "nodev", "mode=755"]},
-            bind("/agentenv", &dir.join("tools/agentenv"), true),
+            bind("/agentenv", &dir.join(tools).join("agentenv"), true),
             bind("/.aenv-init", &dir.join("init.sh"), true),
             bind("/etc/inittab", &dir.join("inittab"), true),
             bind("/etc/resolv.conf", &dir.join("etc/resolv.conf"), true),
@@ -376,7 +507,7 @@ pub(super) fn oci_config(spec: &BundleSpec<'_>) -> Value {
             "namespaces": [
                 {"type": "pid"}, {"type": "ipc"}, {"type": "uts"}, {"type": "mount"},
                 {"type": "cgroup"},
-                {"type": "network", "path": dir.join("netns")}
+                network
             ],
             "maskedPaths": [
                 "/proc/acpi", "/proc/asound", "/proc/kcore", "/proc/keys",
@@ -393,6 +524,29 @@ pub(super) fn oci_config(spec: &BundleSpec<'_>) -> Value {
         mounts.push(bind(AUTH_MOUNT, &dir.join(AUTH_DIR), true));
     }
     mounts.extend(drive_mounts);
+    if let Some(root) = spec.lxcfs_root {
+        for file in LXCFS_PROC_FILES {
+            let source = root.join("proc").join(file);
+            if source.is_file() {
+                mounts.push(bind(&format!("/proc/{file}"), &source, true));
+            }
+        }
+    }
+    if let Some(profile) = spec.apparmor_profile {
+        config["process"]["apparmorProfile"] = json!(profile);
+    }
+    if let Some(block_io) = spec.io.block_io(spec.block_devices) {
+        config["linux"]["resources"]["blockIO"] = block_io;
+    }
+    if let Some(range) = spec.userns {
+        let linux = &mut config["linux"];
+        linux["namespaces"]
+            .as_array_mut()
+            .expect("namespaces is an array")
+            .push(json!({"type": "user"}));
+        linux["uidMappings"] = range.oci_mappings();
+        linux["gidMappings"] = range.oci_mappings();
+    }
     if spec.restore {
         config["annotations"] = json!({"org.criu.config": dir.join(CRIU_CONFIG)});
     }
@@ -423,7 +577,113 @@ mod tests {
             restore: false,
             share_pages: None,
             auth: true,
+            userns: None,
+            apparmor_profile: None,
+            io: IoLimits::default(),
+            block_devices: &[],
+            lxcfs_root: None,
         }
+    }
+
+    #[test]
+    fn io_limits_apply_to_every_device_and_only_when_set() {
+        let dir = Path::new("/work/sb");
+        assert!(oci_config(&spec(dir))["linux"]["resources"]
+            .get("blockIO")
+            .is_none());
+        let devices = [(259, 3), (259, 7)];
+        let config = oci_config(&BundleSpec {
+            io: IoLimits {
+                write_bps: 20 << 20,
+                read_iops: 500,
+                weight: Some(100),
+                ..IoLimits::default()
+            },
+            block_devices: &devices,
+            ..spec(dir)
+        });
+        let block_io = &config["linux"]["resources"]["blockIO"];
+        assert_eq!(block_io["weight"], 100);
+        assert_eq!(
+            block_io["throttleWriteBpsDevice"],
+            json!([
+                {"major": 259, "minor": 3, "rate": 20u64 << 20},
+                {"major": 259, "minor": 7, "rate": 20u64 << 20}
+            ])
+        );
+        assert_eq!(block_io["throttleReadIOPSDevice"][1]["rate"], 500);
+        assert!(block_io.get("throttleReadBpsDevice").is_none());
+    }
+
+    #[test]
+    fn lxcfs_files_that_exist_are_bound_over_proc() -> Result<()> {
+        let lxcfs = tempfile::tempdir()?;
+        fs::create_dir(lxcfs.path().join("proc"))?;
+        for file in ["meminfo", "uptime"] {
+            fs::write(lxcfs.path().join("proc").join(file), "")?;
+        }
+        let config = oci_config(&BundleSpec {
+            lxcfs_root: Some(lxcfs.path()),
+            ..spec(Path::new("/work/sb"))
+        });
+        let bound: Vec<_> = config["mounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["destination"].as_str().unwrap().starts_with("/proc/"))
+            .map(|m| m["destination"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(bound, ["/proc/meminfo", "/proc/uptime"]);
+        Ok(())
+    }
+
+    #[test]
+    fn an_apparmor_profile_is_named_only_when_configured() {
+        let dir = Path::new("/work/sb");
+        assert!(oci_config(&spec(dir))["process"]
+            .get("apparmorProfile")
+            .is_none());
+        let config = oci_config(&BundleSpec {
+            apparmor_profile: Some("aenv-container"),
+            ..spec(dir)
+        });
+        assert_eq!(config["process"]["apparmorProfile"], "aenv-container");
+    }
+
+    #[test]
+    fn a_user_namespace_maps_ids_and_runs_on_the_idmapped_mounts() -> Result<()> {
+        let range = UsernsRange { base: 268_500_992 };
+        let config = oci_config(&BundleSpec {
+            userns: Some(range),
+            ..spec(Path::new("/work/sb"))
+        });
+        assert_eq!(config["root"]["path"], "/work/sb/rootfs-id");
+        let namespaces = config["linux"]["namespaces"].as_array().unwrap();
+        assert!(namespaces.contains(&json!({"type": "user"})));
+        // The runtime makes the netns, so that the user namespace owns it.
+        assert!(namespaces.contains(&json!({"type": "network"})));
+        let mapping = json!([{"containerID": 0, "hostID": 268_500_992u32, "size": 65_536}]);
+        assert_eq!(config["linux"]["uidMappings"], mapping);
+        assert_eq!(config["linux"]["gidMappings"], mapping);
+        let tools = config["mounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["destination"] == "/agentenv")
+            .unwrap();
+        assert_eq!(tools["source"], "/work/sb/tools-id/agentenv");
+
+        let temp = tempfile::tempdir()?;
+        write_bundle(&BundleSpec {
+            restore: true,
+            userns: Some(range),
+            ..spec(temp.path())
+        })?;
+        assert_eq!(
+            fs::read_to_string(temp.path().join(CRIU_CONFIG))?,
+            "tcp-close\ncgroup-root /aenv-container/aenv-x\nuserns-base 268500992\n"
+        );
+        Ok(())
     }
 
     static DRIVES: &[DriveBind] = &[];
@@ -492,8 +752,9 @@ mod tests {
         let caps = config["process"]["capabilities"]["bounding"]
             .as_array()
             .unwrap();
-        assert!(!caps.contains(&json!("CAP_NET_RAW")));
-        assert!(!caps.contains(&json!("CAP_SYS_ADMIN")));
+        for cap in ["CAP_NET_RAW", "CAP_SYS_ADMIN", "CAP_MKNOD", "CAP_SETFCAP"] {
+            assert!(!caps.contains(&json!(cap)), "{cap} must not be granted");
+        }
         let seccomp = &config["linux"]["seccomp"];
         assert_eq!(seccomp["defaultAction"], "SCMP_ACT_ALLOW");
         let rules = seccomp["syscalls"].as_array().unwrap();
@@ -518,6 +779,38 @@ mod tests {
         assert!(clone_rules
             .iter()
             .all(|rule| rule["args"][0]["op"] == "SCMP_CMP_MASKED_EQ"));
+        let io_uring = rules
+            .iter()
+            .find(|rule| {
+                rule["names"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("io_uring_setup"))
+            })
+            .unwrap();
+        assert_eq!(io_uring["errnoRet"], 38);
+        assert!(io_uring["args"].is_null());
+        // A family is refused when some socket rule matches it.
+        let socket_refused = |family: u64| {
+            rules
+                .iter()
+                .filter(|rule| rule["names"] == json!(["socket"]))
+                .any(|rule| {
+                    let arg = &rule["args"][0];
+                    let value = arg["value"].as_u64().unwrap();
+                    match arg["op"].as_str().unwrap() {
+                        "SCMP_CMP_EQ" => family == value,
+                        "SCMP_CMP_GE" => family >= value,
+                        op => panic!("unexpected op {op}"),
+                    }
+                })
+        };
+        for allowed in [1, 2, 10, 16, 17] {
+            assert!(!socket_refused(allowed), "family {allowed} must be allowed");
+        }
+        for denied in [3, 9, 15, 21, 30, 38, 40, 44, 45, 255] {
+            assert!(socket_refused(denied), "family {denied} must be refused");
+        }
         assert_eq!(
             config["process"]["args"],
             json!(["/agentenv/bin/busybox", "init"])

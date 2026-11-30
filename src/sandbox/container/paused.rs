@@ -57,6 +57,10 @@ pub(super) struct ContainerPausedState {
     /// then. Absent from containers paused before it existed.
     #[serde(default)]
     pub auth_mount: bool,
+    /// Whether the dumped container ran in a user namespace; the restore
+    /// does too. Absent from containers paused before it existed.
+    #[serde(default)]
+    pub user_namespace: bool,
 }
 
 impl ContainerPausedState {
@@ -163,6 +167,7 @@ mod tests {
             custom_extension_params: None,
             envd_port: 49983,
             auth_mount: true,
+            user_namespace: false,
         }
     }
 

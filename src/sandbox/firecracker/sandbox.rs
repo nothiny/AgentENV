@@ -3455,6 +3455,7 @@ mod tests {
             extra_drives_in_snapshot: false,
             custom_extension_params: None,
             envd_access_token: None,
+            share_scope: None,
         };
 
         let snapshot_config =

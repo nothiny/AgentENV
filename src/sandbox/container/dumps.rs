@@ -220,13 +220,17 @@ impl DumpCache {
     /// of its own that every chain with it shares; the lease is on a
     /// self-contained dump of hard links to them, so launches of every
     /// snapshot of one lineage share their files and page cache.
+    ///
+    /// With a `scope`, the chain and its levels are entries of that scope
+    /// only (see [`scoped`]).
     pub(super) async fn acquire_chain(
         self: &Arc<Self>,
         layers: &[crate::snapshot::DumpLayerRef],
         hot: &[crate::snapshot::HotRuns],
+        scope: Option<&str>,
     ) -> Result<DumpLease> {
         let top = layers.last().context("a chain has at least one level")?;
-        let key = format!("chain-{}", top.hex());
+        let key = scoped(scope, &format!("chain-{}", top.hex()));
         check_key(&key)?;
         if let Some(lease) = self.existing(&key) {
             return Ok(lease.counted_from_now());
@@ -236,14 +240,15 @@ impl DumpCache {
         let mut pins = Vec::new();
         let mut served = Vec::new();
         for layer in layers.iter().rev() {
-            let level = format!("layer-{}", layer.hex());
+            let level = scoped(scope, &format!("layer-{}", layer.hex()));
             check_key(&level)?;
             let lease = if layer.source.is_some() {
                 let store = self.lazy()?;
                 let new = Mutex::new(None);
                 let lease = self
                     .lease(&level, false, || async {
-                        let (dir, bytes, lazy) = self.fetch_lazy(&level, layer, &store).await?;
+                        let (dir, bytes, lazy) =
+                            self.fetch_lazy(&level, layer, &store, scope).await?;
                         *new.lock().unwrap() = lazy;
                         Ok((dir, bytes))
                     })
@@ -318,13 +323,15 @@ impl DumpCache {
         key: &str,
         layer: &crate::snapshot::DumpLayerRef,
         store: &super::lazy::LazyStore,
+        scope: Option<&str>,
     ) -> Result<(PathBuf, u64, Option<Arc<super::lazy::LazyLevel>>)> {
         let started = Instant::now();
         let source = layer
             .source
             .clone()
             .context("a lazy level needs its source")?;
-        let lazy = store.register(layer)?;
+        let served = scoped(scope, layer.hex());
+        let lazy = store.register(layer, &served)?;
         let dir = self.root.join(key);
         let staging = self
             .root
@@ -343,8 +350,7 @@ impl DumpCache {
                 // Relative: CRIU opens it from the images' directory, in the
                 // restored container's mount namespace.
                 let link = staging.join(&file.name);
-                let target =
-                    super::chain::relative(&dir, &store.file_path(layer.hex(), &file.name))?;
+                let target = super::chain::relative(&dir, &store.file_path(&served, &file.name))?;
                 std::os::unix::fs::symlink(&target, &link)
                     .with_context(|| format!("link {}", link.display()))?;
                 open = false;
@@ -666,6 +672,29 @@ pub(super) fn record_layer(dir: &Path, layer: &crate::snapshot::DumpLayerRef) ->
     std::fs::rename(&staging, &path).with_context(|| format!("write {}", path.display()))
 }
 
+/// The scope of launches whose share-scope value is `value`: a short hash,
+/// so the value itself names nothing on disk.
+pub(super) fn scope_name(value: &str) -> String {
+    use sha2::Digest;
+    let digest = hex::encode(sha2::Sha256::digest(value.as_bytes()));
+    format!("t{}", &digest[..16])
+}
+
+/// `key` within `scope`: entries of different scopes are different
+/// directories, files and page cache.
+pub(super) fn scoped(scope: Option<&str>, key: &str) -> String {
+    match scope {
+        Some(scope) => format!("{scope}-{key}"),
+        None => key.to_owned(),
+    }
+}
+
+/// The digest hex of a lazily served level, from its name under `lazy/`
+/// (`[scope-]hex`).
+pub(super) fn lazy_digest_hex(name: &str) -> &str {
+    name.rsplit('-').next().unwrap_or(name)
+}
+
 fn check_key(key: &str) -> Result<()> {
     if key.is_empty()
         || !key
@@ -908,7 +937,7 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let cache = cache(temp.path(), u64::MAX);
         let layers = chain(temp.path(), &[("root", 1), ("mid", 2), ("top", 3)]).await?;
-        let long = cache.acquire_chain(&layers, &[]).await?;
+        let long = cache.acquire_chain(&layers, &[], None).await?;
         assert_eq!(long.source(), DumpSource::Miss);
         let levels = super::super::chain::levels(long.path());
         assert_eq!(levels.len(), 3);
@@ -923,7 +952,7 @@ mod tests {
         }
         // A shorter chain of the same lineage unpacks nothing again, and
         // its levels are the same files.
-        let short = cache.acquire_chain(&layers[..2], &[]).await?;
+        let short = cache.acquire_chain(&layers[..2], &[], None).await?;
         assert_eq!(short.source(), DumpSource::Hit);
         use std::os::unix::fs::MetadataExt;
         let a = std::fs::metadata(levels[1].join("pages-1.img"))?.ino();
@@ -932,12 +961,38 @@ mod tests {
         // A chain dump outlives the eviction of its levels.
         drop(short);
         let small = Arc::new(DumpCache::new(temp.path().join("other"), 0));
-        let held = small.acquire_chain(&layers, &[]).await?;
+        let held = small.acquire_chain(&layers, &[], None).await?;
         assert!(small.cached().iter().all(|key| key.starts_with("chain-")));
         assert_eq!(
             std::fs::read(super::super::chain::levels(held.path())[2].join("pages-1.img"))?,
             vec![1u8; 4096]
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn share_scopes_never_share_a_level() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cache = cache(temp.path(), u64::MAX);
+        let layers = chain(temp.path(), &[("root", 1), ("top", 2)]).await?;
+        let (a, b) = (scope_name("tenant-a"), scope_name("tenant-b"));
+        assert_ne!(a, b);
+        assert_eq!(a, scope_name("tenant-a"));
+        let first = cache.acquire_chain(&layers, &[], Some(&a)).await?;
+        let other = cache.acquire_chain(&layers, &[], Some(&b)).await?;
+        assert_eq!(other.source(), DumpSource::Miss);
+        use std::os::unix::fs::MetadataExt;
+        let ino = |lease: &DumpLease| {
+            std::fs::metadata(lease.path().join("pages-1.img")).map(|m| m.ino())
+        };
+        assert_ne!(ino(&first)?, ino(&other)?);
+        // The same scope shares, and no scope keys as before.
+        let again = cache.acquire_chain(&layers, &[], Some(&a)).await?;
+        assert_eq!(again.source(), DumpSource::Hit);
+        assert_eq!(ino(&first)?, ino(&again)?);
+        assert_eq!(scoped(None, "chain-x"), "chain-x");
+        assert_eq!(lazy_digest_hex(&scoped(Some(&a), "abc123")), "abc123");
+        assert_eq!(lazy_digest_hex("abc123"), "abc123");
         Ok(())
     }
 

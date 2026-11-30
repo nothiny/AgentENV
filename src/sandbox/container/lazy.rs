@@ -228,7 +228,13 @@ impl LazyStore {
 
     /// The level of `layer`, served from now on; the one already served if
     /// another chain has it. `None` if the layer has no page images.
-    pub(super) fn register(&self, layer: &DumpLayerRef) -> Result<Option<Arc<LazyLevel>>> {
+    /// Serves `layer`'s page images under `lazy/<name>`: launches of
+    /// different share scopes get different names, files and page cache.
+    pub(super) fn register(
+        &self,
+        layer: &DumpLayerRef,
+        name: &str,
+    ) -> Result<Option<Arc<LazyLevel>>> {
         let source = layer
             .source
             .clone()
@@ -243,7 +249,7 @@ impl LazyStore {
             return Ok(None);
         }
         self.start()?;
-        let hex = layer.hex().to_owned();
+        let hex = name.to_owned();
         let mut tree = self.shared.tree.lock().unwrap();
         if let Some(level) = tree.levels.get(&hex).and_then(Weak::upgrade) {
             return Ok(Some(level));
@@ -943,7 +949,7 @@ mod tests {
         let store = Arc::new(LazyStore::new(temp.path(), 2)?);
         let bytes: Vec<u8> = (0..(512 + (2 << 20))).map(|i| (i % 253) as u8).collect();
         let (layer, _) = layer(bytes.clone(), &[("pages-1.img", 512, 2 << 20)]);
-        let level = store.register(&layer)?.expect("a level");
+        let level = store.register(&layer, layer.hex())?.expect("a level");
         let path = store.file_path("abc", "pages-1.img");
         let read = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
             let file = File::open(&path)?;

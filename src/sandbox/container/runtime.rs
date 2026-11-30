@@ -31,6 +31,9 @@ struct ListedContainer {
 #[derive(Deserialize)]
 struct ContainerState {
     status: String,
+    /// The container's init process, once it has one.
+    #[serde(default)]
+    pid: u32,
 }
 
 impl OciRuntime {
@@ -73,6 +76,14 @@ impl OciRuntime {
             .file_name()
             .and_then(|name| name.to_str())
             == Some("crun")
+    }
+
+    /// Whether this is runc, the runtime user namespaces are supported with.
+    pub(super) fn is_runc(&self) -> bool {
+        Path::new(&self.binary)
+            .file_name()
+            .and_then(|name| name.to_str())
+            == Some("runc")
     }
 
     /// The runtime's command name, as configured.
@@ -186,6 +197,18 @@ impl OciRuntime {
     /// The query is killed if the caller stops waiting, and gives up after
     /// [`STATE_TIMEOUT`].
     pub(super) async fn status(&self, id: &str) -> Result<Option<String>> {
+        Ok(self.state(id).await?.map(|state| state.status))
+    }
+
+    /// The pid of `id`'s init process, once the runtime has started it.
+    pub(super) async fn init_pid(&self, id: &str) -> Result<Option<u32>> {
+        Ok(self
+            .state(id)
+            .await?
+            .and_then(|state| (state.pid != 0).then_some(state.pid)))
+    }
+
+    async fn state(&self, id: &str) -> Result<Option<ContainerState>> {
         let mut command = self.command();
         command.args(["state", id]).kill_on_drop(true);
         let output = tokio::time::timeout(STATE_TIMEOUT, command.output())
@@ -197,7 +220,7 @@ impl OciRuntime {
         }
         let state: ContainerState =
             serde_json::from_slice(&output.stdout).context("parse runtime container state")?;
-        Ok(Some(state.status))
+        Ok(Some(state))
     }
 
     /// Freezes every process of `id` (cgroup freeze).

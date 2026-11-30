@@ -715,6 +715,13 @@ components:
             Omit this field to restore the snapshot's volumes.
           items:
             $ref: "#/components/schemas/SandboxVolumeMount"
+        isolation:
+          type: string
+          enum: [container, vm]
+          description: >
+            Isolation the sandbox needs: `container` (shared host kernel) or
+            `vm` (Firecracker). A template captured on the other backend
+            returns HTTP 400 `isolation_conflict`.
 
     NewSandboxV2:
       description: >-
@@ -854,6 +861,14 @@ components:
         extraBootArgs:
           type: string
           description: Additional kernel command-line arguments appended to the Firecracker boot args for this cold-start sandbox. Arguments are whitespace-separated and may contain only 0-9, a-z, A-Z, underscore, hyphen, dot, slash, plus, or equals sign, so base64 values are allowed. The server also applies the firecracker.allowed_extra_boot_args_prefixes allowlist; non-matching or invalid arguments are silently ignored.
+        isolation:
+          type: string
+          enum: [container, vm]
+          description: >
+            Isolation the sandbox needs: `container` runs it on the container
+            backend (shared host kernel), `vm` on Firecracker. With `backend`
+            omitted it picks the backend; naming a different one returns HTTP
+            400 `isolation_conflict`.
 
     ConnectSandbox:
       type: object

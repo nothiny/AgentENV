@@ -51,6 +51,17 @@ Read only when `"container"` is in `enabled_backends`.
 | `shared_pages_discard` | `"fail"` or `"reread"` | `"fail"` | With `shared_pages`, what `madvise(MADV_DONTNEED)` does on memory mapped from a dump. `fail` refuses it with `EINVAL` and leaves the memory as it is; `reread` drops the pages, which then read the dump's contents again, not zeros. `reread` breaks allocators that expect zeroed pages (jemalloc's purge) and is for measurement only; the server warns at startup |
 | `shared_pages_min_vma_mb` | integer | `0` | With `shared_pages`, only memory mappings of at least this size are mapped from the dump; smaller ones are copied. 0 maps any |
 | `criu_path` | string | unset | A CRIU to checkpoint and restore with instead of the one on `PATH`, such as one built by `images/criu/build.sh` |
+| `user_namespace` | boolean | `false` | Runs each new sandbox in its own user namespace (runc only): its root is an unprivileged host id from a range no other sandbox on the node holds, and its rootfs, tools and drives are idmapped mounts, so what it writes is stored as uid 0. Restores keep the mode their dump was taken in; restoring one taken in a user namespace needs `criu_path` with images/criu's patches (`userns-base`) |
+| `userns_base` | integer | `268435456` | With `user_namespace`, the first host id of the sandboxes' ranges: the sandbox on network slot N maps container ids 0..65536 to `userns_base + N * 65536` and up |
+| `apparmor_profile` | string | unset | An AppArmor profile every sandbox runs under, such as `aenv-container` from `config/apparmor` (`apparmor_parser -r -W config/apparmor/aenv-container` as root loads it). Startup refuses a host with AppArmor disabled, or where the loaded profiles list lacks it |
+| `io_read_bps` | integer | `0` | Per sandbox, on its rootfs and on each of its drives: bytes read per second (`io.max`). 0 is unlimited |
+| `io_write_bps` | integer | `0` | Likewise, bytes written per second |
+| `io_read_iops` | integer | `0` | Likewise, read operations per second |
+| `io_write_iops` | integer | `0` | Likewise, write operations per second |
+| `io_weight` | integer | unset | A sandbox's share of contended I/O against the node's other sandboxes, 10 to 1000 (OCI `blockIO.weight`). Unset leaves the kernel's default |
+| `lxcfs_root` | string | unset | An LXCFS mount (e.g. `/var/lib/lxcfs`) whose `proc/` files are bound over the sandbox's `/proc/meminfo`, `cpuinfo`, `stat`, `uptime`, `loadavg`, `diskstats` and `swaps`, so they show the sandbox's limits and use. Unset, or missing, binds nothing |
+| `dump_share_label` | string | unset | A sandbox metadata key, such as `tenant`: launches of a snapshot share its unpacked dump and the page cache behind it (and, with `shared_pages`, its memory) only with launches whose metadata has the same value for it. Unset shares across every launch on the node |
+| `trusted_label` | string | unset | A sandbox metadata key: when set, only sandboxes whose metadata sets it to `true` may run on this node's container backend (cold starts and launches of container snapshots); the rest get HTTP 400 `container_not_admitted`. Forks and resumes follow their source. Unset admits every sandbox |
 
 ## `[firecracker]`
 
