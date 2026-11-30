@@ -80,6 +80,21 @@ enum ShutdownOutcome {
     Failed(String),
 }
 
+/// With `container.dump_share_label`, a sandbox's value of that metadata key
+/// (empty without one): which launches may share snapshot dumps with it.
+fn dump_share_scope(metadata: Option<&HashMap<String, String>>) -> Option<String> {
+    let label = ConfigManager::global_config()
+        .container
+        .dump_share_label
+        .as_ref()?;
+    Some(
+        metadata
+            .and_then(|metadata| metadata.get(label))
+            .cloned()
+            .unwrap_or_default(),
+    )
+}
+
 impl ShutdownOutcome {
     fn from_result(result: Result<()>) -> Self {
         match result {
@@ -547,17 +562,7 @@ where
                     envd_access_token: envd_access_token.clone(),
                     extra_drives: launch_extra_drives.clone(),
                     extra_drives_in_snapshot,
-                    share_scope: ConfigManager::global_config()
-                        .container
-                        .dump_share_label
-                        .as_ref()
-                        .map(|label| {
-                            user_metadata
-                                .as_ref()
-                                .and_then(|metadata| metadata.get(label))
-                                .cloned()
-                                .unwrap_or_default()
-                        }),
+                    share_scope: dump_share_scope(user_metadata.as_ref()),
                 };
 
                 let transitional_metadata = SandboxMetadata {
@@ -620,8 +625,8 @@ where
                     envd_access_token,
                     extra_drives: Vec::new(),
                     extra_drives_in_snapshot: false,
-                    // A fresh sandbox restores no snapshot dump.
-                    share_scope: None,
+                    // Names the dump its snapshots keep on this node.
+                    share_scope: dump_share_scope(user_metadata.as_ref()),
                 };
                 let build_spec = FreshSandboxBuildSpec {
                     backend,

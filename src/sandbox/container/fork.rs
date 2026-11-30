@@ -96,6 +96,8 @@ pub(super) struct ContainerForkCapture {
     pub auth_mount: bool,
     /// Whether the source ran in a user namespace, as its children do.
     pub user_namespace: bool,
+    /// The source's dump share scope, which its children's snapshots keep.
+    pub dump_scope: Option<String>,
     pub drives: Vec<CapturedDrive>,
     pub build_spec: FreshSandboxBuildSpec,
     pub snapshot_id: String,
@@ -186,6 +188,7 @@ impl ContainerForkCapture {
         });
         child.auth_mount = self.auth_mount;
         child.user_namespace = self.user_namespace;
+        child.dump_scope = self.dump_scope.clone();
         child.new_identity = true;
         // Children map the capture's pages, sharing them, and their own
         // dumps build on it (see `chain`).

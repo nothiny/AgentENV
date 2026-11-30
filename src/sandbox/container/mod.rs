@@ -549,6 +549,7 @@ impl ContainerSandboxFactory {
         if !nix::unistd::Uid::effective().is_root() {
             bail!("the container backend requires the server to run as root");
         }
+        let dump_scope = launch_config.share_scope.as_deref().map(dumps::scope_name);
         let mut sandbox = ContainerSandbox::new(
             build_spec,
             launch_config,
@@ -558,6 +559,7 @@ impl ContainerSandboxFactory {
             layers::LayerRefs::default(),
         );
         sandbox.user_namespace = ContainerSandbox::fresh_user_namespace(&self.runtime);
+        sandbox.dump_scope = dump_scope;
         Ok(sandbox)
     }
 
@@ -1338,6 +1340,7 @@ impl ContainerSandbox {
             envd_port: self.envd_port(ConfigManager::global_config()),
             auth_mount: self.auth_mount,
             user_namespace: self.user_namespace,
+            dump_scope: self.dump_scope.clone(),
             drives,
             build_spec: self.build_spec.clone(),
             snapshot_id: self.launch.snapshot_id.clone(),
@@ -1588,6 +1591,7 @@ impl ContainerSandbox {
             self.layers.inherit(),
         );
         child.user_namespace = Self::fresh_user_namespace(&self.runtime);
+        child.dump_scope = self.dump_scope.clone();
         child
     }
 
@@ -2459,8 +2463,11 @@ impl ContainerSandbox {
             }
         }
         if let Some(device) = self.rootfs.take() {
-            if let Err(err) = UblkDeviceManager::global().delete_device(&device).await {
-                failures.push(format!("delete rootfs device: {err:#}"));
+            // As Firecracker does: with the block pool on, the device goes
+            // back to the pool it was leased from (deleting it under the
+            // pool breaks the next lease); without the pool this deletes it.
+            if let Err(err) = UblkDeviceManager::global().release_device(&device).await {
+                failures.push(format!("release rootfs device: {err:#}"));
                 // Keep it, and the layers under it, for the next attempt.
                 self.rootfs = Some(device);
             }
@@ -2672,7 +2679,10 @@ impl SandboxBackend for ContainerSandbox {
                 std::mem::take(&mut hot),
             )?;
             // Launches on this node restore from the dump as it is.
-            if let Err(err) = self.restores.dumps.adopt(&dump_id, &criu_dir) {
+            // Under this sandbox's share scope: only launches of the same
+            // scope may map it.
+            let kept = dumps::scoped(self.dump_scope.as_deref(), &dump_id);
+            if let Err(err) = self.restores.dumps.adopt(&kept, &criu_dir) {
                 warn!(dump = %criu_dir.display(), error = %format_args!("{err:#}"), "failed to keep the snapshot dump for launches; they will unpack it");
                 std::fs::remove_dir_all(&criu_dir)
                     .with_context(|| format!("remove {}", criu_dir.display()))?;

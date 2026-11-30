@@ -83,7 +83,10 @@ Within that, each sandbox gets:
   sandbox writes as root is stored as uid 0, so images, layers and volumes
   are the same with or without it. Restores keep the mode of their dump and
   map it onto the new sandbox's own range, which takes the patched CRIU's
-  `userns-base` (`images/criu`).
+  `userns-base` (`images/criu`). Without a user namespace, CRIU sets a
+  restored container's time-namespace offsets itself, which takes
+  `CAP_SYS_TIME`: a server in a container without it (an unprivileged dev
+  container) cannot restore, while restores into a user namespace can.
 - With `container.apparmor_profile = "aenv-container"`: the AppArmor profile
   in `config/apparmor`, after Docker's, which denies mounts and writes to
   `/proc` and `/sys` outside the sandbox's own entries. Load it on the host
