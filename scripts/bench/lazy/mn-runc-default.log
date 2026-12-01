@@ -1,0 +1,99 @@
+Looks good.
+PASS  the patched CRIU shares pages
+PASS  chain: create the source on node a (HTTP 201)
+PASS  chain: the source holds the pattern
+PASS  chain: snapshot S1 on node a (HTTP 201, repository +414 MiB)
+PASS  chain: launch L of S1 (HTTP 201)
+PASS  chain: L reads the pattern
+PASS  chain: L writes 1%
+PASS  chain: snapshot S2 on node a (HTTP 201, repository +6 MiB)
+PASS  chain: L writes 1% again
+PASS  chain: snapshot S3 on node a (HTTP 201, repository +4 MiB)
+PASS  chain: S3 stores one new layer (1)
+PASS  chain: S3 records L's hot set (64880 pages)
+PASS  chain: an unknown dumpLayout is refused (HTTP 400)
+PASS  chain: node b launches S3 (HTTP 201, unpacked 269 MiB, fetched 0 MiB by ready)
+PASS  chain: node b's S3 reads L's writes
+PASS  chain: node b launches S2 (HTTP 201, unpacked 0 MiB, fetched 0 MiB by ready)
+PASS  chain: node b's S2 reads L's writes
+PASS  chain: S2 unpacks nothing after S3 on node b (0 MiB)
+PASS  chain: K writes 10%
+PASS  chain: snapshot S4 on node b (HTTP 201, repository +29 MiB)
+PASS  chain: S4 on node b stores one new layer (1)
+PASS  chain: pause node b's S2 launch (HTTP 204)
+PASS  chain: resume it after a restart (HTTP 201)
+PASS  chain: the resumed one reads L's writes
+PASS  chain: MADV_DONTNEED on node b's mapped memory is refused (refused 22)
+PASS  chain: node a launches S4 (HTTP 201, unpacked 298 MiB, fetched 0 MiB by ready)
+PASS  chain: node a's S4 reads K's writes
+PASS  chain: no runtime containers left
+PASS  chain: no sandbox mounts left
+PASS  lazy: create the source on node a (HTTP 201)
+PASS  lazy: the source holds the pattern
+PASS  lazy: snapshot S1 on node a (HTTP 201, repository +414 MiB)
+PASS  lazy: launch L of S1 (HTTP 201)
+PASS  lazy: L reads the pattern
+PASS  lazy: L writes 1%
+PASS  lazy: snapshot S2 on node a (HTTP 201, repository +6 MiB)
+PASS  lazy: L writes 1% again
+PASS  lazy: snapshot S3 on node a (HTTP 201, repository +4 MiB)
+PASS  lazy: S3 stores one new layer (1)
+PASS  lazy: S3 records L's hot set (64880 pages)
+PASS  lazy: an unknown dumpLayout is refused (HTTP 400)
+PASS  lazy: node b launches S3 (HTTP 201, unpacked 0 MiB, fetched 65 MiB by ready)
+PASS  lazy: node b's S3 reads L's writes
+PASS  lazy: node b launches S2 (HTTP 201, unpacked 0 MiB, fetched 0 MiB by ready)
+PASS  lazy: node b's S2 reads L's writes
+PASS  lazy: node b had S3 ready after fetching under a quarter of its chain (65 MiB)
+PASS  lazy: S2 fetches nothing more on node b (0 MiB)
+PASS  lazy: node b fetched levels lazily (4 levels whole)
+PASS  lazy: K writes 10%
+PASS  lazy: snapshot S4 on node b (HTTP 201, repository +30 MiB)
+PASS  lazy: S4 on node b stores one new layer (1)
+PASS  lazy: pause node b's S2 launch (HTTP 204)
+PASS  lazy: resume it after a restart (HTTP 201)
+PASS  lazy: the resumed one reads L's writes
+PASS  lazy: MADV_DONTNEED on node b's mapped memory is refused (refused 22)
+PASS  lazy: node a launches S4 (HTTP 201, unpacked 0 MiB, fetched 298 MiB by ready)
+PASS  lazy: node a's S4 reads K's writes
+PASS  lazy: no runtime containers left
+PASS  lazy: no sandbox mounts left
+PASS  self-contained: create the source on node a (HTTP 201)
+PASS  self-contained: the source holds the pattern
+PASS  self-contained: snapshot S1 on node a (HTTP 201, repository +414 MiB)
+PASS  self-contained: launch L of S1 (HTTP 201)
+PASS  self-contained: L reads the pattern
+PASS  self-contained: L writes 1%
+PASS  self-contained: snapshot S2 on node a (HTTP 201, repository +265 MiB)
+PASS  self-contained: L writes 1% again
+PASS  self-contained: snapshot S3 on node a (HTTP 201, repository +269 MiB)
+PASS  self-contained: node b launches S3 (HTTP 201, unpacked 269 MiB, fetched 0 MiB by ready)
+PASS  self-contained: node b's S3 reads L's writes
+PASS  self-contained: node b launches S2 (HTTP 201, unpacked 265 MiB, fetched 0 MiB by ready)
+PASS  self-contained: node b's S2 reads L's writes
+PASS  self-contained: K writes 10%
+PASS  self-contained: snapshot S4 on node b (HTTP 201, repository +298 MiB)
+PASS  self-contained: pause node b's S2 launch (HTTP 204)
+PASS  self-contained: resume it after a restart (HTTP 201)
+PASS  self-contained: the resumed one reads L's writes
+PASS  self-contained: MADV_DONTNEED on node b's mapped memory is refused (refused 22)
+PASS  self-contained: node a launches S4 (HTTP 201, unpacked 298 MiB, fetched 0 MiB by ready)
+PASS  self-contained: node a's S4 reads K's writes
+PASS  self-contained: no runtime containers left
+PASS  self-contained: no sandbox mounts left
+PASS  no ublk block devices left (2 before, 2 after)
+PASS  chain: S2 grows the repository by under a quarter of S1 (6 of 414 MiB)
+PASS  chain: S3 grows the repository by under a quarter of S1 (4 of 414 MiB)
+PASS  chain: S4 grows the repository by under a quarter of S1 (29 of 414 MiB)
+
+MiB of repository growth per snapshot, and of dumps unpacked / fetched before ready per launch (MIB=256, runc; lazy with 20 ms per ranged read):
+  layout                S1       S2       S3       S4 |         B:S3         B:S2         A:S4
+  chain                414        6        4       29 |        269/0          0/0        298/0
+  lazy                 414        6        4       30 |         0/65          0/0        0/298
+  self-contained       414      265      269      298 |        269/0        265/0        298/0
+Seconds per snapshot request and per launch:
+  chain: snapshot S1 1.653681 S2 0.480695 S3 0.494429 S4 0.720360; launch B:S3 0.742217 B:S2 0.432199 A:S4 1.171224
+  lazy: snapshot S1 1.741532 S2 0.575731 S3 0.544904 S4 0.811530; launch B:S3 1.128103 B:S2 0.441322 A:S4 6.861031
+  self-contained: snapshot S1 1.222311 S2 0.846870 S3 0.879275 S4 0.986500; launch B:S3 0.751032 B:S2 0.949204 A:S4 1.039201
+
+multinode chain: all checks passed
