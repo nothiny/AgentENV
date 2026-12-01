@@ -210,10 +210,24 @@ pub struct ContainerConfig {
     /// mapped from the dump; smaller ones are copied. 0 maps any.
     #[config(default = 0u64)]
     pub shared_pages_min_vma_mb: u64,
+    /// With `shared_pages` and a `criu_path` built with images/criu's patch
+    /// 0005: once a sandbox maps a dump chain this many levels deep (or two
+    /// or more that take twice the space of the oldest), the node merges the chain into one dump in the background, and the
+    /// sandbox's later dumps build on that one. 0 never merges; a chain
+    /// that still reaches 8 levels makes the next dump a full one.
+    #[config(default = 4usize)]
+    pub dump_flatten_depth: usize,
     /// A CRIU to checkpoint and restore with instead of the one on `PATH`,
     /// e.g. one built with images/criu's patches.
     #[config(env = "AENV_CONTAINER_CRIU_PATH", parse_env = parse_required_path)]
     pub criu_path: Option<PathBuf>,
+    /// How CRIU locks a sandbox's network while dumping it, with a
+    /// `criu_path` built with images/criu's patches: `skip` takes no lock
+    /// (restores close saved TCP connections anyway, and the iptables lock
+    /// and unlock cost about 120 ms per dump and again per restore);
+    /// `iptables` is CRIU's own default. Any other CRIU uses `iptables`.
+    #[config(default = "skip")]
+    pub criu_network_lock: CriuNetworkLock,
     /// Runs each new sandbox in its own user namespace: its root is an
     /// unprivileged host id from a range no other sandbox on the node
     /// holds. runc only. Restores keep the mode their dump was taken in;
@@ -286,6 +300,17 @@ pub enum SnapshotDumpLayout {
     SelfContained,
     /// A layer per chain level, shared with the snapshots that have it.
     Chain,
+}
+
+/// How CRIU locks a container's network while dumping it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CriuNetworkLock {
+    /// No lock: `network-lock skip`.
+    #[default]
+    Skip,
+    /// CRIU's iptables lock.
+    Iptables,
 }
 
 /// What `madvise(MADV_DONTNEED)` does on memory mapped from a dump.
@@ -1993,6 +2018,8 @@ mod tests {
             SharedPagesDiscard::Fail
         );
         assert_eq!(config.container.shared_pages_min_vma_mb, 0);
+        assert_eq!(config.container.criu_network_lock, CriuNetworkLock::Skip);
+        assert_eq!(config.container.dump_flatten_depth, 4);
         config.validate_enabled_backends().unwrap();
         config.container.restore_concurrency = 0;
         let err = config.validate_enabled_backends().unwrap_err();

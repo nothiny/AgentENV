@@ -69,6 +69,9 @@ pub(super) struct DumpCache {
     entries: Mutex<HashMap<String, Arc<Entry>>>,
     /// Levels fetched as they are read, once a launch needs one.
     lazy: Mutex<Option<Arc<super::lazy::LazyStore>>>,
+    /// Held by the chain merge in progress ([`DumpCache::flatten`]): they
+    /// read and write a whole memory each, so they go one at a time.
+    merge_turn: Mutex<()>,
 }
 
 struct Entry {
@@ -119,6 +122,27 @@ impl DumpLease {
             .map_or(0, |levels| levels.iter().map(|level| level.fetched()).sum())
     }
 
+    /// Another lease on the same dump.
+    pub(super) fn hold(&self) -> DumpLease {
+        self.entry.usage.lock().unwrap().holders += 1;
+        DumpLease {
+            cache: Arc::clone(&self.cache),
+            entry: Arc::clone(&self.entry),
+            path: self.path.clone(),
+            source: self.source,
+            lazy_base: self.lazy_base,
+        }
+    }
+
+    /// Whether some level of its chain is fetched as it is read: merging
+    /// such a chain would fetch all of it.
+    pub(super) fn has_lazy_levels(&self) -> bool {
+        self.entry
+            .pins
+            .get()
+            .is_some_and(|levels| !levels.is_empty())
+    }
+
     /// Counts its lazily fetched bytes from now.
     fn counted_from_now(mut self) -> Self {
         self.lazy_base = self.lazy_total();
@@ -153,6 +177,7 @@ impl DumpCache {
             capacity,
             entries: Mutex::new(HashMap::new()),
             lazy: Mutex::new(None),
+            merge_turn: Mutex::new(()),
         }
     }
 
@@ -560,6 +585,96 @@ impl DumpCache {
         })
     }
 
+    /// A lease on a new entry holding the dump chain at `dir` merged into
+    /// one dump by `criu merge-images` (images/criu's patch 0005): the
+    /// newest copy of every page, the top level's other images, no parent.
+    /// It keeps `dir`'s name (`share-id`), so processes stamped against
+    /// `dir` trust their soft-dirty bits against it too, and a dump built on
+    /// it holds only what they wrote since. It is a new layer: the record of
+    /// the layer `dir` was packed into is not carried over. Blocks; merges
+    /// run one at a time on the node.
+    pub(super) fn flatten(self: &Arc<Self>, criu: &Path, dir: &Path) -> Result<DumpLease> {
+        let _turn = self.merge_turn.lock().unwrap();
+        let key = format!("linked-{}", uuid::Uuid::now_v7().simple());
+        let staging = self.root.join(format!("{key}.tmp"));
+        let target = self.root.join(&key);
+        let log = self.root.join(format!("{key}.merge.log"));
+        let merged = (|| -> Result<u64> {
+            let source =
+                std::fs::canonicalize(dir).with_context(|| format!("resolve {}", dir.display()))?;
+            std::fs::create_dir_all(&self.root)
+                .with_context(|| format!("create {}", self.root.display()))?;
+            std::fs::create_dir(&staging)
+                .with_context(|| format!("create {}", staging.display()))?;
+            std::os::unix::fs::symlink(&source, staging.join(super::chain::PARENT_LINK))
+                .with_context(|| format!("link {} to {}", staging.display(), source.display()))?;
+            let output = std::process::Command::new(criu)
+                .arg("merge-images")
+                .arg("-D")
+                .arg(&staging)
+                .arg("-o")
+                .arg(&log)
+                .output()
+                .with_context(|| format!("run {} merge-images", criu.display()))?;
+            if !output.status.success() {
+                bail!(
+                    "criu merge-images ({}): {}",
+                    output.status,
+                    super::runtime::criu_errors(&log)
+                );
+            }
+            if staging.join(super::chain::PARENT_LINK).exists() {
+                bail!("criu merge-images left the parent link");
+            }
+            match std::fs::remove_file(staging.join(crate::snapshot::dump_layer::LAYER_FILE)) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err).context("drop the merged dump's layer record"),
+            }
+            ensure_share_id(&staging)?;
+            let bytes = super::snapshot::dir_bytes(&staging)?;
+            std::fs::rename(&staging, &target)
+                .with_context(|| format!("move {} to {}", staging.display(), target.display()))?;
+            Ok(bytes)
+        })();
+        if let Err(err) = std::fs::remove_file(&log) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                warn!(log = %log.display(), error = %err, "failed to remove a merge log");
+            }
+        }
+        let bytes = match merged {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                if let Err(cleanup) = remove_dir(&staging) {
+                    warn!(dump = %staging.display(), error = %format_args!("{cleanup:#}"), "failed to remove a partly merged dump");
+                }
+                return Err(err.context(format!("merge the dump chain {}", dir.display())));
+            }
+        };
+        let entry = Arc::new(Entry {
+            dump: OnceCell::new_with(Some((target.clone(), bytes))),
+            usage: Mutex::new(Usage {
+                holders: 1,
+                last_used: Instant::now(),
+            }),
+            linked: true,
+            pins: std::sync::OnceLock::new(),
+        });
+        self.entries
+            .lock()
+            .unwrap()
+            .insert(key.clone(), Arc::clone(&entry));
+        info!(dump = %dir.display(), key, bytes, "dump chain merged into the cache");
+        self.evict();
+        Ok(DumpLease {
+            cache: Arc::clone(self),
+            entry,
+            path: target,
+            source: DumpSource::Hit,
+            lazy_base: 0,
+        })
+    }
+
     /// Removes idle linked dumps, then idle dumps least recently used first
     /// until the rest fit.
     fn evict(&self) {
@@ -731,6 +846,75 @@ mod tests {
 
     fn cache(dir: &Path, capacity: u64) -> Arc<DumpCache> {
         Arc::new(DumpCache::new(dir.join("cache"), capacity))
+    }
+
+    /// A stand-in for `criu merge-images -D DIR -o LOG`: links DIR/parent's
+    /// files into DIR, writes a merged page image, removes the link; with
+    /// `fail`, writes a CRIU error to the log and exits 1.
+    fn fake_criu(dir: &Path, fail: bool) -> Result<PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(if fail { "criu-fail" } else { "criu" });
+        let body = if fail {
+            "echo '(00.000001) Error (criu/cr-merge.c:1): merge-images: boom' > \"$5\"; exit 1"
+        } else {
+            "for f in \"$3\"/parent/*; do [ -f \"$f\" ] && ln \"$f\" \"$3\"/; done; \
+             rm \"$3\"/pages-*.img; echo merged > \"$3\"/pages-1.img; rm \"$3\"/parent"
+        };
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n"))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+        Ok(path)
+    }
+
+    #[test]
+    fn flatten_keeps_the_name_and_drops_the_layer_record() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cache = cache(temp.path(), u64::MAX);
+        let top = temp.path().join("top");
+        std::fs::create_dir_all(&top)?;
+        std::fs::write(top.join("pages-1.img"), "top")?;
+        std::fs::write(top.join("pstree.img"), "tree")?;
+        std::fs::write(top.join(SHARE_ID), "abc\n")?;
+        std::fs::write(top.join(crate::snapshot::dump_layer::LAYER_FILE), "{}")?;
+
+        let lease = cache.flatten(&fake_criu(temp.path(), false)?, &top)?;
+        let merged = lease.path();
+        assert_eq!(
+            std::fs::read_to_string(merged.join("pages-1.img"))?,
+            "merged\n"
+        );
+        assert_eq!(std::fs::read_to_string(merged.join("pstree.img"))?, "tree");
+        assert_eq!(std::fs::read_to_string(merged.join(SHARE_ID))?, "abc\n");
+        assert!(!merged
+            .join(crate::snapshot::dump_layer::LAYER_FILE)
+            .exists());
+        assert!(!merged.join(super::super::chain::PARENT_LINK).exists());
+        // The source is untouched.
+        assert_eq!(std::fs::read_to_string(top.join("pages-1.img"))?, "top");
+        assert!(top.join(crate::snapshot::dump_layer::LAYER_FILE).exists());
+        // The merged entry goes with its lease.
+        let path = merged.to_path_buf();
+        drop(lease);
+        assert!(!path.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_flatten_leaves_nothing_and_says_why() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cache = cache(temp.path(), u64::MAX);
+        let top = temp.path().join("top");
+        std::fs::create_dir_all(&top)?;
+        std::fs::write(top.join("pages-1.img"), "top")?;
+        let Err(err) = cache.flatten(&fake_criu(temp.path(), true)?, &top) else {
+            panic!("the merge succeeded");
+        };
+        assert!(format!("{err:#}").contains("boom"), "{err:#}");
+        let left: Vec<_> = std::fs::read_dir(temp.path().join("cache"))?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect::<std::io::Result<_>>()?;
+        assert!(left.is_empty(), "{left:?}");
+        assert!(cache.cached().is_empty());
+        Ok(())
     }
 
     #[tokio::test]

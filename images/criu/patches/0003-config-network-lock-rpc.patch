@@ -1,0 +1,47 @@
+config: do not read argv when options come from a config file over RPC
+
+In RPC mode (criu swrk, as runc and crun drive CRIU) parse_options() runs
+on a config file with argc = 0 and argv = NULL. With network-lock in that
+file, the check that warns it is ignored on restore read argv[optind] and
+crashed every dump and restore. Only look at argv when there is one.
+
+`criu check --feature network_lock_rpc_config` succeeds on a CRIU with
+this fix, so a caller can tell before it writes network-lock into a config.
+
+--- a/criu/config.c
++++ b/criu/config.c
+@@ -1075,7 +1075,7 @@
+ 		}
+ 	}
+ 
+-	if (has_network_lock_opt && !strcmp(argv[optind], "restore")) {
++	if (has_network_lock_opt && argv && optind < argc && !strcmp(argv[optind], "restore")) {
+ 		pr_warn("--network-lock will be ignored in restore command\n");
+ 		pr_info("Network lock method from dump will be used in restore\n");
+ 	}
+--- a/criu/cr-check.c
++++ b/criu/cr-check.c
+@@ -1783,6 +1783,15 @@
+ 	int (*func)(void);
+ };
+ 
++/*
++ * Not a kernel feature: tells callers this CRIU reads network-lock from a
++ * config file over RPC without crashing (images/criu patch 0003).
++ */
++static int check_network_lock_rpc_config(void)
++{
++	return 0;
++}
++
+ static struct feature_list feature_list[] = {
+ 	{ "mnt_id", check_mnt_id },
+ 	{ "mem_dirty_track", check_mem_dirty_track },
+@@ -1826,6 +1835,7 @@
+ 	{ "ipv6_freebind", check_ipv6_freebind },
+ 	{ "pagemap_scan", check_pagemap_scan },
+ 	{ "overlayfs_maps", check_overlayfs_maps },
++	{ "network_lock_rpc_config", check_network_lock_rpc_config },
+ 	{ NULL, NULL },
+ };
+ 

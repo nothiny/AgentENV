@@ -1,0 +1,394 @@
+share-pages: map from the chain root and read only later pages over it
+
+A dump chain built by many pauses that each write a few pages ends up with
+a dirty page every few dozen pages. Mapping only runs one image holds then
+splits nearly every run below SHARE_RUN_MIN_PAGES, so a resume read most of
+its memory, and resume time grew with each pause.
+
+Before the pages of a VMA are read, map from the chain root image every
+range of at least SHARE_RUN_MIN_PAGES the root holds within what the top
+pagemap covers, then read over it only the pages a later dump holds (they
+are copied on write). What a resume copies is then what the chain wrote.
+Ranges the root does not hold are mapped from the one image that holds
+them, as before, or read. The root page_read is moved back after mapping.
+
+A root on FUSE (a lazily fetched level) is not mapped this way: the copy
+on write of each page read over it would fetch the page it replaces.
+
+--- a/criu/include/pagemap.h
++++ b/criu/include/pagemap.h
+@@ -114,6 +114,34 @@
+  * Does not move the page read, though it may seek its parent forward.
+  */
+ int page_read_file_range(struct page_read *pr, unsigned long vaddr, unsigned long nr, int *fd, off_t *off);
++unsigned long page_read_file_extent(struct page_read *pr, unsigned long vaddr, unsigned long nr, int *fd, off_t *off,
++				    struct page_read **src);
++struct page_read *page_read_root(struct page_read *pr);
++unsigned long page_read_root_extent(struct page_read *pr, unsigned long vaddr, unsigned long nr, int *fd, off_t *off);
++
++/* Where a page_read is, to look ahead and come back. */
++struct page_read_pos {
++	PagemapEntry *pe;
++	unsigned long cvaddr;
++	off_t pi_off;
++	int curr_pme;
++};
++
++static inline void page_read_save(struct page_read *pr, struct page_read_pos *pos)
++{
++	pos->pe = pr->pe;
++	pos->cvaddr = pr->cvaddr;
++	pos->pi_off = pr->pi_off;
++	pos->curr_pme = pr->curr_pme;
++}
++
++static inline void page_read_restore(struct page_read *pr, const struct page_read_pos *pos)
++{
++	pr->pe = pos->pe;
++	pr->cvaddr = pos->cvaddr;
++	pr->pi_off = pos->pi_off;
++	pr->curr_pme = pos->curr_pme;
++}
+ int pagemap_render_iovec(struct list_head *from, struct task_restore_args *ta);
+ 
+ /*
+--- a/criu/mem.c
++++ b/criu/mem.c
+@@ -1487,16 +1487,13 @@
+  * for the restorer, which moves the VMA piece by piece. Returns whether it
+  * did; the caller reads the pages otherwise.
+  */
+-static bool share_premapped_run(struct pstree_item *t, struct vma_area *vma, struct page_read *pr,
+-				unsigned long va, unsigned long nr, void *p)
++static bool share_map_range(struct pstree_item *t, struct vma_area *vma, unsigned long va, unsigned long nr,
++			    void *p, int fd, off_t foff)
+ {
+ 	struct share_run_item *item;
+-	off_t foff;
+ 	void *m;
+-	int fd;
+ 
+-	if (nr < SHARE_RUN_MIN_PAGES || page_read_file_range(pr, va, nr, &fd, &foff) <= 0 ||
+-	    (foff & (PAGE_SIZE - 1)))
++	if (nr < SHARE_RUN_MIN_PAGES || (foff & (PAGE_SIZE - 1)))
+ 		return false;
+ 
+ 	item = xmalloc(sizeof(*item));
+@@ -1521,6 +1518,179 @@
+ 	return true;
+ }
+ 
++#include <sys/vfs.h>
++#ifndef FUSE_SUPER_MAGIC
++#define FUSE_SUPER_MAGIC 0x65735546
++#endif
++
++struct share_counts {
++	unsigned int mapped;   /* mapped from an image */
++	unsigned int overlaid; /* read over pages mapped from the root */
++	unsigned int read;     /* read where nothing was mapped */
++};
++
++/* The ranges of one VMA mapped from the chain's root, in address order. */
++struct share_base {
++	struct vma_area *vma;
++	unsigned long *start, *end;
++	int nr, size, cur;
++};
++
++static int share_base_add(struct share_base *b, unsigned long start, unsigned long end)
++{
++	if (b->nr == b->size) {
++		int size = b->size ? b->size * 2 : 64;
++		unsigned long *s = xrealloc(b->start, size * sizeof(*s));
++
++		if (!s)
++			return -1;
++		b->start = s;
++		s = xrealloc(b->end, size * sizeof(*s));
++		if (!s)
++			return -1;
++		b->end = s;
++		b->size = size;
++	}
++	b->start[b->nr] = start;
++	b->end[b->nr] = end;
++	b->nr++;
++	return 0;
++}
++
++/*
++ * Whether the root's pages image is a lazily fetched file (the server's FUSE
++ * mount): writing a page over one mapped from it first reads the page it
++ * replaces, which fetches it, one page at a time. There only ranges one image
++ * holds are mapped, as without a root mapping.
++ */
++static bool share_root_lazy(struct page_read *root)
++{
++	struct statfs st;
++
++	if (!root->pi || fstatfs(img_raw_fd(root->pi), &st))
++		return true;
++	return st.f_type == FUSE_SUPER_MAGIC;
++}
++
++/*
++ * Maps into vma, MAP_PRIVATE from the image of pr's chain root, each range
++ * of at least SHARE_RUN_MIN_PAGES the root holds as one range within what
++ * pr's pagemap covers of vma from va on, whichever dump of the chain holds
++ * the newest copy of its pages, and records them in b.
++ * share_premapped_pages() then reads over them only the pages a later dump
++ * holds. Pages written a few at a time across many dumps thus cost what was
++ * written: mapping only ranges one image holds would split nearly every run
++ * below the threshold and read it. Ranges pr's pagemap does not cover stay
++ * as they are (zeros).
++ */
++static int share_map_root(struct pstree_item *t, struct vma_area *vma, struct page_read *pr, unsigned long va,
++			  struct share_base *b, struct share_counts *c)
++{
++	struct page_read *root = page_read_root(pr);
++	struct page_read_pos pos;
++	int i, ret = 0;
++
++	b->vma = vma;
++	b->nr = b->cur = 0;
++	if (root == pr || share_root_lazy(root))
++		return 0;
++
++	page_read_save(root, &pos);
++	for (i = pr->curr_pme; i < pr->nr_pmes;) {
++		PagemapEntry *e = pr->pmes[i];
++		unsigned long cs = e->vaddr, ce;
++
++		if (cs >= vma->e->end)
++			break;
++		/* A stretch of consecutive entries, present here or in the parent. */
++		ce = cs + pagemap_len(e);
++		for (i++; i < pr->nr_pmes && pr->pmes[i]->vaddr == ce; i++)
++			ce += pagemap_len(pr->pmes[i]);
++		cs = max(cs, va);
++		ce = min_t(unsigned long, ce, vma->e->end);
++
++		while (cs < ce) {
++			unsigned long n;
++			off_t foff;
++			int fd;
++
++			n = page_read_root_extent(pr, cs, (ce - cs) / PAGE_SIZE, &fd, &foff);
++			if (n >= SHARE_RUN_MIN_PAGES) {
++				void *p = decode_pointer(vma->premmaped_addr + (cs - vma->e->start));
++
++				if (share_map_range(t, vma, cs, n, p, fd, foff)) {
++					if (share_base_add(b, cs, cs + n * PAGE_SIZE)) {
++						ret = -1;
++						goto out;
++					}
++					c->mapped += n;
++				}
++			} else if (!n) {
++				/* The root lacks cs: on to its next entry. */
++				if (root->pe && root->pe->vaddr > cs)
++					n = (min_t(unsigned long, root->pe->vaddr, ce) - cs) / PAGE_SIZE;
++				else
++					n = (ce - cs) / PAGE_SIZE;
++			}
++			cs += n * PAGE_SIZE;
++		}
++	}
++out:
++	page_read_restore(root, &pos);
++	return ret;
++}
++
++/*
++ * Restores the nr pages at va, at p in the premapped VMA, all of them in the
++ * current pagemap entry of pr, around the ranges share_map_root() mapped
++ * from the chain's root: there it reads only pages a later dump holds (each
++ * copied on write); elsewhere it maps a range one image holds, or reads.
++ */
++static int share_premapped_pages(struct pstree_item *t, struct vma_area *vma, struct page_read *pr,
++				 unsigned long va, unsigned long nr, char *p, struct share_base *b,
++				 struct share_counts *c)
++{
++	struct page_read *root = page_read_root(pr);
++
++	while (nr) {
++		struct page_read *src = NULL;
++		unsigned long n, lim = nr;
++		bool in_base;
++		off_t foff = 0;
++		int fd = -1, ret;
++
++		while (b->cur < b->nr && b->end[b->cur] <= va)
++			b->cur++;
++		in_base = b->cur < b->nr && b->start[b->cur] <= va;
++		if (in_base)
++			lim = min(lim, (b->end[b->cur] - va) / PAGE_SIZE);
++		else if (b->cur < b->nr)
++			lim = min(lim, (b->start[b->cur] - va) / PAGE_SIZE);
++
++		n = page_read_file_extent(pr, va, lim, &fd, &foff, &src);
++		if (in_base && n && src == root) {
++			pr->skip_pages(pr, n * PAGE_SIZE);
++		} else if (!in_base && share_map_range(t, vma, va, n, p, fd, foff)) {
++			pr->skip_pages(pr, n * PAGE_SIZE);
++			c->mapped += n;
++		} else {
++			if (!n)
++				n = lim;
++			ret = pr->read_pages(pr, va, n, p, PR_ASYNC);
++			if (ret < 0)
++				return ret;
++			if (in_base)
++				c->overlaid += n;
++			else
++				c->read += n;
++		}
++		va += n * PAGE_SIZE;
++		p += n * PAGE_SIZE;
++		nr -= n;
++	}
++	return 0;
++}
++
+ static int restore_priv_vma_content(struct pstree_item *t, struct page_read *pr)
+ {
+ 	struct vma_area *vma;
+@@ -1534,7 +1704,8 @@
+ 	unsigned int nr_compared = 0;
+ 	unsigned int nr_enqueued = 0;
+ 	unsigned int nr_lazy = 0;
+-	unsigned int nr_mapped = 0;
++	struct share_counts share = {};
++	struct share_base base = {};
+ 	unsigned long va;
+ 
+ 	vma = list_first_entry(vmas, struct vma_area, list);
+@@ -1653,10 +1824,18 @@
+ 
+ 				nr = min_t(int, nr_pages - i, (vma->e->end - va) / PAGE_SIZE);
+ 
+-				if (can_share_premapped(t, vma) && share_premapped_run(t, vma, pr, va, nr, p)) {
+-					pr->skip_pages(pr, nr * PAGE_SIZE);
++				if (can_share_premapped(t, vma)) {
++					unsigned int copied = share.overlaid + share.read;
++
++					if (base.vma != vma && share_map_root(t, vma, pr, va, &base, &share)) {
++						ret = -1;
++						goto err_read;
++					}
++					ret = share_premapped_pages(t, vma, pr, va, nr, p, &base, &share);
++					if (ret < 0)
++						goto err_read;
+ 					va += nr * PAGE_SIZE;
+-					nr_mapped += nr;
++					nr_restored += share.overlaid + share.read - copied;
+ 					i += nr - 1;
+ 					bitmap_set(vma->page_bitmap, off + 1, nr - 1);
+ 					continue;
+@@ -1676,6 +1855,8 @@
+ 	}
+ 
+ err_read:
++	xfree(base.start);
++	xfree(base.end);
+ 	if (pr->sync(pr))
+ 		return -1;
+ 
+@@ -1718,7 +1899,9 @@
+ 	pr_info("nr_dropped_pages:  %d\n", nr_dropped);
+ 	pr_info("nr_enqueued:       %d\n", nr_enqueued);
+ 	pr_info("nr_lazy:           %d\n", nr_lazy);
+-	pr_info("nr_mapped:         %d\n", nr_mapped);
++	pr_info("nr_mapped:         %u\n", share.mapped);
++	pr_info("nr_overlaid:       %u\n", share.overlaid);
++	pr_info("nr_share_read:     %u\n", share.read);
+ 
+ 	return 0;
+ 
+--- a/criu/pagemap.c
++++ b/criu/pagemap.c
+@@ -233,6 +233,83 @@
+ 
+ static int maybe_read_page_local(struct page_read *pr, unsigned long vaddr, int nr, void *buf, unsigned flags);
+ 
++/*
++ * How many of the nr pages at vaddr, counted from the first, are one
++ * contiguous range of one local pages image, following the parent chain to
++ * the newest copy of each page; 0 when the first page is not in one. Sets
++ * *fd and *off to that range and, with src, *src to the page_read whose
++ * image it is. Moves parent page_reads forward only, as reading does.
++ */
++unsigned long page_read_file_extent(struct page_read *pr, unsigned long vaddr, unsigned long nr, int *fd, off_t *off,
++				    struct page_read **src)
++{
++	PagemapEntry *pe = pr->pe;
++	unsigned long next = vaddr, end = vaddr + nr * PAGE_SIZE;
++	bool parent;
++	int i;
++
++	if (!nr || !pe || vaddr < pe->vaddr || vaddr < pr->cvaddr || vaddr >= pe->vaddr + pagemap_len(pe))
++		return 0;
++
++	parent = pagemap_in_parent(pe);
++	for (i = pr->curr_pme; i < pr->nr_pmes && next < end; i++) {
++		PagemapEntry *e = pr->pmes[i];
++
++		if (e->vaddr > next || e->vaddr + pagemap_len(e) <= next)
++			break;
++		if (pagemap_in_parent(e) != parent)
++			break;
++		if (!parent && (!pagemap_present(e) || (opts.lazy_pages && pagemap_lazy(e))))
++			break;
++		next = e->vaddr + pagemap_len(e);
++	}
++	if (next > end)
++		next = end;
++	if (next <= vaddr)
++		return 0;
++	nr = (next - vaddr) / PAGE_SIZE;
++
++	if (parent) {
++		struct page_read *ppr = pr->parent;
++
++		if (!ppr || ppr->seek_pagemap(ppr, vaddr) <= 0)
++			return 0;
++		return page_read_file_extent(ppr, vaddr, nr, fd, off, src);
++	}
++
++	if (pr->maybe_read_page != maybe_read_page_local)
++		return 0;
++
++	*fd = img_raw_fd(pr->pi);
++	*off = pr->pi_off + (vaddr - pr->cvaddr);
++	if (src)
++		*src = pr;
++	return nr;
++}
++
++/* The oldest dump of pr's chain: the one with every page it had. */
++struct page_read *page_read_root(struct page_read *pr)
++{
++	while (pr->parent)
++		pr = pr->parent;
++	return pr;
++}
++
++/*
++ * Like page_read_file_extent(), but in the chain's root image whatever
++ * later dumps hold: how many of the nr pages at vaddr the root has as one
++ * contiguous range. 0 for a page_read without a parent. Moves the root
++ * forward; a caller that looks ahead saves and restores its position.
++ */
++unsigned long page_read_root_extent(struct page_read *pr, unsigned long vaddr, unsigned long nr, int *fd, off_t *off)
++{
++	struct page_read *root = page_read_root(pr);
++
++	if (root == pr || root->seek_pagemap(root, vaddr) <= 0)
++		return 0;
++	return page_read_file_extent(root, vaddr, nr, fd, off, NULL);
++}
++
+ int page_read_file_range(struct page_read *pr, unsigned long vaddr, unsigned long nr, int *fd, off_t *off)
+ {
+ 	PagemapEntry *pe = pr->pe;

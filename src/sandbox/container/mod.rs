@@ -60,6 +60,7 @@ mod userns;
 use std::any::Any;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -112,6 +113,9 @@ const STOP_IO_GRACE: Duration = Duration::from_secs(60);
 const STOP_IO_POLL: Duration = Duration::from_millis(200);
 /// How often a resume checks whether CRIU has finished restoring.
 const RESTORE_POLL: Duration = Duration::from_millis(10);
+/// How long a capture waits for the merge of the sandbox's dump chain
+/// started at its restore (see `ContainerSandbox::start_flatten`).
+const FLATTEN_WAIT: Duration = Duration::from_secs(3);
 /// Where a dump keeps the pre-dump it builds on, relative to its own
 /// directory (CRIU links it as `parent`).
 const PRE_DUMP_DIR: &str = "pre";
@@ -202,6 +206,18 @@ impl ContainerSandboxFactory {
                 false
             };
         crate::types::set_container_shared_pages(shared_pages);
+        let network_lock_skip = config.container.criu_network_lock
+            == crate::cfg::CriuNetworkLock::Skip
+            && custom_criu
+            && network_lock_skip_support(&criu);
+        NETWORK_LOCK_SKIP.store(network_lock_skip, Ordering::Relaxed);
+        let merge = shared_pages
+            && config.container.dump_flatten_depth > 0
+            && criu_feature(&criu, "merge_images");
+        if shared_pages && config.container.dump_flatten_depth > 0 && !merge {
+            warn!(criu = %criu.display(), "this CRIU lacks images/criu's patch 0005; long dump chains are not merged");
+        }
+        *MERGE_CRIU.lock().unwrap() = merge.then(|| criu.clone());
         if shared_pages
             && config.container.shared_pages_discard == crate::cfg::SharedPagesDiscard::Reread
         {
@@ -310,6 +326,37 @@ fn pause_support(runtime: &str, criu: &Path) -> std::result::Result<(), String> 
         }
     }
     Ok(())
+}
+
+/// Whether this node's container dumps skip CRIU's network lock, set once
+/// at startup (see [`bundle::CRIU_CONFIG`]).
+static NETWORK_LOCK_SKIP: AtomicBool = AtomicBool::new(false);
+
+/// The CRIU that merges long dump chains (`criu merge-images`, images/criu's
+/// patch 0005), when this node has one; set at startup.
+static MERGE_CRIU: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Whether `criu check --feature FEATURE` passes for the CRIU at `criu`.
+fn criu_feature(criu: &Path, feature: &str) -> bool {
+    std::process::Command::new(criu)
+        .args(["check", "--feature", feature])
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+/// Whether the CRIU at `criu` reads `network-lock` from a config file over
+/// RPC (images/criu's patch 0003). Logs which.
+fn network_lock_skip_support(criu: &Path) -> bool {
+    if criu_feature(criu, "network_lock_rpc_config") {
+        info!(criu = %criu.display(), "container dumps skip CRIU's network lock");
+        true
+    } else {
+        warn!(
+            criu = %criu.display(),
+            "this CRIU lacks images/criu's patch 0003 (or cannot run); container dumps lock the network"
+        );
+        false
+    }
 }
 
 /// Whether the CRIU at `criu` maps restored pages copy-on-write
@@ -802,6 +849,16 @@ pub struct ContainerSandbox {
     /// has the permit; a sandbox with shared pages holds the dump it maps
     /// for its whole life.
     dump_lease: Mutex<Option<DumpLease>>,
+    /// The dump chain of `dump_lease` merged into one dump, once a
+    /// background merge has written it ([`Self::start_flatten`]): later dumps
+    /// build on it instead. `dump_lease` stays, as the processes map its
+    /// files.
+    flat_parent: Arc<Mutex<Option<DumpLease>>>,
+    /// Counts changes of the dump later dumps build on; a merge started
+    /// before one is not used.
+    lease_generation: Arc<AtomicU64>,
+    /// Becomes true when the merge `start_flatten` started ends.
+    flat_pending: Mutex<Option<watch::Receiver<bool>>>,
     timings: Mutex<StartTimings>,
     /// Its memory maps its dump's pages copy-on-write from the node's dump
     /// cache: it holds that dump for its whole life, and its own dumps name
@@ -970,6 +1027,9 @@ impl ContainerSandbox {
             restores,
             restore_permit: Mutex::new(None),
             dump_lease: Mutex::new(None),
+            flat_parent: Arc::new(Mutex::new(None)),
+            lease_generation: Arc::new(AtomicU64::new(0)),
+            flat_pending: Mutex::new(None),
             timings: Mutex::new(StartTimings::default()),
             shared_pages: false,
             user_namespace: false,
@@ -1239,6 +1299,7 @@ impl ContainerSandbox {
             )));
         }
         let criu_dir = dir.join("criu");
+        self.await_flatten().await;
         let shared_parent = self
             .shared_parent(&criu_dir)
             .map_err(SandboxCaptureError::recoverable)?;
@@ -1248,13 +1309,27 @@ impl ContainerSandbox {
         };
         let parent = shared_parent.as_deref().or(pre_dump.map(|_| PRE_DUMP_DIR));
         let criu_config = self.criu_config();
+        /// How long each step of the frozen window took.
+        #[derive(Default)]
+        struct FrozenPhases {
+            pause: Option<Duration>,
+            checkpoint: Option<Duration>,
+            filesystems: Option<Duration>,
+            seal: Option<Duration>,
+            restack: Option<Duration>,
+            thaw: Option<Duration>,
+        }
+        let mut phases = FrozenPhases::default();
+        let rootfs_mount = self.work_dir.join("rootfs");
         let frozen = Instant::now();
         let mut dumped = None;
         self.runtime
             .pause(&self.container_id)
             .await
             .map_err(SandboxCaptureError::recoverable)?;
+        phases.pause = Some(frozen.elapsed());
         let sealed = async {
+            let phase = Instant::now();
             self.runtime
                 .checkpoint(
                     &self.container_id,
@@ -1266,21 +1341,30 @@ impl ContainerSandbox {
                 .await
                 .context("dump container processes")
                 .map_err(SandboxCaptureError::recoverable)?;
+            phases.checkpoint = Some(phase.elapsed());
             dumped = Some(frozen.elapsed());
             super::failpoint::fail(failpoint, None).map_err(SandboxCaptureError::recoverable)?;
+            let phase = Instant::now();
             self.freeze_volumes()
                 .map_err(SandboxCaptureError::recoverable)?;
-            let rootfs_mount = self.work_dir.join("rootfs");
             sync_filesystem(&rootfs_mount).map_err(SandboxCaptureError::recoverable)?;
             freeze(&rootfs_mount).map_err(SandboxCaptureError::recoverable)?;
-            self.frozen.push(rootfs_mount);
+            self.frozen.push(rootfs_mount.clone());
+            phases.filesystems = Some(phase.elapsed());
+            let phase = Instant::now();
             self.seal_volumes()
                 .await
                 .map_err(SandboxCaptureError::from)?;
-            self.restack_rootfs().await
+            phases.seal = Some(phase.elapsed());
+            let phase = Instant::now();
+            let restacked = self.restack_rootfs().await;
+            phases.restack = Some(phase.elapsed());
+            restacked
         }
         .await;
+        let phase = Instant::now();
         let resumed = self.thaw_paused().await;
+        phases.thaw = Some(phase.elapsed());
         let frozen = frozen.elapsed();
         let rootfs_image_config = match sealed {
             Ok(image_config) => {
@@ -1305,6 +1389,12 @@ impl ContainerSandbox {
             frozen_ms = millis(Some(frozen)),
             dump_ms = millis(dumped),
             seal_ms = millis(dumped.map(|dumped| frozen.saturating_sub(dumped))),
+            runtime_pause_ms = millis(phases.pause),
+            checkpoint_ms = millis(phases.checkpoint),
+            filesystems_ms = millis(phases.filesystems),
+            seal_volumes_ms = millis(phases.seal),
+            restack_ms = millis(phases.restack),
+            thaw_ms = millis(phases.thaw),
             "container captured for {purpose}"
         );
         Ok((criu_dir, rootfs_image_config))
@@ -2002,7 +2092,112 @@ impl ContainerSandbox {
     /// bits against that dump (see images/criu/README.md).
     fn rebase(&self, lease: DumpLease) {
         info!(container = %self.container_id, dump = %lease.path().display(), "later dumps build on this one");
+        self.drop_flat_parent();
         *self.dump_lease.lock().unwrap() = Some(lease);
+        // Its processes go on running: merge the chain they now build on.
+        self.start_flatten();
+    }
+
+    /// Forgets the merged chain, and any merge in progress.
+    fn drop_flat_parent(&self) {
+        let flat = {
+            let mut flat = self.flat_parent.lock().unwrap();
+            self.lease_generation.fetch_add(1, Ordering::SeqCst);
+            flat.take()
+        };
+        drop(flat);
+        self.flat_pending.lock().unwrap().take();
+    }
+
+    /// Waits, up to [`FLATTEN_WAIT`], for the merge of this sandbox's dump
+    /// chain started at its restore, so that the dump about to be taken
+    /// builds on the merged chain.
+    async fn await_flatten(&self) {
+        let pending = self.flat_pending.lock().unwrap().take();
+        let Some(mut done) = pending else {
+            return;
+        };
+        let waited = Instant::now();
+        let finished = tokio::time::timeout(FLATTEN_WAIT, done.wait_for(|done| *done))
+            .await
+            .is_ok();
+        match finished {
+            true => debug!(
+                container = %self.container_id,
+                waited_ms = waited.elapsed().as_millis() as u64,
+                "dump chain merge done"
+            ),
+            false => info!(
+                container = %self.container_id,
+                "dump chain merge still running; this dump builds on the chain as it is"
+            ),
+        }
+    }
+
+    /// Once the dump chain this sandbox maps is `container.dump_flatten_depth`
+    /// levels deep, merges it into one dump in the background; its later
+    /// dumps then build on that one (see [`Self::shared_parent`]), so a
+    /// restore of them reads two levels instead of a growing chain, and a
+    /// snapshot of them carries no pages the chain wrote over.
+    fn start_flatten(&self) {
+        let limit = ConfigManager::global_config().container.dump_flatten_depth;
+        let Some(criu) = MERGE_CRIU.lock().unwrap().clone() else {
+            return;
+        };
+        let (held, dir) = {
+            let lease = self.dump_lease.lock().unwrap();
+            match lease.as_ref() {
+                Some(lease) if !lease.has_lazy_levels() => {
+                    (lease.hold(), lease.path().to_path_buf())
+                }
+                _ => return,
+            }
+        };
+        if !chain::wants_merge(&dir, limit) {
+            return;
+        }
+        let depth = chain::depth(&dir);
+        let (done, pending) = watch::channel(false);
+        *self.flat_pending.lock().unwrap() = Some(pending);
+        let cache = Arc::clone(&self.restores.dumps);
+        let slot = Arc::clone(&self.flat_parent);
+        let generation = Arc::clone(&self.lease_generation);
+        let started_at = generation.load(Ordering::SeqCst);
+        let container = self.container_id.clone();
+        tokio::spawn(async move {
+            let started = Instant::now();
+            // The chain stays while it is read, whatever becomes of the sandbox.
+            let merged = tokio::task::spawn_blocking(move || {
+                let merged = cache.flatten(&criu, &dir);
+                drop(held);
+                merged
+            })
+            .await;
+            match merged {
+                Ok(Ok(lease)) => {
+                    let mut slot = slot.lock().unwrap();
+                    if generation.load(Ordering::SeqCst) == started_at {
+                        info!(
+                            container = %container,
+                            depth,
+                            dump = %lease.path().display(),
+                            elapsed_ms = started.elapsed().as_millis() as u64,
+                            "dump chain merged; later dumps build on it"
+                        );
+                        *slot = Some(lease);
+                    } else {
+                        debug!(container = %container, "dump chain merged after the sandbox moved on; dropped");
+                    }
+                }
+                Ok(Err(err)) => {
+                    warn!(container = %container, depth, error = %format_args!("{err:#}"), "failed to merge the dump chain; later dumps build on it as it is");
+                }
+                Err(err) => {
+                    warn!(container = %container, error = %err, "dump chain merge task failed");
+                }
+            }
+            done.send_replace(true);
+        });
     }
 
     /// The pages of the dump chain this sandbox's processes have read, by
@@ -2053,8 +2248,9 @@ impl ContainerSandbox {
         if !self.shared_pages {
             return Ok(None);
         }
-        let lease = self.dump_lease.lock().unwrap();
-        let Some(lease) = lease.as_ref() else {
+        let flat = self.flat_parent.lock().unwrap();
+        let mapped = self.dump_lease.lock().unwrap();
+        let Some(lease) = flat.as_ref().or(mapped.as_ref()) else {
             return Ok(None);
         };
         let depth = chain::depth(lease.path());
@@ -2144,6 +2340,7 @@ impl ContainerSandbox {
             io: bundle::IoLimits::from_config(&config.container),
             block_devices: &block_devices,
             lxcfs_root: config.container.lxcfs_root.as_deref(),
+            network_lock_skip: NETWORK_LOCK_SKIP.load(Ordering::Relaxed),
         })?;
         if self.new_identity {
             self.hand_over_access_token()?;
@@ -2170,6 +2367,9 @@ impl ContainerSandbox {
             *criu_dir = lease.path().to_path_buf();
             timings.dump = Some((phase.elapsed(), lease.source()));
             *self.dump_lease.get_mut().unwrap() = Some(lease);
+            if self.shared_pages {
+                self.start_flatten();
+            }
         } else if let Some(Restore { criu_dir, .. }) = &mut self.restore {
             if self.shared_pages {
                 // A fork's or a pause's dump: mapped from the cache, where
@@ -2179,6 +2379,8 @@ impl ContainerSandbox {
                 *criu_dir = lease.path().to_path_buf();
                 timings.dump = Some((phase.elapsed(), lease.source()));
                 *self.dump_lease.get_mut().unwrap() = Some(lease);
+                // Alongside the restore, which reads the same files.
+                self.start_flatten();
             }
         }
         let phase = Instant::now();
@@ -2365,6 +2567,7 @@ impl ContainerSandbox {
     /// Gives up this sandbox's restore permit and dump lease, if it holds
     /// them.
     fn release_restore_turn(&self) {
+        self.drop_flat_parent();
         self.dump_lease.lock().unwrap().take();
         self.restore_permit.lock().unwrap().take();
     }
@@ -2551,6 +2754,7 @@ impl SandboxBackend for ContainerSandbox {
                 self.id
             )));
         }
+        self.await_flatten().await;
         let shared_parent = self
             .shared_parent(&root.join("criu"))
             .map_err(SandboxCaptureError::recoverable)?;

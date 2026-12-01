@@ -31,6 +31,42 @@ backend passes it for every restore of a sandbox that ran in a user
 namespace (`container.user_namespace`), so each restore gets the range of
 its own network slot.
 
+`patches/0003-config-network-lock-rpc.patch` fixes a crash in CRIU 4.1.1:
+over RPC (`criu swrk`, as runc and crun run CRIU) options from a config
+file are parsed with no `argv`, and a `network-lock` line made the check
+that warns it is ignored on restore read `argv[optind]`. Every dump and
+restore then died with SIGSEGV (runc reports `read unixpacket: EOF`). It
+also adds `criu check --feature network_lock_rpc_config`, which succeeds
+on a CRIU with the fix. The container backend writes `network-lock skip`
+into every bundle's CRIU options (`container.criu_network_lock`) only when
+that check passes.
+
+`patches/0004-share-pages-map-chain-root.patch` changes how a restore maps a
+dump with parents (the premapped path below): each run the chain's root dump
+holds as one range is mapped from the root's image, and only the pages a
+later dump of the chain holds are read over it, so each is copied on write.
+Without it, a run was mapped only if one image held all of it. A sandbox
+paused many times, writing a few pages each time, has a dirty page every few
+dozen pages by the fourth pause. Nearly every run then fell below the
+mapping threshold and was read: about 75% of 1 GiB per resume, about 110 ms
+more per pause. With it, a resume copies what the chain wrote.
+A root on FUSE (a level the server fetches lazily) is not mapped that way:
+the copy-on-write of each page read over it would first fetch the page it
+replaces. There only ranges one image holds are mapped, as before.
+In `shared_pages_discard = "reread"` mode, `MADV_DONTNEED` on such a page
+reads the root's older copy back (the guard refuses it by default).
+
+`patches/0005-merge-images.patch` adds `criu merge-images -D DIR`. DIR holds
+only a `parent` link to a dump. It writes the same dump into DIR with no
+parents:
+- each pagemap has the newest copy of every page from the chain;
+- the other images, `share-id` included, are hard linked;
+- the link is removed last.
+
+`criu check --feature merge_images` tells a CRIU that has it. The container
+backend uses it to merge a running sandbox's chain in the background
+(`container.dump_flatten_depth`).
+
 ## What it maps
 
 Runs shorter than 64 pages, `MAP_GROWSDOWN`, hugetlb, AIO-ring and shadow-stack VMAs are always read.

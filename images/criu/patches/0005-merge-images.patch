@@ -1,0 +1,339 @@
+merge-images: write a dump chain as one dump
+
+criu merge-images -D DIR, with DIR holding only a parent link to a dump,
+writes into DIR the same dump without parents: each pagemap with the
+newest copy of every page from the chain, and the other images hard
+linked. A long chain of incremental dumps can then be replaced by one
+level while the processes restored from it keep running, without a new
+dump. criu check --feature merge_images tells a CRIU that has it.
+
+A dump with --share-images-root on a merged parent: a trusted task page
+that is not soft-dirty is unchanged since the stamp whichever image it
+maps, so it is a hole if the parent has it. Matching the very image
+file there would dump every page still mapped from the old chain.
+
+--- a/criu/Makefile.crtools
++++ b/criu/Makefile.crtools
+@@ -13,6 +13,7 @@
+ obj-y			+= clone-noasan.o
+ obj-y			+= cr-check.o
+ obj-y			+= cr-dedup.o
++obj-y			+= cr-merge.o
+ obj-y			+= cr-dump.o
+ obj-y			+= cr-errno.o
+ obj-y			+= cr-restore.o
+--- a/criu/include/crtools.h
++++ b/criu/include/crtools.h
+@@ -28,6 +28,7 @@
+ extern int cr_check(void);
+ extern int check_caps(void);
+ extern int cr_dedup(void);
++extern int cr_merge_images(void);
+ extern int cr_lazy_pages(bool daemon);
+ 
+ extern int check_add_feature(char *arg);
+--- a/criu/include/cr_options.h
++++ b/criu/include/cr_options.h
+@@ -125,6 +125,7 @@
+ 	CR_SERVICE,
+ 	CR_SWRK,
+ 	CR_DEDUP,
++	CR_MERGE_IMAGES,
+ 	CR_CPUINFO,
+ 	CR_EXEC_DEPRECATED,
+ 	CR_SHOW_DEPRECATED,
+--- a/criu/crtools.c
++++ b/criu/crtools.c
+@@ -96,6 +96,8 @@
+ 		opts.mode = CR_SWRK;
+ 	else if (!strcmp(mode, "dedup"))
+ 		opts.mode = CR_DEDUP;
++	else if (!strcmp(mode, "merge-images"))
++		opts.mode = CR_MERGE_IMAGES;
+ 	else if (!strcmp(mode, "cpuinfo"))
+ 		opts.mode = CR_CPUINFO;
+ 	else if (!strcmp(mode, "exec"))
+@@ -335,6 +337,9 @@
+ 	if (opts.mode == CR_DEDUP)
+ 		return cr_dedup() != 0;
+ 
++	if (opts.mode == CR_MERGE_IMAGES)
++		return cr_merge_images() != 0;
++
+ 	if (opts.mode == CR_CPUINFO) {
+ 		if (!argv[optind + 1]) {
+ 			pr_err("cpuinfo requires an action: dump or check\n");
+@@ -367,6 +372,7 @@
+ 	       "  criu page-server\n"
+ 	       "  criu service [<options>]\n"
+ 	       "  criu dedup\n"
++	       "  criu merge-images -D DIR\n"
+ 	       "  criu lazy-pages -D DIR [<options>]\n"
+ 	       "\n"
+ 	       "Commands:\n"
+@@ -377,6 +383,7 @@
+ 	       "  page-server    launch page server\n"
+ 	       "  service        launch service\n"
+ 	       "  dedup          remove duplicates in memory dump\n"
++	       "  merge-images   write the dump DIR/parent links to into DIR without parents\n"
+ 	       "  cpuinfo dump   writes cpu information into image file\n"
+ 	       "  cpuinfo check  validates cpu information read from image file\n");
+ 
+--- a/criu/cr-check.c
++++ b/criu/cr-check.c
+@@ -1792,6 +1792,12 @@
+ 	return 0;
+ }
+ 
++/* Not a kernel feature: this CRIU has `merge-images` (images/criu patch 0005). */
++static int check_merge_images(void)
++{
++	return 0;
++}
++
+ static struct feature_list feature_list[] = {
+ 	{ "mnt_id", check_mnt_id },
+ 	{ "mem_dirty_track", check_mem_dirty_track },
+@@ -1836,6 +1842,7 @@
+ 	{ "pagemap_scan", check_pagemap_scan },
+ 	{ "overlayfs_maps", check_overlayfs_maps },
+ 	{ "network_lock_rpc_config", check_network_lock_rpc_config },
++	{ "merge_images", check_merge_images },
+ 	{ NULL, NULL },
+ };
+ 
+--- a/criu/mem.c
++++ b/criu/mem.c
+@@ -470,6 +470,17 @@
+ }
+ 
+ /*
++ * Whether the parent has the page at vaddr. For a trusted task a page not
++ * soft-dirty is unchanged since the stamp, whichever image it maps: the
++ * stamped dump's own, or one merged from its chain (merge-images), which
++ * keeps its share-id. mremap() and new mappings set soft-dirty.
++ */
++static bool share_parent_has(unsigned long vaddr)
++{
++	return share_ppr && share_ppr->seek_pagemap(share_ppr, vaddr) > 0;
++}
++
++/*
+  * generate_iovs() for a VMA dumped as anonymous memory (share_path): a page
+  * is written if it is copied-on-write (present, not a file page) or
+  * swapped; every other page reads the image's data, and is a hole if the
+@@ -503,6 +514,8 @@
+ 			 */
+ 			if (written)
+ 				hole = trusted && !(pme & PME_SOFT_DIRTY);
++			else if (trusted && !(pme & PME_SOFT_DIRTY) && share_parent_has(vaddr))
++				hole = true;
+ 			else
+ 				hole = share_page_in_parent(vma, vaddr);
+ 			if (hole) {
+--- /dev/null
++++ b/criu/cr-merge.c
+@@ -0,0 +1,203 @@
++#include <dirent.h>
++#include <limits.h>
++#include <fcntl.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include "int.h"
++#include "cr_options.h"
++#include "crtools.h"
++#include "image.h"
++#include "imgset.h"
++#include "pagemap.h"
++#include "protobuf.h"
++#include "servicefd.h"
++#include "images/pagemap.pb-c.h"
++
++/* Pages read and written at once. */
++#define MERGE_CHUNK_PAGES 256
++
++/*
++ * Writes into dfd the pagemap img_id of the dump at pfd, and its pages,
++ * resolving every page through the dump's parent chain: every entry is
++ * present, with the newest copy of its pages.
++ */
++static int merge_one_pagemap(int pfd, int dfd, unsigned long img_id, int pr_flags, int fd_type)
++{
++	struct cr_img *pmi = NULL, *pi = NULL;
++	struct page_read pr;
++	unsigned long pages = 0;
++	u32 pages_id;
++	char *buf;
++	int ret;
++
++	ret = open_page_read_at(pfd, img_id, &pr, pr_flags);
++	if (ret <= 0) {
++		pr_err("merge-images: no pagemap %lu\n", img_id);
++		return -1;
++	}
++
++	ret = -1;
++	buf = xmalloc(MERGE_CHUNK_PAGES * PAGE_SIZE);
++	if (!buf)
++		goto out;
++	pmi = open_image_at(dfd, fd_type, O_DUMP, img_id);
++	if (!pmi)
++		goto out;
++	pi = open_pages_image_at(dfd, O_DUMP, pmi, &pages_id);
++	if (!pi)
++		goto out;
++
++	while (1) {
++		PagemapEntry pe = PAGEMAP_ENTRY__INIT;
++		unsigned long va, left;
++		int adv = pr.advance(&pr);
++
++		if (adv < 0)
++			goto out;
++		if (adv == 0)
++			break;
++
++		va = pr.pe->vaddr;
++		left = pr.pe->nr_pages;
++		pe.vaddr = va;
++		pe.nr_pages = left;
++		pe.has_flags = true;
++		pe.flags = PE_PRESENT;
++		if (pb_write_one(pmi, &pe, PB_PAGEMAP) < 0)
++			goto out;
++
++		while (left) {
++			unsigned long n = min_t(unsigned long, left, MERGE_CHUNK_PAGES);
++
++			if (pr.read_pages(&pr, va, n, buf, 0) < 0)
++				goto out;
++			if (write_img_buf(pi, buf, n * PAGE_SIZE))
++				goto out;
++			va += n * PAGE_SIZE;
++			left -= n;
++			pages += n;
++		}
++	}
++
++	pr_info("merge-images: pagemap %lu: %lu pages into pages-%u.img\n", img_id, pages, pages_id);
++	ret = 0;
++out:
++	if (pi)
++		close_image(pi);
++	if (pmi)
++		close_image(pmi);
++	xfree(buf);
++	pr.close(&pr);
++	return ret;
++}
++
++/*
++ * criu merge-images -D DIR
++ *
++ * DIR holds only a "parent" link to a dump. Writes into DIR a dump with the
++ * same contents and no parent: each pagemap of the dump with the newest copy
++ * of every page from the dump's chain, and the dump's other files hard
++ * linked from it. Removes the link last, so a DIR that still has it is
++ * incomplete.
++ */
++int cr_merge_images(void)
++{
++	int dfd = get_service_fd(IMG_FD_OFF), pfd;
++	struct dirent *ent;
++	char **names = NULL;
++	int nr = 0, i, ret = -1;
++	DIR *dir;
++
++	/* The names first: merging opens and closes images under our feet. */
++	if (open_parent(dfd, &pfd))
++		return -1;
++	if (pfd < 0) {
++		pr_err("merge-images: %s has no parent link\n", opts.imgs_dir);
++		return -1;
++	}
++	dir = fdopendir(pfd);
++	if (!dir) {
++		pr_perror("merge-images: read the parent");
++		close(pfd);
++		return -1;
++	}
++	while (1) {
++		char **more;
++
++		errno = 0;
++		ent = readdir(dir);
++		if (!ent) {
++			if (errno) {
++				pr_perror("merge-images: readdir");
++				goto out;
++			}
++			break;
++		}
++		if (ent->d_name[0] == '.')
++			continue;
++		more = xrealloc(names, (nr + 1) * sizeof(*names));
++		if (!more)
++			goto out;
++		names = more;
++		names[nr] = xstrdup(ent->d_name);
++		if (!names[nr])
++			goto out;
++		nr++;
++	}
++
++	for (i = 0; i < nr; i++) {
++		char path[PATH_MAX];
++		unsigned long img_id;
++		struct stat st;
++
++		if (sscanf(names[i], "pagemap-%lu.img", &img_id) == 1 ||
++		    sscanf(names[i], "pagemap-shmem-%lu.img", &img_id) == 1 || !strncmp(names[i], "pages-", 6))
++			continue;
++		snprintf(path, sizeof(path), "%s/%s", CR_PARENT_LINK, names[i]);
++		if (fstatat(dfd, path, &st, AT_SYMLINK_NOFOLLOW)) {
++			pr_perror("merge-images: stat %s", path);
++			goto out;
++		}
++		/* A materialized parent directory, links: not this dump's images. */
++		if (!S_ISREG(st.st_mode))
++			continue;
++		if (linkat(dfd, path, dfd, names[i], 0)) {
++			pr_perror("merge-images: link %s", path);
++			goto out;
++		}
++	}
++
++	for (i = 0; i < nr; i++) {
++		unsigned long img_id;
++		int lpfd, r;
++
++		if (sscanf(names[i], "pagemap-shmem-%lu.img", &img_id) == 1)
++			r = PR_SHMEM;
++		else if (sscanf(names[i], "pagemap-%lu.img", &img_id) == 1)
++			r = PR_TASK;
++		else
++			continue;
++		if (open_parent(dfd, &lpfd) || lpfd < 0) {
++			pr_err("merge-images: the parent link went away\n");
++			goto out;
++		}
++		r = merge_one_pagemap(lpfd, dfd, img_id, r, r == PR_SHMEM ? CR_FD_SHMEM_PAGEMAP : CR_FD_PAGEMAP);
++		close(lpfd);
++		if (r)
++			goto out;
++	}
++
++	if (unlinkat(dfd, CR_PARENT_LINK, 0)) {
++		pr_perror("merge-images: remove the parent link");
++		goto out;
++	}
++	pr_info("merge-images: done\n");
++	ret = 0;
++out:
++	for (i = 0; i < nr; i++)
++		xfree(names[i]);
++	xfree(names);
++	closedir(dir);
++	return ret;
++}

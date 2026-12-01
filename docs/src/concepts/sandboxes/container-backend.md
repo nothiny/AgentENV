@@ -173,6 +173,27 @@ forks and snapshots dump incrementally on these files as on any dump. A
 pause, and a self-contained snapshot, wait for the levels they map and copy
 their page images in, since those must outlive the server or leave the node.
 
+### Long dump chains
+
+Each pause, fork or snapshot of a sandbox that maps a dump adds a level to
+its chain. A restore maps each run of pages from the chain's oldest dump and
+reads over it only what later levels changed (images/criu's patch 0004), so
+a resume costs what the chain wrote, not its depth.
+
+Once a running sandbox's chain is `dump_flatten_depth` levels deep (4 by
+default), or its later levels take more than twice the space of its oldest
+one (most pages rewritten), the node merges the chain into one dump in the background
+(`criu merge-images`, patch 0005), one merge at a time. The sandbox's later
+dumps then build on the merged dump, which keeps chains short, and a
+snapshot of them no longer carries pages the chain wrote over. Its
+processes keep mapping the files they were restored from. A chain still 8
+levels deep makes the next dump a full one.
+
+Every dump runs with CRIU's `network-lock skip` when the CRIU has patch 0003
+(`criu_network_lock`). Restores close the TCP connections a dump saved, so
+the iptables lock protects nothing, and it costs about 120 ms per dump and
+again per restore.
+
 What changes for the processes:
 
 - **`MADV_DONTNEED` on shared memory.** On a private file mapping, dropped
@@ -193,4 +214,5 @@ See the [configuration reference](../../configuration/reference.md) for the
 container keys (`runtime`, `restore_concurrency`, `dump_cache_mb`,
 `pre_dump_min_mb`, `dump_compression`, `snapshot_dump_layout`, `dump_lazy_fetch`,
 `dump_lazy_fetch_concurrency`, `shared_pages`,
-`shared_pages_discard`, `shared_pages_min_vma_mb`, `criu_path`).
+`shared_pages_discard`, `shared_pages_min_vma_mb`, `dump_flatten_depth`,
+`criu_path`, `criu_network_lock`).

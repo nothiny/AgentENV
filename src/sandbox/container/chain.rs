@@ -15,7 +15,7 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, Result};
 
 /// CRIU's link from a dump to its parent's images.
-const PARENT_LINK: &str = "parent";
+pub(super) const PARENT_LINK: &str = "parent";
 /// Where [`materialize_parent`] puts the parent's images inside a dump.
 const PARENT_DIR: &str = ".parent";
 /// The most parents a dump may have; a longer chain makes the next dump a
@@ -42,6 +42,40 @@ pub(super) fn levels(dir: &Path) -> Vec<PathBuf> {
         levels.push(next);
     }
     levels
+}
+
+/// Whether the dump chain at `dir` is worth merging into one dump: it has
+/// `depth_limit` levels behind it, or two or more whose own files take over
+/// twice those of its oldest level, as when later dumps rewrote most of its
+/// pages. 0 never merges.
+pub(super) fn wants_merge(dir: &Path, depth_limit: usize) -> bool {
+    if depth_limit == 0 {
+        return false;
+    }
+    let levels = levels(dir);
+    let depth = levels.len() - 1;
+    if depth >= depth_limit {
+        return true;
+    }
+    if depth < 2 {
+        return false;
+    }
+    let bytes: Vec<u64> = levels.iter().map(|level| own_bytes(level)).collect();
+    let oldest = bytes[bytes.len() - 1];
+    oldest > 0 && bytes.iter().sum::<u64>() > 2 * oldest
+}
+
+/// Bytes of the regular files of one level, its own images.
+fn own_bytes(level: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(level) else {
+        return 0;
+    };
+    entries
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| entry.metadata().ok())
+        .filter(|meta| meta.is_file())
+        .map(|meta| meta.len())
+        .sum()
 }
 
 /// Builds at `dst` the self-contained dump whose levels are `levels`, the
@@ -189,6 +223,40 @@ pub(super) fn materialize_parent(dir: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::MetadataExt;
+
+    /// A chain at `dir` whose levels, top first, have one file of each size.
+    fn chain_of(dir: &Path, sizes: &[usize]) -> Result<()> {
+        let mut at = dir.to_path_buf();
+        for (index, size) in sizes.iter().enumerate() {
+            if index > 0 {
+                std::os::unix::fs::symlink(PARENT_DIR, at.join(PARENT_LINK))?;
+                at = at.join(PARENT_DIR);
+            }
+            std::fs::create_dir_all(&at)?;
+            std::fs::write(at.join("pages-1.img"), vec![0u8; *size])?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn chains_are_merged_when_deep_or_mostly_rewritten() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let case = |name: &str, sizes: &[usize], limit: usize| -> Result<bool> {
+            let dir = temp.path().join(name);
+            chain_of(&dir, sizes)?;
+            Ok(wants_merge(&dir, limit))
+        };
+        // Deep enough.
+        assert!(case("deep", &[1, 1, 1, 1, 100], 4)?);
+        assert!(!case("shallow", &[1, 1, 1, 100], 4)?);
+        // Later levels rewrote more than the oldest twice over.
+        assert!(case("rewritten", &[100, 100, 1, 100], 4)?);
+        // One level on top is never merged for its size.
+        assert!(!case("one", &[500, 100], 4)?);
+        // 0 never merges.
+        assert!(!case("off", &[1, 1, 1, 1, 1, 1], 0)?);
+        Ok(())
+    }
 
     #[test]
     fn relative_paths_climb_to_the_common_directory() -> Result<()> {

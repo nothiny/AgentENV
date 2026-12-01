@@ -250,6 +250,9 @@ pub(super) struct BundleSpec<'a> {
     pub block_devices: &'a [(u64, u64)],
     /// An LXCFS mount whose `proc/` files replace the host's in `/proc`.
     pub lxcfs_root: Option<&'a Path>,
+    /// CRIU dumps this container without locking its network (a CRIU with
+    /// images/criu's patch 0003 and `container.criu_network_lock = "skip"`).
+    pub network_lock_skip: bool,
 }
 
 /// A sandbox's I/O limits (`container.io_*`): 0 is unlimited.
@@ -328,15 +331,20 @@ pub(super) const AUTH_MOUNT: &str = "/run/agentenv";
 /// from MMDS.
 pub(super) const ACCESS_TOKEN_HASH: &str = "access-token-hash";
 
-/// CRIU options file a restore bundle names through the `org.criu.config`
-/// annotation. Connections saved by the dump come back closed, and the
-/// processes go into this container's cgroup rather than the one recorded
-/// in the dump.
+/// CRIU options file a bundle names through the `org.criu.config`
+/// annotation; runc reads it for the container's dumps and restores (crun
+/// through `CRIU_CONFIG_FILE`). For a restore, connections saved by the
+/// dump come back closed, and the processes go into this container's
+/// cgroup rather than the one recorded in the dump.
 ///
-/// CRIU still locks the new network namespace during the restore: under
-/// runc, `network-lock skip` makes CRIU drop its connection to runc
-/// (`read unixpacket: EOF`), and this CRIU is built without nftables.
+/// With [`BundleSpec::network_lock_skip`], every bundle has one, so every
+/// dump runs with `network-lock skip`; a restore takes the method from its
+/// dump. A stock CRIU 4.1 crashes on that line over RPC (images/criu patch
+/// 0003), which is why it needs the patched CRIU.
 pub(super) const CRIU_CONFIG: &str = "criu.conf";
+
+/// The CRIU option that dumps without locking the network.
+const NETWORK_LOCK_SKIP: &str = "network-lock skip\n";
 
 /// The patched CRIU's options for a container whose memory maps its dump.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -383,6 +391,20 @@ fn criu_config(
     config
 }
 
+/// The bundle's CRIU options file, if it needs one: a restore's options,
+/// and `network-lock skip` for the dumps of any container.
+fn criu_options(spec: &BundleSpec<'_>) -> Option<String> {
+    let mut options = if spec.restore {
+        criu_config(spec.cgroups_path, spec.share_pages, spec.userns)
+    } else {
+        String::new()
+    };
+    if spec.network_lock_skip {
+        options.push_str(NETWORK_LOCK_SKIP);
+    }
+    (!options.is_empty()).then_some(options)
+}
+
 /// Writes `init.sh`, the /etc files and `config.json` into the work directory.
 pub(super) fn write_bundle(spec: &BundleSpec<'_>) -> Result<()> {
     let dir = spec.work_dir;
@@ -405,12 +427,8 @@ pub(super) fn write_bundle(spec: &BundleSpec<'_>) -> Result<()> {
     .context("write hosts")?;
     fs::write(dir.join("etc/hostname"), format!("{}\n", spec.hostname))
         .context("write hostname")?;
-    if spec.restore {
-        fs::write(
-            dir.join(CRIU_CONFIG),
-            criu_config(spec.cgroups_path, spec.share_pages, spec.userns),
-        )
-        .context("write CRIU config")?;
+    if let Some(options) = criu_options(spec) {
+        fs::write(dir.join(CRIU_CONFIG), options).context("write CRIU config")?;
     }
     if spec.auth {
         fs::create_dir_all(dir.join(AUTH_DIR)).context("create auth directory")?;
@@ -547,7 +565,7 @@ pub(super) fn oci_config(spec: &BundleSpec<'_>) -> Value {
         linux["uidMappings"] = range.oci_mappings();
         linux["gidMappings"] = range.oci_mappings();
     }
-    if spec.restore {
+    if criu_options(spec).is_some() {
         config["annotations"] = json!({"org.criu.config": dir.join(CRIU_CONFIG)});
     }
     config
@@ -582,7 +600,38 @@ mod tests {
             io: IoLimits::default(),
             block_devices: &[],
             lxcfs_root: None,
+            network_lock_skip: false,
         }
+    }
+
+    #[test]
+    fn network_lock_skip_names_a_criu_config_in_every_bundle() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        write_bundle(&BundleSpec {
+            network_lock_skip: true,
+            ..spec(temp.path())
+        })?;
+        assert_eq!(
+            fs::read_to_string(temp.path().join(CRIU_CONFIG))?,
+            "network-lock skip\n"
+        );
+        let config: Value = serde_json::from_slice(&fs::read(temp.path().join("config.json"))?)?;
+        assert_eq!(
+            config["annotations"]["org.criu.config"],
+            temp.path().join(CRIU_CONFIG).display().to_string()
+        );
+
+        let temp = tempfile::tempdir()?;
+        write_bundle(&BundleSpec {
+            restore: true,
+            network_lock_skip: true,
+            ..spec(temp.path())
+        })?;
+        assert_eq!(
+            fs::read_to_string(temp.path().join(CRIU_CONFIG))?,
+            "tcp-close\ncgroup-root /aenv-container/aenv-x\nnetwork-lock skip\n"
+        );
+        Ok(())
     }
 
     #[test]

@@ -20,6 +20,9 @@ if [ ! -d "$OUT/build/criu" ]; then
 fi
 git -C "$OUT/build/criu" checkout -q -- .
 for patch in "$HERE"/patches/*.patch; do
+    # A file the patch creates is still there from the last build.
+    awk '/^--- \/dev\/null/ { getline; sub(/^\+\+\+ b\//, ""); print }' "$patch" |
+        while read -r created; do rm -f -- "$OUT/build/criu/$created"; done
     git -C "$OUT/build/criu" apply "$patch"
 done
 

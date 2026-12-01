@@ -70,7 +70,15 @@ shared_pages_discard = "fail"
 # With shared_pages, only mappings of at least this many MiB are mapped from
 # the dump; smaller ones are copied. 0 maps any.
 shared_pages_min_vma_mb = 0
+# With shared_pages and criu_path built with images/criu's patch 0005: merge a
+# sandbox's dump chain into one dump in the background once it is this many
+# levels deep; later dumps build on the merged one. 0 never merges.
+dump_flatten_depth = 4
 # criu_path = "/opt/criu-shared/criu"
+# How CRIU locks a sandbox's network while dumping it: "skip" (no lock;
+# restores close saved TCP connections anyway) or "iptables". "skip" needs
+# criu_path built with images/criu's patch 0003; other CRIUs use iptables.
+criu_network_lock = "skip"
 # Run each new sandbox in its own user namespace (runc only): its root is an
 # unprivileged host id from a range no other sandbox on the node holds.
 # Restores keep the mode their dump was taken in; restoring one taken in a
