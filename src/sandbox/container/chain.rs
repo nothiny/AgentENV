@@ -95,6 +95,38 @@ pub(super) fn assemble(levels: &[&Path], dst: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Builds at `dst` the self-contained dump whose upper levels are the own
+/// files of `levels` (levels of a chain, the top one first, each under the
+/// one above at [`PARENT_DIR`]) and whose bottom level's parent is the
+/// whole dump at `base`, its tree linked in. All hard links: the very files.
+pub(super) fn assemble_onto(levels: &[&Path], base: &Path, dst: &Path) -> Result<()> {
+    anyhow::ensure!(!levels.is_empty(), "no levels to put on {}", base.display());
+    let mut at = dst.to_path_buf();
+    for (index, level) in levels.iter().enumerate() {
+        if index > 0 {
+            at = at.join(PARENT_DIR);
+        }
+        link_level(level, &at)?;
+        let link = at.join(PARENT_LINK);
+        std::os::unix::fs::symlink(PARENT_DIR, &link)
+            .with_context(|| format!("link {} to {PARENT_DIR}", link.display()))?;
+    }
+    link_tree(base, &at.join(PARENT_DIR))
+}
+
+/// The names of `levels` ([`share_id`]), in their order.
+pub(super) fn names(levels: &[PathBuf]) -> Vec<Option<String>> {
+    levels.iter().map(|level| share_id(level)).collect()
+}
+
+/// The name a dump's level was given (`share-id`), if it has one.
+pub(super) fn share_id(level: &Path) -> Option<String> {
+    std::fs::read_to_string(level.join(super::dumps::SHARE_ID))
+        .ok()
+        .map(|id| id.trim().to_owned())
+        .filter(|id| !id.is_empty())
+}
+
 /// Hard-links (or copies) the regular files of the level `src`, its own
 /// images, into a new directory `dst`.
 pub(super) fn link_level(src: &Path, dst: &Path) -> Result<()> {
@@ -255,6 +287,35 @@ mod tests {
         assert!(!case("one", &[500, 100], 4)?);
         // 0 never merges.
         assert!(!case("off", &[1, 1, 1, 1, 1, 1], 0)?);
+        Ok(())
+    }
+
+    #[test]
+    fn levels_are_put_on_a_base_with_their_very_files() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        // A chain top -> mid -> old, and a base standing in for old's merge.
+        let top = temp.path().join("top");
+        chain_of(&top, &[1, 2, 3])?;
+        std::fs::write(top.join(super::super::dumps::SHARE_ID), "t\n")?;
+        let base = temp.path().join("base");
+        chain_of(&base, &[9])?;
+        std::fs::write(base.join(super::super::dumps::SHARE_ID), "o\n")?;
+        let levels = levels(&top);
+        let upper: Vec<&Path> = levels[..2].iter().map(PathBuf::as_path).collect();
+        let dst = temp.path().join("dst");
+        assemble_onto(&upper, &base, &dst)?;
+
+        let built = super::levels(&dst);
+        assert_eq!(built.len(), 3);
+        for (built, source) in built.iter().zip([&levels[0], &levels[1], &base]) {
+            assert_eq!(
+                std::fs::metadata(built.join("pages-1.img"))?.ino(),
+                std::fs::metadata(source.join("pages-1.img"))?.ino()
+            );
+        }
+        assert_eq!(share_id(&dst).as_deref(), Some("t"));
+        assert_eq!(share_id(&built[2]).as_deref(), Some("o"));
+        assert_eq!(share_id(&built[1]), None);
         Ok(())
     }
 
