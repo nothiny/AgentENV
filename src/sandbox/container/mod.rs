@@ -60,7 +60,7 @@ mod userns;
 use std::any::Any;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -113,9 +113,6 @@ const STOP_IO_GRACE: Duration = Duration::from_secs(60);
 const STOP_IO_POLL: Duration = Duration::from_millis(200);
 /// How often a resume checks whether CRIU has finished restoring.
 const RESTORE_POLL: Duration = Duration::from_millis(10);
-/// How long a capture waits for the merge of the sandbox's dump chain
-/// started at its restore (see `ContainerSandbox::start_flatten`).
-const FLATTEN_WAIT: Duration = Duration::from_secs(3);
 /// Where a dump keeps the pre-dump it builds on, relative to its own
 /// directory (CRIU links it as `parent`).
 const PRE_DUMP_DIR: &str = "pre";
@@ -849,16 +846,11 @@ pub struct ContainerSandbox {
     /// has the permit; a sandbox with shared pages holds the dump it maps
     /// for its whole life.
     dump_lease: Mutex<Option<DumpLease>>,
-    /// The dump chain of `dump_lease` merged into one dump, once a
-    /// background merge has written it ([`Self::start_flatten`]): later dumps
-    /// build on it instead. `dump_lease` stays, as the processes map its
-    /// files.
-    flat_parent: Arc<Mutex<Option<DumpLease>>>,
-    /// Counts changes of the dump later dumps build on; a merge started
-    /// before one is not used.
-    lease_generation: Arc<AtomicU64>,
-    /// Becomes true when the merge `start_flatten` started ends.
-    flat_pending: Mutex<Option<watch::Receiver<bool>>>,
+    /// The dump chain of `dump_lease` with fewer levels: some of them
+    /// replaced by their merge ([`Self::adopt_merge`]), and the number of
+    /// that merge. Later dumps build on it instead. `dump_lease` stays, as
+    /// the processes map its files.
+    flat_parent: Mutex<Option<(u64, DumpLease)>>,
     timings: Mutex<StartTimings>,
     /// Its memory maps its dump's pages copy-on-write from the node's dump
     /// cache: it holds that dump for its whole life, and its own dumps name
@@ -1027,9 +1019,7 @@ impl ContainerSandbox {
             restores,
             restore_permit: Mutex::new(None),
             dump_lease: Mutex::new(None),
-            flat_parent: Arc::new(Mutex::new(None)),
-            lease_generation: Arc::new(AtomicU64::new(0)),
-            flat_pending: Mutex::new(None),
+            flat_parent: Mutex::new(None),
             timings: Mutex::new(StartTimings::default()),
             shared_pages: false,
             user_namespace: false,
@@ -1299,7 +1289,7 @@ impl ContainerSandbox {
             )));
         }
         let criu_dir = dir.join("criu");
-        self.await_flatten().await;
+        self.adopt_merge();
         let shared_parent = self
             .shared_parent(&criu_dir)
             .map_err(SandboxCaptureError::recoverable)?;
@@ -2098,56 +2088,85 @@ impl ContainerSandbox {
         self.start_flatten();
     }
 
-    /// Forgets the merged chain, and any merge in progress.
+    /// Forgets the shorter chain later dumps built on: the dump they build
+    /// on changed. The newest merge stays, for [`Self::adopt_merge`].
     fn drop_flat_parent(&self) {
-        let flat = {
-            let mut flat = self.flat_parent.lock().unwrap();
-            self.lease_generation.fetch_add(1, Ordering::SeqCst);
-            flat.take()
-        };
+        let flat = self.flat_parent.lock().unwrap().take();
         drop(flat);
-        self.flat_pending.lock().unwrap().take();
     }
 
-    /// Waits, up to [`FLATTEN_WAIT`], for the merge of this sandbox's dump
-    /// chain started at its restore, so that the dump about to be taken
-    /// builds on the merged chain.
-    async fn await_flatten(&self) {
-        let pending = self.flat_pending.lock().unwrap().take();
-        let Some(mut done) = pending else {
+    /// Builds later dumps on the newest merge the node has of a dump in the
+    /// chain this sandbox maps ([`Self::start_flatten`]): the chain's levels
+    /// above that dump are linked onto the merge, so it has the same pages
+    /// and fewer levels. A merge that ends after the sandbox moved on to a
+    /// later dump, or after it was paused and resumed, is used all the same,
+    /// and no dump waits for one. Hard links only: a few milliseconds.
+    fn adopt_merge(&self) {
+        let mut flat = self.flat_parent.lock().unwrap();
+        let mapped = self.dump_lease.lock().unwrap();
+        let Some(lease) = mapped.as_ref().filter(|lease| !lease.has_lazy_levels()) else {
             return;
         };
-        let waited = Instant::now();
-        let finished = tokio::time::timeout(FLATTEN_WAIT, done.wait_for(|done| *done))
-            .await
-            .is_ok();
-        match finished {
-            true => debug!(
-                container = %self.container_id,
-                waited_ms = waited.elapsed().as_millis() as u64,
-                "dump chain merge done"
-            ),
-            false => info!(
-                container = %self.container_id,
-                "dump chain merge still running; this dump builds on the chain as it is"
-            ),
+        let started = Instant::now();
+        let levels = chain::levels(lease.path());
+        let names = chain::names(&levels);
+        let Some((index, number, merged)) = self.restores.merge_of(&names) else {
+            return;
+        };
+        if flat.as_ref().is_some_and(|(adopted, _)| *adopted >= number) {
+            return;
         }
+        // Its bottom level put on its merge would be no shorter.
+        let no_shorter = index > 0 && index + 1 == levels.len();
+        if no_shorter
+            || flat
+                .as_ref()
+                .is_some_and(|(_, flat)| chain::depth(flat.path()) <= index)
+        {
+            return;
+        }
+        let adopted = if index == 0 {
+            merged
+        } else {
+            let upper: Vec<&Path> = levels[..index].iter().map(PathBuf::as_path).collect();
+            match self.restores.dumps.relink(&upper, merged.path()) {
+                Ok(lease) => lease,
+                Err(err) => {
+                    warn!(container = %self.container_id, error = %format_args!("{err:#}"), "cannot build later dumps on the merged chain; they build on it as it is");
+                    return;
+                }
+            }
+        };
+        info!(
+            container = %self.container_id,
+            merge = number,
+            depth = levels.len() - 1,
+            now = index,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "later dumps build on the merged chain"
+        );
+        *flat = Some((number, adopted));
     }
 
-    /// Once the dump chain this sandbox maps is `container.dump_flatten_depth`
-    /// levels deep, merges it into one dump in the background; its later
-    /// dumps then build on that one (see [`Self::shared_parent`]), so a
-    /// restore of them reads two levels instead of a growing chain, and a
-    /// snapshot of them carries no pages the chain wrote over.
+    /// Once the dump chain later dumps of this sandbox build on is
+    /// `container.dump_flatten_depth` levels deep, merges it into one dump
+    /// in the background, unless a merge of it or of a chain below it is
+    /// running. Nothing waits for it: dumps taken meanwhile build on the
+    /// chain as it is, and once it is written, later dumps build on it
+    /// ([`Self::adopt_merge`]). A restore then reads a few levels instead of
+    /// a growing chain, and a snapshot carries no pages the chain wrote over.
     fn start_flatten(&self) {
         let limit = ConfigManager::global_config().container.dump_flatten_depth;
         let Some(criu) = MERGE_CRIU.lock().unwrap().clone() else {
             return;
         };
+        self.adopt_merge();
         let (held, dir) = {
-            let lease = self.dump_lease.lock().unwrap();
-            match lease.as_ref() {
-                Some(lease) if !lease.has_lazy_levels() => {
+            let flat = self.flat_parent.lock().unwrap();
+            let mapped = self.dump_lease.lock().unwrap();
+            match (flat.as_ref(), mapped.as_ref()) {
+                (Some((_, flat)), _) => (flat.hold(), flat.path().to_path_buf()),
+                (None, Some(lease)) if !lease.has_lazy_levels() => {
                     (lease.hold(), lease.path().to_path_buf())
                 }
                 _ => return,
@@ -2156,16 +2175,19 @@ impl ContainerSandbox {
         if !chain::wants_merge(&dir, limit) {
             return;
         }
-        let depth = chain::depth(&dir);
-        let (done, pending) = watch::channel(false);
-        *self.flat_pending.lock().unwrap() = Some(pending);
-        let cache = Arc::clone(&self.restores.dumps);
-        let slot = Arc::clone(&self.flat_parent);
-        let generation = Arc::clone(&self.lease_generation);
-        let started_at = generation.load(Ordering::SeqCst);
+        // The merge keeps the top's name: a later chain finds it by it, and
+        // a chain without one is not merged.
+        let levels = chain::levels(&dir);
+        let names = chain::names(&levels);
+        if !self.restores.begin_merge(&names) {
+            return;
+        }
+        let depth = levels.len() - 1;
+        let restores = Arc::clone(&self.restores);
         let container = self.container_id.clone();
         tokio::spawn(async move {
             let started = Instant::now();
+            let cache = Arc::clone(&restores.dumps);
             // The chain stays while it is read, whatever becomes of the sandbox.
             let merged = tokio::task::spawn_blocking(move || {
                 let merged = cache.flatten(&criu, &dir);
@@ -2173,30 +2195,29 @@ impl ContainerSandbox {
                 merged
             })
             .await;
-            match merged {
-                Ok(Ok(lease)) => {
-                    let mut slot = slot.lock().unwrap();
-                    if generation.load(Ordering::SeqCst) == started_at {
-                        info!(
-                            container = %container,
-                            depth,
-                            dump = %lease.path().display(),
-                            elapsed_ms = started.elapsed().as_millis() as u64,
-                            "dump chain merged; later dumps build on it"
-                        );
-                        *slot = Some(lease);
-                    } else {
-                        debug!(container = %container, "dump chain merged after the sandbox moved on; dropped");
-                    }
-                }
+            let lease = match merged {
+                Ok(Ok(lease)) => Some(lease),
                 Ok(Err(err)) => {
                     warn!(container = %container, depth, error = %format_args!("{err:#}"), "failed to merge the dump chain; later dumps build on it as it is");
+                    None
                 }
                 Err(err) => {
                     warn!(container = %container, error = %err, "dump chain merge task failed");
+                    None
                 }
+            };
+            let dump = lease.as_ref().map(|lease| lease.path().to_path_buf());
+            let number = restores.end_merge(&names, lease);
+            if let Some(dump) = dump {
+                info!(
+                    container = %container,
+                    merge = number,
+                    depth,
+                    dump = %dump.display(),
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "dump chain merged; later dumps build on it"
+                );
             }
-            done.send_replace(true);
         });
     }
 
@@ -2250,7 +2271,7 @@ impl ContainerSandbox {
         }
         let flat = self.flat_parent.lock().unwrap();
         let mapped = self.dump_lease.lock().unwrap();
-        let Some(lease) = flat.as_ref().or(mapped.as_ref()) else {
+        let Some(lease) = flat.as_ref().map(|(_, flat)| flat).or(mapped.as_ref()) else {
             return Ok(None);
         };
         let depth = chain::depth(lease.path());
@@ -2754,7 +2775,7 @@ impl SandboxBackend for ContainerSandbox {
                 self.id
             )));
         }
-        self.await_flatten().await;
+        self.adopt_merge();
         let shared_parent = self
             .shared_parent(&root.join("criu"))
             .map_err(SandboxCaptureError::recoverable)?;

@@ -14,6 +14,7 @@
 #   BENCH_TOOLS_VERSION, BENCH_TOOLS_URL  tools image override (as the smoke tests)
 #   BENCH_CRIU                            patched CRIU (default /state/criu-shared/criu)
 #   BENCH_COLD_IMAGES=1                   start each round with an empty image cache
+#   BENCH_WORK_ROOT                       optional guarded scratch root under /state/bench/evo-*
 #   REGCTL_CONFIG                         passed through to the server
 set -euo pipefail
 
@@ -45,7 +46,12 @@ for profile in "${list[@]}"; do
         if [ -f "$dir/samples.jsonl" ]; then echo "skip $dir (exists)"; continue; fi
         idle || { echo "a server is running or port 18000 is taken" >&2; exit 2; }
         mkdir -p "$dir"
-        work=$(mktemp -d "$out/.work.XXXXXX")
+        work_root=$out
+        if [ -n "${BENCH_WORK_ROOT:-}" ]; then
+            work_root=$(realpath -e -- "$BENCH_WORK_ROOT")
+            case "$work_root" in /state/bench/evo-*/*) ;; *) exit 2;; esac
+        fi
+        work=$(mktemp -d "$work_root/.work.XXXXXX")
         mkdir -p "$work"/{home,run,tmp,config}
         cp -a --reflink=auto "$STATE_HOME/deps" "$work/home/"
         [ "${BENCH_COLD_IMAGES:-0}" = 1 ] || cp -a --reflink=auto "$STATE_HOME/image-cache" "$work/home/"
@@ -74,6 +80,12 @@ for profile in "${list[@]}"; do
         for _ in $(seq 1 40); do ublk > "$dir/ublk-after.txt"; cmp -s "$dir/ublk-before.txt" "$dir/ublk-after.txt" && break; sleep 0.5; done
         echo "$status" > "$dir/exit-status"
         if [ "$status" != 125 ] && idle && cmp -s "$dir/ublk-before.txt" "$dir/ublk-after.txt"; then
+            if [ -n "${BENCH_WORK_ROOT:-}" ]; then
+                : "${work:?}"
+                case "$work" in /state/bench/evo-*/*/.work.*) ;; *) exit 1;; esac
+                if mountpoint -q -- "$work"; then exit 1; fi
+                echo "rm -rf --one-file-system -- $work"
+            fi
             rm -rf --one-file-system -- "$work"
         else
             echo "round left state behind; kept in $work" >&2

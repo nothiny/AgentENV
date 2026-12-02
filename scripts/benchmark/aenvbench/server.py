@@ -103,7 +103,10 @@ class Server:
                 try:
                     self.process.wait(timeout=120)
                 except subprocess.TimeoutExpired:
-                    os.killpg(self.process.pid, signal.SIGKILL)
+                    if os.environ.get("BENCH_WORK_ROOT"):
+                        self.process.kill()
+                    else:
+                        os.killpg(self.process.pid, signal.SIGKILL)
                     self.process.wait()
             self.process = None
 

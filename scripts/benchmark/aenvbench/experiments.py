@@ -9,6 +9,7 @@ import json
 import os
 import re
 import statistics
+import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -247,24 +248,75 @@ def e5(ctx):
     _, template = source_with_workset(ctx, size)
     sid = ctx.server.launch(template)["body"]["sandboxID"]
     for i in range(int(ctx.args.samples or 20) + 2):
-        warm = i < 2
+        cycle = {"warmup": i < 2, "iteration": i}
         ctx.ws.ctl(sid, "write", 10, i)
         offset = ctx.server.log_offset()
         p = ctx.server.pause(sid, check=False)
-        ctx.rec.sample("pause_ms", p["ms"], ok=p["status"] // 100 == 2, warmup=warm)
+        ctx.rec.sample("pause_ms", p["ms"], ok=p["status"] // 100 == 2, **cycle)
         paused = capture_fields(ctx.server, offset, "container paused")
         if number(paused, "capture_ms") is not None:
-            ctx.rec.sample("pause_capture_ms", number(paused, "capture_ms"), warmup=warm,
-                           shared_parent=paused.get("shared_parent"))
+            ctx.rec.sample("pause_capture_ms", number(paused, "capture_ms"),
+                           shared_parent=paused.get("shared_parent"), **cycle)
         size_mib = pause_dump_mib(sid)
         if size_mib is not None:
-            ctx.rec.sample("pause_dump_mib", size_mib, warmup=warm)
+            ctx.rec.sample("pause_dump_mib", size_mib, **cycle)
+        for metric, value in pause_chain_samples(sid).items():
+            ctx.rec.sample(metric, value, **cycle)
         start = time.monotonic()
         r = ctx.server.resume(sid, check=False)
         ready = first_exec_ms(ctx.server, sid, start)
-        ctx.rec.sample("resume_ms", r["ms"], ok=r["status"] // 100 == 2, warmup=warm)
-        ctx.rec.sample("resume_ready_ms", ready, ok=ready is not None, warmup=warm)
+        ctx.rec.sample("resume_ms", r["ms"], ok=r["status"] // 100 == 2, **cycle)
+        ctx.rec.sample("resume_ready_ms", ready, ok=ready is not None, **cycle)
+        for metric, value in restore_log_samples(ctx.rec.dir, sid, i).items():
+            ctx.rec.sample(metric, value, **cycle)
         ctx.rec.check("resumed verifies", ctx.ws.verify(sid)[0], iteration=i)
+
+
+def pause_chain_samples(sid):
+    root = HOME / "persisted-sandboxes/artifacts" / sid
+    dumps = list(root.rglob("criu"))
+    samples = {}
+    if len(dumps) != 1 or not dumps[0].is_dir():
+        return samples
+    try:
+        path = dumps[0].resolve(strict=True)
+        seen = {path}
+        while (path / "parent").is_symlink():
+            path = (path / "parent").resolve(strict=True)
+            if path in seen or not path.is_dir():
+                break
+            seen.add(path)
+        else:
+            samples["chain_depth"] = len(seen) - 1
+    except (OSError, RuntimeError):
+        pass
+    try:
+        # A single du counts hard links once across both roots and leaves symlinks unfollowed.
+        cache = HOME / "container/dump-cache"
+        size = subprocess.run(["du", "-sb", "-c", "--", root, cache],
+                              capture_output=True, text=True, check=True, timeout=2)
+        samples["store_mib"] = int(size.stdout.splitlines()[-1].split()[0]) / 2**20
+    except (OSError, subprocess.SubprocessError, IndexError, ValueError):
+        pass
+    return samples
+
+
+def restore_log_samples(directory, sid, iteration):
+    source = HOME / "container/sandboxes" / sid / "criu/restore.log"
+    target = directory / "criu-logs" / f"restore-{iteration}.log"
+    try:
+        data = source.read_bytes()
+        target.parent.mkdir(exist_ok=True)
+        target.write_bytes(data)
+    except OSError:
+        return {}
+    names = {"mapped": "mapped", "overlaid": "overlaid", "share_read": "read"}
+    samples = {}
+    for field, value in re.findall(r"\bnr_(mapped|overlaid|share_read):\s*(\d+)\b",
+                                   data.decode(errors="replace")):
+        metric = f"share_{names[field]}_pages"
+        samples[metric] = samples.get(metric, 0) + int(value)
+    return samples
 
 
 def pause_dump_mib(sandbox_id):

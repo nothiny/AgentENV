@@ -27,7 +27,23 @@ pub(super) struct NodeRestores {
     /// How many permits the gate has.
     pub concurrency: usize,
     pub dumps: Arc<DumpCache>,
+    /// Merges of sandboxes' dump chains ([`DumpCache::flatten`]). They
+    /// outlive the sandbox that started them: a pause ends it, and the
+    /// sandbox resumed from the pause's dump builds on the merge.
+    merges: Mutex<Merges>,
 }
+
+/// The newest merges of dump chains, by the name (`share-id`) of the dump
+/// each merged, which the merge keeps; and the merges running.
+#[derive(Default)]
+struct Merges {
+    done: Vec<(u64, String, DumpLease)>,
+    running: Vec<String>,
+    count: u64,
+}
+
+/// How many merges a node keeps for later chains to build on.
+const KEPT_MERGES: usize = 8;
 
 impl NodeRestores {
     pub(super) fn new(concurrency: usize, dump_root: PathBuf, dump_capacity: u64) -> Arc<Self> {
@@ -35,7 +51,73 @@ impl NodeRestores {
             gate: Arc::new(Semaphore::new(concurrency)),
             concurrency,
             dumps: Arc::new(DumpCache::new(dump_root, dump_capacity)),
+            merges: Mutex::new(Merges::default()),
         })
+    }
+
+    /// The newest merge of a dump among the levels of a chain, by their
+    /// names (top first): the level's index, the merge's number (a later
+    /// merge has a larger one) and a lease on it.
+    pub(super) fn merge_of(&self, names: &[Option<String>]) -> Option<(usize, u64, DumpLease)> {
+        let merges = self.merges.lock().unwrap();
+        names.iter().enumerate().find_map(|(index, name)| {
+            let name = name.as_deref()?;
+            merges
+                .done
+                .iter()
+                .rev()
+                .find(|(_, merged, _)| merged == name)
+                .map(|(number, _, lease)| (index, *number, lease.hold()))
+        })
+    }
+
+    /// Claims the merge of the chain whose levels have these names (top
+    /// first): false if a merge of it, or of a chain below it, is running,
+    /// whose result the chain can build on once written.
+    pub(super) fn begin_merge(&self, names: &[Option<String>]) -> bool {
+        let Some(Some(top)) = names.first() else {
+            return false;
+        };
+        let mut merges = self.merges.lock().unwrap();
+        if names
+            .iter()
+            .flatten()
+            .any(|name| merges.running.contains(name))
+        {
+            return false;
+        }
+        merges.running.push(top.clone());
+        true
+    }
+
+    /// Ends the merge [`Self::begin_merge`] claimed for the chain whose
+    /// levels have these names, keeping what it wrote. Merges of dumps in
+    /// that chain are dropped: the new one holds their pages, under a later
+    /// name. Past [`KEPT_MERGES`], the oldest goes too.
+    pub(super) fn end_merge(&self, names: &[Option<String>], merged: Option<DumpLease>) -> u64 {
+        let Some(Some(top)) = names.first() else {
+            return 0;
+        };
+        let (number, dropped) = {
+            let mut merges = self.merges.lock().unwrap();
+            merges.running.retain(|name| name != top);
+            let Some(lease) = merged else {
+                return 0;
+            };
+            let (kept, mut dropped): (Vec<_>, Vec<_>) = std::mem::take(&mut merges.done)
+                .into_iter()
+                .partition(|(_, name, _)| !names.iter().flatten().any(|level| level == name));
+            merges.done = kept;
+            merges.count += 1;
+            let number = merges.count;
+            merges.done.push((number, top.clone(), lease));
+            let excess = merges.done.len().saturating_sub(KEPT_MERGES);
+            dropped.extend(merges.done.drain(..excess));
+            (number, dropped)
+        };
+        // Released outside the lock: dropping a lease may evict its files.
+        drop(dropped);
+        number
     }
 }
 
@@ -546,11 +628,41 @@ impl DumpCache {
     /// sandbox does, and goes when the sandbox does. Links take no space,
     /// and launches that map the same files share their page cache.
     pub(super) fn link(self: &Arc<Self>, dir: &Path) -> Result<DumpLease> {
+        let lease = self
+            .linked_entry(|staging| {
+                ensure_share_id(dir)?;
+                super::chain::link_tree(dir, staging)
+            })
+            .with_context(|| format!("link the dump {} into the cache", dir.display()))?;
+        info!(dump = %dir.display(), linked = %lease.path().display(), "dump linked into the cache");
+        Ok(lease)
+    }
+
+    /// A lease on a new entry holding the upper `levels` of a dump chain
+    /// (top first) on the dump `base` instead of the levels they had below:
+    /// `base` is a merge of those levels ([`Self::flatten`]), so the chain
+    /// has the same pages with fewer levels. Hard links, like
+    /// [`Self::link`].
+    pub(super) fn relink(self: &Arc<Self>, levels: &[&Path], base: &Path) -> Result<DumpLease> {
+        let lease = self
+            .linked_entry(|staging| super::chain::assemble_onto(levels, base, staging))
+            .with_context(|| format!("put a dump chain on {}", base.display()))?;
+        info!(levels = levels.len(), base = %base.display(), linked = %lease.path().display(), "dump chain linked onto its merge");
+        Ok(lease)
+    }
+
+    /// A lease on a new linked entry whose files `build` links into the
+    /// directory it is given; nothing is left if it fails.
+    fn linked_entry(
+        self: &Arc<Self>,
+        build: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<DumpLease> {
         let key = format!("linked-{}", uuid::Uuid::now_v7().simple());
         let staging = self.root.join(format!("{key}.tmp"));
         let target = self.root.join(&key);
-        let linked = ensure_share_id(dir)
-            .and_then(|()| super::chain::link_tree(dir, &staging))
+        let linked = std::fs::create_dir_all(&self.root)
+            .with_context(|| format!("create {}", self.root.display()))
+            .and_then(|()| build(&staging))
             .and_then(|()| {
                 std::fs::rename(&staging, &target)
                     .with_context(|| format!("move {} to {}", staging.display(), target.display()))
@@ -559,7 +671,7 @@ impl DumpCache {
             if let Err(cleanup) = remove_dir(&staging) {
                 warn!(dump = %staging.display(), error = %format_args!("{cleanup:#}"), "failed to remove a partly linked dump");
             }
-            return Err(err.context(format!("link the dump {} into the cache", dir.display())));
+            return Err(err);
         }
         // Its bytes are the linked dump's: it takes no room from others.
         let entry = Arc::new(Entry {
@@ -575,7 +687,6 @@ impl DumpCache {
             .lock()
             .unwrap()
             .insert(key.clone(), Arc::clone(&entry));
-        info!(dump = %dir.display(), key, "dump linked into the cache");
         Ok(DumpLease {
             cache: Arc::clone(self),
             entry,
@@ -760,7 +871,7 @@ pub(super) fn ensure_share_id(dir: &Path) -> Result<()> {
 }
 
 /// CRIU's name for a dump's content (`share-stamp`).
-const SHARE_ID: &str = "share-id";
+pub(super) const SHARE_ID: &str = "share-id";
 
 /// The layer the level `dir` was packed into or unpacked from, if it says.
 pub(super) fn recorded_layer(dir: &Path) -> Option<crate::snapshot::DumpLayerRef> {
@@ -895,6 +1006,82 @@ mod tests {
         let path = merged.to_path_buf();
         drop(lease);
         assert!(!path.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn merges_are_found_by_name_and_replaced_by_later_ones() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let restores = NodeRestores::new(1, temp.path().join("cache"), u64::MAX);
+        let merge = |name: &str| -> Result<DumpLease> {
+            let dir = temp.path().join(name);
+            std::fs::create_dir_all(&dir)?;
+            std::fs::write(dir.join(SHARE_ID), format!("{name}\n"))?;
+            restores.dumps.link(&dir)
+        };
+        let names = |list: &[&str]| -> Vec<Option<String>> {
+            list.iter().map(|name| Some(name.to_string())).collect()
+        };
+        let first = names(&["c", "b", "a"]);
+        assert!(restores.begin_merge(&first));
+        // Not twice, nor above a chain being merged.
+        assert!(!restores.begin_merge(&first));
+        assert!(!restores.begin_merge(&names(&["d", "c"])));
+        assert_eq!(restores.end_merge(&first, Some(merge("c")?)), 1);
+        let (index, number, found) = restores.merge_of(&names(&["e", "c", "b"])).unwrap();
+        assert_eq!((index, number), (1, 1));
+        assert!(found.path().join(SHARE_ID).exists());
+        drop(found);
+        assert!(restores.merge_of(&names(&["e", "b"])).is_none());
+
+        // A merge of a chain holding c replaces c's.
+        let second = names(&["f", "e", "c"]);
+        assert!(restores.begin_merge(&second));
+        assert_eq!(restores.end_merge(&second, Some(merge("f")?)), 2);
+        assert!(restores.merge_of(&names(&["c"])).is_none());
+        let found = restores.merge_of(&names(&["g", "f"]));
+        assert_eq!(found.map(|(at, number, _)| (at, number)), Some((1, 2)));
+
+        // A failed merge frees the chain for another.
+        let third = names(&["h", "g"]);
+        assert!(restores.begin_merge(&third));
+        assert_eq!(restores.end_merge(&third, None), 0);
+        assert!(restores.begin_merge(&third));
+        Ok(())
+    }
+
+    #[test]
+    fn a_relinked_chain_sits_on_its_merge_and_goes_with_its_lease() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cache = cache(temp.path(), u64::MAX);
+        let top = temp.path().join("top");
+        std::fs::create_dir_all(top.join(".parent"))?;
+        std::os::unix::fs::symlink(".parent", top.join("parent"))?;
+        std::fs::write(top.join("pages-1.img"), "top")?;
+        std::fs::write(top.join(SHARE_ID), "t\n")?;
+        std::fs::write(top.join(".parent/pages-1.img"), "old")?;
+        let merged = temp.path().join("merged");
+        std::fs::create_dir_all(&merged)?;
+        std::fs::write(merged.join("pages-1.img"), "merged")?;
+
+        let lease = cache.relink(&[top.as_path()], &merged)?;
+        let levels = super::super::chain::levels(lease.path());
+        assert_eq!(levels.len(), 2);
+        let pages = |level: &PathBuf| std::fs::read_to_string(level.join("pages-1.img"));
+        assert_eq!(pages(&levels[0])?, "top");
+        assert_eq!(pages(&levels[1])?, "merged");
+        assert_eq!(std::fs::read_to_string(lease.path().join(SHARE_ID))?, "t\n");
+        let path = lease.path().to_path_buf();
+        drop(lease);
+        assert!(!path.exists());
+
+        // A base that is not there leaves nothing behind.
+        let gone = temp.path().join("gone");
+        assert!(cache.relink(&[top.as_path()], &gone).is_err());
+        let left: Vec<_> = std::fs::read_dir(temp.path().join("cache"))?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect::<std::io::Result<_>>()?;
+        assert!(left.is_empty(), "{left:?}");
         Ok(())
     }
 
