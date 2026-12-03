@@ -46,6 +46,11 @@
 | `out_len` | int | 观测（工具输出）字节数 |
 | `exit` | int/null | 工具退出码（能拿到时） |
 | `mutates` | bool | 粗分类：该动作是否可能改仓库状态（`view/search/finish` 为 false；`execute_bash` 一律 true）。供"组内公共前缀"和停放分析用，**不用于正确性** |
+| `out_sha` | str | 观测（工具输出全文）的 sha256 前 16 位。E15 回放时逐步比对，与 fingerprint 互补 |
+| `net` | bool | 动作是否依赖网络（pip/conda/apt install、git fetch/clone、curl、wget）。回放结果可能和采集时不同，校验时单独统计 |
+| `mem_anon_idle`, `mem_file_idle` | int | 沙箱 cgroup 的 anon 和 file（字节），在本步动作执行**之前**读取，也就是 think 段结束时：停放能释放的是 anon，file（page cache、可写层）是可回收的 |
+| `mem_anon_after`, `mem_file_after` | int | 本步动作执行**之后**立刻读取 |
+| `mem_peak` | int | cgroup 的 `memory.peak`：容器启动以来的高水位，不是每步单独的峰值（6.8 内核不能按步重置） |
 
 ### 2.2 episode
 
@@ -64,7 +69,9 @@
 | `end` | str | `finish / max_steps / timeout / truncation / env_timeout / llm_error / unknown` |
 | `reward_rec` | float/null | 采集时的 reward |
 | `timing` | str | `abs`（自己采的，所有时刻都是真实时间戳）/ `dur`（公开数据，只有每步时长，没有到达时间） |
-| `container_mem_peak` | int/null | 采样到的容器内存峰值（字节），可选 |
+| `container_mem_peak` | int/null | 容器内存峰值（字节，取 cgroup `memory.peak`） |
+| `mem_ready` | obj/null | 沙箱就绪时 cgroup 的 {anon, file, shmem, cur, peak} |
+| `image_digests` | list | 镜像的 RepoDigests（`repo@sha256:…`）。E0 按 digest 预转换镜像，回放时用同一个 |
 
 **沙箱生命周期**（`timing="abs"`）：
 
@@ -103,7 +110,9 @@ t_ms,kind,key,value
 1520.3,vllm,num_requests_running,8
 1520.3,vllm,num_requests_waiting,0
 1520.3,vllm,kv_cache_usage,0.31
-3011.0,mem,<episode_id>,734003200
+1520.3,vllm,ttft_sum,812.4          # 累积直方图：窗口内平均 TTFT = Δsum/Δcount（rLLM 不走流式，拿不到单请求 TTFT）
+1520.3,vllm,ttft_count,301
+3011.0,mem_anon,<episode_id>,73400320   # 每 1 s 读一次沙箱 cgroup：mem_anon / mem_file / mem_cur
 ```
 
 ## 5. 与回放器（E15，待实现）的约定
