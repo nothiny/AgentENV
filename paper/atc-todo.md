@@ -19,34 +19,28 @@
 
 测试 prompt 在 [prompts/](prompts/README.md)：每项一份，整段复制给 Codex。
 
-- [ ] **V1 mapped_ratio**（yzd_106 可跑）
-  - [ ] 合成负载：E5，读取 `nr_mapped`、`nr_overlaid`、`nr_share_read`
-  - [ ] 真实负载：Jupyter/pandas 1 GB → snapshot → launch 4 个 → 5 轮 pause/resume
-  - 判定：≥ 90% 算通过；偏低就查 Bug 4（有子进程时不共享）
-  - 结果：[results/V1-mapped-ratio.md](results/V1-mapped-ratio.md)
-- [ ] **V2 守卫下的 RSS 增长**（yzd_106 可跑）
-  - [ ] Go：`FreeOSMemory` 循环
-  - [ ] jemalloc：`LD_PRELOAD`
-  - [ ] glibc Python：对照
-  - 对比 CT-share-u 和 CT-runc-u 在第 N 轮的 RSS 与总 PSS
-  - 判定：增长 ≤ 工作集的 10% 算通过；更大就考虑放宽守卫
-  - 结果：[results/V2-guard-rss.md](results/V2-guard-rss.md)
-- [ ] **V3 32 并发以上的串行瓶颈**（yzd_106 只看趋势，正式测量在新机器上）
-  - [ ] yzd_106：E3，N = 1、8、32、64、128，`BENCH_POOL_LOW=128`，对比 FC
+- [x] **V1 mapped_ratio**（yzd_106）
+  - [x] 合成负载 E5：95.2%–98.0%，通过
+  - [x] 真实负载 E18：未通过。pyjemalloc 44%（尺寸类空洞），go 降到 77.5%（EINVAL 后回退到 mmap，导致碎片化），py 66%–72%（真实脏页，并非映射失败）；都不是 Bug 4
+  - [ ] V1b：修复问题 4、6 并修正工作负载后重跑
+  - 结果：[results/V1-mapped-ratio.md](results/V1-mapped-ratio.md)：机制缺口在空洞和碎片化，修复后重测
+- [~] **V2 守卫下的 RSS 增长**（yzd_106）
+  - [x] Go：RSS 没有增长（EINVAL 后回退到 mmap，内存照样归还），代价转移到 VMA 碎片化
+  - [ ] V2b：jemalloc 和 glibc 这两组在 runc 下也不归还内存，测不出守卫的影响；改工作负载后重测（`malloc_trim`、jemalloc 用 background_thread）
+  - 结果：[results/V2-guard-rss.md](results/V2-guard-rss.md)：ΔRSS ≤ 0.2%，达标；但密度会随写入和合并流失（问题 10）
+- [ ] **V3 32 并发以上的串行瓶颈**
+  - [x] yzd_106：恢复吞吐固定在每秒 14–15 次，约有 70 ms 是串行的；调大并发上限没有用，`spawn_ms` 膨胀最明显
   - [ ] 新机器：同样扫描，加 `restore_concurrency` 取 8、32、128
-  - [ ] 新机器：perf、`perf lock`、PSI 定位
-  - 判定：128 并发时仍明显落后 FC，主图 1 就改为比较"内存预算下的容量"
+  - [ ] 新机器：perf、`perf lock`、PSI 定位（**第一优先级**：停放方案的上限取决于它）
   - 结果：[results/V3-concurrency.md](results/V3-concurrency.md)
-- [ ] **V4 热集召回和精度**（yzd_106 可跑，用 `multinode-chain` 环境）
-  - [ ] S0→S3 演化，节点 B 冷启动；记录 `demand_bytes` 和 `prefetch_bytes`
-  - [ ] 用 S3 与 S3′ 的 `HotRuns` 算召回和精度
-  - [ ] 延迟 2 ms 和 20 ms（`AENV_TEST_DUMP_RANGE_DELAY_MS`）
-  - 判定：召回 ≥ 80%、精度 ≥ 50% 算通过
+- [x] **V4 热集召回和精度**（yzd_106）：不成立
+  - 懒加载在就绪前就把全部数据拉完了（FUSE 根不做根映射，随机写把段切碎）；hot 比 nohot 慢 10 倍（小区间串行发请求）；召回 46% 和精度 42% 被 fault-around 放大了
+  - [ ] V4b：修复问题 12a、12b、12c 后重跑
   - 结果：[results/V4-hotset.md](results/V4-hotset.md)
-- [ ] **V5 CT-uffd 可行性**
-  - [x] 特性检查：在 yzd_106 上以 root 运行，`uffd` 和 `uffd-noncoop` 都可用；`unprivileged_userfaultfd=0`；CRIU 不使用 USER_MODE_ONLY
-  - [ ] 新机器：实测在 userns 下能否跑通（预计 EPERM）
-  - 结果：[results/V5-uffd.md](results/V5-uffd.md) — 预计在我们的部署约束下不可用（待实测）
+- [x] **V5 CT-uffd 可行性**（yzd_106）：在 userns 下不可用
+  - 不带标志的 userfaultfd 返回 EPERM，只有 user-mode-only 能用，而 CRIU lazy-pages 不能用 user-mode-only
+  - [-] 新机器把 sysctl 设为 1 的那项：不做，论文里定性论证
+  - 结果：[results/V5-uffd.md](results/V5-uffd.md)
 - [ ] **V6 真实 trace 中的空闲比例**（拿到 trace 后做）
   - 判定：空闲比例低于约 50%，就把 Exp-1 里的停放部分降级
   - 结果：[results/V6-idle.md](results/V6-idle.md)
@@ -62,7 +56,7 @@
 - [ ] D5 trace 格式（加入 think time 和组结构）、转换器、开环回放器 E15（约 3 天）
 - [~] D6 负载：E18 已有 Python（glibc）、Python + jemalloc、Go；还缺 Jupyter 和 DBVol
 - [ ] D7 跨节点 E16：MinIO 加两节点，`tc netem`（约 1.5 天）
-- [ ] D8 CT-uffd，限 2 天，见 atc-plan.md 的 D8 说明
+- [-] D8 CT-uffd：不做，V5 已证明在 userns 下不可用，改为定性对比
 - [x] D9 `scripts/bench/setup/setup.sh`、每次运行的 `manifest.json`、`scripts/benchmark/plots/`（4 张图）
 - [-] （可选）`BENCH_RESTORE_CONC` 环境变量：不需要，`--set restore_concurrency=N` 已经可以
 - [ ] （视 V1 结果）Bug 4：有子进程时的 VMA 共享
