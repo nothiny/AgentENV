@@ -1,0 +1,175 @@
+share-pages: merge the guard's ranges across the smallest gaps
+
+The DONTNEED guard holds at most SHARE_GUARD_MAX ranges. They were merged
+as they came: past the limit, a new run widened the range closest to it,
+whatever the gap, so a Go heap restored after its runtime had replaced
+freed spans covered terabytes of unrelated address space. The runs are now
+collected (up to SHARE_GUARD_COLLECT), sorted, joined where they touch,
+and only the smallest gaps between them are closed until SHARE_GUARD_MAX
+remain. The log counts the private pages the closed gaps cover.
+
+diff --git a/criu/pie/restorer.c b/criu/pie/restorer.c
+--- a/criu/pie/restorer.c
++++ b/criu/pie/restorer.c
+@@ -1511,22 +1511,25 @@ static int fd_poll(int inotify_fd)
+  * filter makes such calls fail with EINVAL instead: the program sees the
+  * advice refused and its data unchanged. Its ranges are exactly the runs
+  * mapped from the images: memory read into a VMA beside them is private
+- * and zeroes as usual. Touching runs merge; past SHARE_GUARD_MAX the
+- * closest merge too, covering the private pages between them (refused
+- * advice keeps memory, which is the safe side; the log counts them). The
+- * scan is linear, and only madvise(MADV_DONTNEED) calls reach it. A call
+- * is refused if any page of [addr, addr + len) is in a range, wherever it
+- * starts.
++ * and zeroes as usual. The runs are collected (up to SHARE_GUARD_COLLECT),
++ * sorted, and touching ones joined; past SHARE_GUARD_MAX ranges, the
++ * smallest gaps between them are closed first, covering the fewest private
++ * pages (refused advice keeps memory, which is the safe side; the log counts
++ * them). The scan is linear, and only madvise(MADV_DONTNEED) calls reach
++ * it. A call is refused if any page of [addr, addr + len) is in a range,
++ * wherever it starts.
+  */
+ #define SHARE_GUARD_MAX 360
++#define SHARE_GUARD_COLLECT 4096
+ #define SHARE_GUARD_HEAD 35
+ #define SHARE_GUARD_RANGE 11
+ 
+-static struct {
++static struct guard_range {
+ 	unsigned long start, end;
+-} guard_ranges[SHARE_GUARD_MAX];
++} guard_ranges[SHARE_GUARD_COLLECT];
++static unsigned long guard_gaps[SHARE_GUARD_COLLECT];
+ static unsigned int guard_n;
+-/* Private pages the guard covers after merging past SHARE_GUARD_MAX. */
++/* Private pages the guard covers between runs it joined. */
+ static unsigned long guard_overcover;
+ static struct sock_filter guard_prog[SHARE_GUARD_HEAD + SHARE_GUARD_MAX * SHARE_GUARD_RANGE + 1];
+ static unsigned short guard_len;
+@@ -1536,22 +1539,13 @@ static void guard_add(unsigned long start, unsigned long end)
+ 	unsigned int i, best = 0;
+ 	unsigned long gap = -1UL;
+ 
+-	for (i = 0; i < guard_n; i++) {
+-		if (start <= guard_ranges[i].end && end >= guard_ranges[i].start) {
+-			if (start < guard_ranges[i].start)
+-				guard_ranges[i].start = start;
+-			if (end > guard_ranges[i].end)
+-				guard_ranges[i].end = end;
+-			return;
+-		}
+-	}
+-	if (guard_n < SHARE_GUARD_MAX) {
++	if (guard_n < SHARE_GUARD_COLLECT) {
+ 		guard_ranges[guard_n].start = start;
+ 		guard_ranges[guard_n].end = end;
+ 		guard_n++;
+ 		return;
+ 	}
+-	/* Full: widen the range closest to the new one over it. */
++	/* More runs than can be collected: widen the range closest to the new one over it. */
+ 	for (i = 0; i < guard_n; i++) {
+ 		unsigned long g = start > guard_ranges[i].end ? start - guard_ranges[i].end :
+ 				  guard_ranges[i].start > end ? guard_ranges[i].start - end : 0;
+@@ -1568,6 +1562,93 @@ static void guard_add(unsigned long start, unsigned long end)
+ 		guard_ranges[best].end = end;
+ }
+ 
++/* Shell sorts (no libc here). */
++static void guard_sort_ranges(void)
++{
++	unsigned int gap, i, j;
++
++	for (gap = guard_n / 2; gap; gap /= 2)
++		for (i = gap; i < guard_n; i++) {
++			unsigned long s = guard_ranges[i].start, e = guard_ranges[i].end;
++
++			for (j = i; j >= gap && guard_ranges[j - gap].start > s; j -= gap) {
++				guard_ranges[j].start = guard_ranges[j - gap].start;
++				guard_ranges[j].end = guard_ranges[j - gap].end;
++			}
++			guard_ranges[j].start = s;
++			guard_ranges[j].end = e;
++		}
++}
++
++static void guard_sort_gaps(unsigned int n)
++{
++	unsigned int gap, i, j;
++
++	for (gap = n / 2; gap; gap /= 2)
++		for (i = gap; i < n; i++) {
++			unsigned long v = guard_gaps[i];
++
++			for (j = i; j >= gap && guard_gaps[j - gap] > v; j -= gap)
++				guard_gaps[j] = guard_gaps[j - gap];
++			guard_gaps[j] = v;
++		}
++}
++
++/*
++ * Sorts the collected runs and joins those that touch or overlap; then, while
++ * more than SHARE_GUARD_MAX remain, closes the smallest gaps between them:
++ * every gap below the (n - SHARE_GUARD_MAX)th smallest, and as many equal
++ * to it as are still needed.
++ */
++static void guard_reduce(void)
++{
++	unsigned int i, n = 0, k, equal;
++	unsigned long limit;
++
++	guard_sort_ranges();
++	for (i = 0; i < guard_n; i++) {
++		if (n && guard_ranges[i].start <= guard_ranges[n - 1].end) {
++			if (guard_ranges[i].end > guard_ranges[n - 1].end)
++				guard_ranges[n - 1].end = guard_ranges[i].end;
++			continue;
++		}
++		guard_ranges[n].start = guard_ranges[i].start;
++		guard_ranges[n].end = guard_ranges[i].end;
++		n++;
++	}
++	guard_n = n;
++	if (guard_n <= SHARE_GUARD_MAX)
++		return;
++
++	k = guard_n - SHARE_GUARD_MAX;
++	for (i = 0; i + 1 < guard_n; i++)
++		guard_gaps[i] = guard_ranges[i + 1].start - guard_ranges[i].end;
++	guard_sort_gaps(guard_n - 1);
++	limit = guard_gaps[k - 1];
++	for (i = 0, equal = 0; i < k; i++)
++		if (guard_gaps[i] == limit)
++			equal++;
++
++	n = 0;
++	for (i = 0; i < guard_n; i++) {
++		if (n) {
++			unsigned long g = guard_ranges[i].start - guard_ranges[n - 1].end;
++
++			if (g < limit || (g == limit && equal)) {
++				if (g == limit)
++					equal--;
++				guard_overcover += g / PAGE_SIZE;
++				guard_ranges[n - 1].end = guard_ranges[i].end;
++				continue;
++			}
++		}
++		guard_ranges[n].start = guard_ranges[i].start;
++		guard_ranges[n].end = guard_ranges[i].end;
++		n++;
++	}
++	guard_n = n;
++}
++
+ #define GUARD_STMT(c, k) ((struct sock_filter){ (c), 0, 0, (k) })
+ #define GUARD_JUMP(c, k, t, f) ((struct sock_filter){ (c), (t), (f), (k) })
+ #define GUARD_ALLOW SECCOMP_RET_ALLOW
+@@ -1581,6 +1662,7 @@ static void build_share_guard(void)
+ 
+ 	if (!guard_n)
+ 		return;
++	guard_reduce();
+ 	/* The mark the dump side skips the guard by. */
+ 	f[n++] = GUARD_STMT(BPF_JMP | BPF_JA, 0);
+ 	f[n++] = GUARD_STMT(BPF_LD | BPF_IMM, SHARE_GUARD_MARK);

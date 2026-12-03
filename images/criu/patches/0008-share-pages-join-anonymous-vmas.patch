@@ -1,0 +1,81 @@
+share-pages: restore adjacent alike anonymous VMAs as one
+
+A heap restored with --share-pages is many VMAs side by side: the runs it
+still maps from the images and anonymous memory between them (written
+pages, and ranges a runtime replaced: Go answers a refused
+madvise(MADV_DONTNEED) with mmap(MAP_FIXED)). The next dump writes all of
+them as anonymous memory, but as separate VMAs, and a run is mapped only
+within one VMA, so the pieces fall below the mapping threshold and are
+read, more with every pause. In a task without children, adjacent private
+anonymous VMAs alike in every respect, in no copy-on-write pair, are now
+restored as one VMA.
+
+diff --git a/criu/mem.c b/criu/mem.c
+--- a/criu/mem.c
++++ b/criu/mem.c
+@@ -1985,6 +1985,56 @@ static int maybe_disable_thp(struct pstree_item *t, struct page_read *pr)
+ 	return 0;
+ }
+ 
++/*
++ * --share-pages: a sandbox's heap restored from a dump it mapped is many
++ * VMAs side by side: the runs it still maps from the images, and between
++ * them anonymous memory (pages it wrote, and ranges a runtime replaced, as
++ * Go does with mmap(MAP_FIXED) when madvise(MADV_DONTNEED) is refused). All
++ * of them are dumped as anonymous memory, alike, but as separate VMAs, and
++ * a run is mapped only within one VMA, so the pieces fall below the mapping
++ * threshold and are read. Adjacent private anonymous VMAs alike in every
++ * respect are restored as one (the kernel would merge them anyway). Only in
++ * a task without children, and never a VMA in a copy-on-write pair with a
++ * parent or child (prepare_cow_vmas() ran before).
++ */
++static void share_join_vmas(struct pstree_item *t, struct vm_area_list *vmas)
++{
++	struct vma_area *vma, *next;
++	unsigned int joined = 0;
++
++	if (!opts.share_pages || !list_empty(&t->children))
++		return;
++
++	list_for_each_entry_safe(vma, next, &vmas->h, list) {
++		VmaEntry *a, *b;
++
++		if (&next->list == &vmas->h)
++			break;
++		a = vma->e;
++		b = next->e;
++		if (a->end != b->start || vma->pvma || next->pvma || !vma_area_is(vma, VMA_ANON_PRIVATE) ||
++		    a->status != b->status || a->prot != b->prot || a->flags != b->flags ||
++		    a->has_madv != b->has_madv || a->madv != b->madv || a->has_fdflags || b->has_fdflags ||
++		    (a->flags & (MAP_GROWSDOWN | MAP_HUGETLB)))
++			continue;
++		/* next goes into vma; vma stays the cursor's previous entry. */
++		a->end = b->end;
++		list_del(&next->list);
++		vmas->nr--;
++		joined++;
++		next = vma;
++	}
++	if (joined) {
++		unsigned long longest = 0;
++
++		list_for_each_entry(vma, &vmas->h, list)
++			if (vma_area_is_private(vma, kdat.task_size) && vma_area_len(vma) / PAGE_SIZE > longest)
++				longest = vma_area_len(vma) / PAGE_SIZE;
++		vmas->nr_priv_pages_longest = longest;
++		pr_info("share-pages: joined %u adjacent anonymous VMAs, %u left\n", joined, vmas->nr);
++	}
++}
++
+ int prepare_mappings(struct pstree_item *t)
+ {
+ 	int ret = 0;
+@@ -1999,6 +2049,8 @@ int prepare_mappings(struct pstree_item *t)
+ 	if (vmas->nr == 0) /* Zombie */
+ 		goto out;
+ 
++	share_join_vmas(t, vmas);
++
+ 	/* Reserve a place for mapping private vma-s one by one */
+ 	addr = mmap(NULL, vmas->rst_priv_size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, 0, 0);
+ 	if (addr == MAP_FAILED) {

@@ -214,7 +214,13 @@ impl ContainerSandboxFactory {
         if shared_pages && config.container.dump_flatten_depth > 0 && !merge {
             warn!(criu = %criu.display(), "this CRIU lacks images/criu's patch 0005; long dump chains are not merged");
         }
-        *MERGE_CRIU.lock().unwrap() = merge.then(|| criu.clone());
+        *MERGE_CRIU.lock().unwrap() = merge.then(|| {
+            let keep_root = criu_feature(&criu, "merge_images_keep_root");
+            if !keep_root {
+                warn!(criu = %criu.display(), "this CRIU's merge-images lacks --keep-root; dump chains are merged in full");
+            }
+            (criu.clone(), keep_root)
+        });
         if shared_pages
             && config.container.shared_pages_discard == crate::cfg::SharedPagesDiscard::Reread
         {
@@ -330,8 +336,9 @@ fn pause_support(runtime: &str, criu: &Path) -> std::result::Result<(), String> 
 static NETWORK_LOCK_SKIP: AtomicBool = AtomicBool::new(false);
 
 /// The CRIU that merges long dump chains (`criu merge-images`, images/criu's
-/// patch 0005), when this node has one; set at startup.
-static MERGE_CRIU: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// patch 0005), when this node has one, and whether it can merge only the
+/// levels above a chain's root (`--keep-root`); set at startup.
+static MERGE_CRIU: Mutex<Option<(PathBuf, bool)>> = Mutex::new(None);
 
 /// Whether `criu check --feature FEATURE` passes for the CRIU at `criu`.
 fn criu_feature(criu: &Path, feature: &str) -> bool {
@@ -2155,10 +2162,18 @@ impl ContainerSandbox {
     /// running. Nothing waits for it: dumps taken meanwhile build on the
     /// chain as it is, and once it is written, later dumps build on it
     /// ([`Self::adopt_merge`]). A restore then reads a few levels instead of
-    /// a growing chain, and a snapshot carries no pages the chain wrote over.
+    /// a growing chain. While the levels above the chain's root are small
+    /// next to it (`container.dump_flatten_keep_root_max_pct`), only they are
+    /// merged and the root stays: sandboxes restored from it keep sharing its
+    /// pages ([`chain::merge_kind`]). Past that, the chain is merged in full,
+    /// and a snapshot carries no pages the chain wrote over.
     fn start_flatten(&self) {
-        let limit = ConfigManager::global_config().container.dump_flatten_depth;
-        let Some(criu) = MERGE_CRIU.lock().unwrap().clone() else {
+        let config = &ConfigManager::global_config().container;
+        let (limit, keep_root_max_pct) = (
+            config.dump_flatten_depth,
+            config.dump_flatten_keep_root_max_pct,
+        );
+        let Some((criu, keep_root)) = MERGE_CRIU.lock().unwrap().clone() else {
             return;
         };
         self.adopt_merge();
@@ -2173,9 +2188,15 @@ impl ContainerSandbox {
                 _ => return,
             }
         };
-        if !chain::wants_merge(&dir, limit) {
+        let Some(kind) = chain::merge_kind(&dir, limit, keep_root_max_pct) else {
             return;
-        }
+        };
+        // A CRIU without --keep-root merges only in full.
+        let kind = if keep_root {
+            kind
+        } else {
+            chain::MergeKind::Full
+        };
         // The merge keeps the top's name: a later chain finds it by it, and
         // a chain without one is not merged.
         let levels = chain::levels(&dir);
@@ -2191,7 +2212,7 @@ impl ContainerSandbox {
             let cache = Arc::clone(&restores.dumps);
             // The chain stays while it is read, whatever becomes of the sandbox.
             let merged = tokio::task::spawn_blocking(move || {
-                let merged = cache.flatten(&criu, &dir);
+                let merged = cache.flatten(&criu, &dir, kind);
                 drop(held);
                 merged
             })
@@ -2214,6 +2235,7 @@ impl ContainerSandbox {
                     container = %container,
                     merge = number,
                     depth,
+                    kind = ?kind,
                     dump = %dump.display(),
                     elapsed_ms = started.elapsed().as_millis() as u64,
                     "dump chain merged; later dumps build on it"

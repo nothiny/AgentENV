@@ -44,25 +44,64 @@ pub(super) fn levels(dir: &Path) -> Vec<PathBuf> {
     levels
 }
 
-/// Whether the dump chain at `dir` is worth merging into one dump: it has
-/// `depth_limit` levels behind it, or two or more whose own files take over
-/// twice those of its oldest level, as when later dumps rewrote most of its
-/// pages. 0 never merges.
-pub(super) fn wants_merge(dir: &Path, depth_limit: usize) -> bool {
+/// How a dump chain is merged into one level (see [`merge_kind`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MergeKind {
+    /// The levels above the chain's root become one level whose parent is
+    /// the root (`criu merge-images --keep-root`): what is copied is what
+    /// those levels wrote.
+    Upper,
+    /// The whole chain becomes one level without parents: every page is
+    /// copied, and pages later levels wrote over are dropped.
+    Full,
+}
+
+/// Whether, and how, the dump chain at `dir` is worth merging.
+///
+/// - It is merged once it has `depth_limit` levels behind it: the levels
+///   above its root only (the root, which other sandboxes restored from it
+///   map too, stays shared) while their own files take under
+///   `keep_root_max_pct` percent of the root's; past that, in full, which
+///   also drops the root's pages they wrote over. 0 always merges in full.
+/// - It is merged in full sooner if two or more levels above the root take
+///   more than the root, as when later dumps rewrote most of its pages.
+///
+/// 0 never merges.
+pub(super) fn merge_kind(
+    dir: &Path,
+    depth_limit: usize,
+    keep_root_max_pct: u64,
+) -> Option<MergeKind> {
     if depth_limit == 0 {
-        return false;
+        return None;
     }
     let levels = levels(dir);
     let depth = levels.len() - 1;
-    if depth >= depth_limit {
-        return true;
-    }
-    if depth < 2 {
-        return false;
+    if depth == 0 {
+        return None;
     }
     let bytes: Vec<u64> = levels.iter().map(|level| own_bytes(level)).collect();
-    let oldest = bytes[bytes.len() - 1];
-    oldest > 0 && bytes.iter().sum::<u64>() > 2 * oldest
+    let root = bytes[depth];
+    let upper: u64 = bytes[..depth].iter().sum();
+    if depth >= depth_limit {
+        let upper_fits = keep_root_max_pct > 0
+            && u128::from(upper) * 100 < u128::from(root) * u128::from(keep_root_max_pct);
+        return Some(if upper_fits {
+            MergeKind::Upper
+        } else {
+            MergeKind::Full
+        });
+    }
+    (depth >= 2 && root > 0 && upper > root).then_some(MergeKind::Full)
+}
+
+/// Makes the level `parent` (its own images, hard linked, so the very
+/// files) the parent of the dump at `dir`, which has none.
+pub(super) fn link_parent(dir: &Path, parent: &Path) -> Result<()> {
+    link_level(parent, &dir.join(PARENT_DIR))?;
+    let link = dir.join(PARENT_LINK);
+    std::os::unix::fs::symlink(PARENT_DIR, &link)
+        .with_context(|| format!("link {} to {PARENT_DIR}", link.display()))
 }
 
 /// Bytes of the regular files of one level, its own images.
@@ -312,21 +351,47 @@ mod tests {
 
     #[test]
     fn chains_are_merged_when_deep_or_mostly_rewritten() -> Result<()> {
+        use MergeKind::{Full, Upper};
         let temp = tempfile::tempdir()?;
-        let case = |name: &str, sizes: &[usize], limit: usize| -> Result<bool> {
-            let dir = temp.path().join(name);
-            chain_of(&dir, sizes)?;
-            Ok(wants_merge(&dir, limit))
-        };
-        // Deep enough.
-        assert!(case("deep", &[1, 1, 1, 1, 100], 4)?);
-        assert!(!case("shallow", &[1, 1, 1, 100], 4)?);
-        // Later levels rewrote more than the oldest twice over.
-        assert!(case("rewritten", &[100, 100, 1, 100], 4)?);
+        let pct =
+            |name: &str, sizes: &[usize], limit: usize, pct: u64| -> Result<Option<MergeKind>> {
+                let dir = temp.path().join(name);
+                chain_of(&dir, sizes)?;
+                Ok(merge_kind(&dir, limit, pct))
+            };
+        let case = |name: &str, sizes: &[usize], limit: usize| pct(name, sizes, limit, 25);
+        // Deep enough: above the root only while that is small next to it.
+        assert_eq!(case("deep", &[1, 1, 1, 1, 100], 4)?, Some(Upper));
+        assert_eq!(case("deep-big", &[20, 10, 10, 10, 100], 4)?, Some(Full));
+        assert_eq!(case("deep-quarter", &[10, 5, 5, 5, 100], 4)?, Some(Full));
+        assert_eq!(pct("deep-24", &[9, 5, 5, 5, 100], 4, 25)?, Some(Upper));
+        // 0: always in full.
+        assert_eq!(pct("deep-off", &[1, 1, 1, 1, 100], 4, 0)?, Some(Full));
+        assert_eq!(case("shallow", &[1, 1, 1, 100], 4)?, None);
+        // Later levels rewrote more than the root.
+        assert_eq!(case("rewritten", &[100, 100, 1, 100], 4)?, Some(Full));
         // One level on top is never merged for its size.
-        assert!(!case("one", &[500, 100], 4)?);
+        assert_eq!(case("one", &[500, 100], 4)?, None);
+        assert_eq!(case("alone", &[100], 1)?, None);
         // 0 never merges.
-        assert!(!case("off", &[1, 1, 1, 1, 1, 1], 0)?);
+        assert_eq!(case("off", &[1, 1, 1, 1, 1, 1], 0)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_linked_parent_is_the_very_files() -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let temp = tempfile::tempdir()?;
+        let (dir, root) = (temp.path().join("dir"), temp.path().join("root"));
+        std::fs::create_dir_all(&dir)?;
+        std::fs::create_dir_all(&root)?;
+        std::fs::write(root.join("pages-1.img"), "root")?;
+        link_parent(&dir, &root)?;
+        assert_eq!(levels(&dir).len(), 2);
+        assert_eq!(
+            std::fs::metadata(dir.join(PARENT_LINK).join("pages-1.img"))?.ino(),
+            std::fs::metadata(root.join("pages-1.img"))?.ino()
+        );
         Ok(())
     }
 

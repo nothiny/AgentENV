@@ -230,6 +230,13 @@ pub struct ContainerConfig {
     /// that still reaches 8 levels makes the next dump a full one.
     #[config(default = 4usize)]
     pub dump_flatten_depth: usize,
+    /// With `dump_flatten_depth`: a chain is merged above its root only
+    /// (`criu merge-images --keep-root`, images/criu's patch 0005), so the
+    /// root stays shared with other sandboxes restored from it, while the
+    /// levels above take under this percent of the root; past that, in full.
+    /// 0 always merges in full (the root's sharing is lost for the sandbox).
+    #[config(default = 25u64)]
+    pub dump_flatten_keep_root_max_pct: u64,
     /// A CRIU to checkpoint and restore with instead of the one on `PATH`,
     /// e.g. one built with images/criu's patches.
     #[config(env = "AENV_CONTAINER_CRIU_PATH", parse_env = parse_required_path)]
@@ -2035,6 +2042,7 @@ mod tests {
         assert!(config.container.shared_pages_root_map);
         assert_eq!(config.container.criu_network_lock, CriuNetworkLock::Skip);
         assert_eq!(config.container.dump_flatten_depth, 4);
+        assert_eq!(config.container.dump_flatten_keep_root_max_pct, 25);
         config.validate_enabled_backends().unwrap();
         config.container.restore_concurrency = 0;
         let err = config.validate_enabled_backends().unwrap_err();

@@ -50,7 +50,7 @@ paused many times, writing a few pages each time, has a dirty page every few
 dozen pages by the fourth pause. Nearly every run then fell below the
 mapping threshold and was read: about 75% of 1 GiB per resume, about 110 ms
 more per pause. With it, a resume copies what the chain wrote.
-A root on FUSE (a level the server fetches lazily) is not mapped that way:
+Without patch 0009, a root on FUSE (a level the server fetches lazily) is not mapped that way:
 the copy-on-write of each page read over it would first fetch the page it
 replaces. There only ranges one image holds are mapped, as before.
 In `shared_pages_discard = "reread"` mode, `MADV_DONTNEED` on such a page
@@ -70,6 +70,35 @@ parents:
 `criu check --feature merge_images` tells a CRIU that has it. The container
 backend uses it to merge a running sandbox's chain in the background
 (`container.dump_flatten_depth`).
+With `--keep-root`, a run of pages whose newest copy is the chain root's
+is written as an in-parent entry instead, and the caller links DIR/parent
+to that root: the merge copies only what the levels above the root wrote,
+and sandboxes restored from the root keep sharing its pages
+(`merge_images_keep_root`; `container.dump_flatten_keep_root_max_pct`).
+
+`patches/0006-share-pages-guard-merge-smallest-gaps.patch`: the guard's
+ranges are collected, sorted and joined across the smallest gaps first when
+there are more than it holds (360), instead of merging each new run into
+the closest range whatever the gap.
+
+`patches/0007-share-pages-fill-small-holes.patch` adds
+`--share-fill-holes <pages>` (default 8, 0 off): with `--share-images-root`,
+a dump without a parent writes a hole of up to that many pages between
+dumped pages of a private anonymous VMA as zeros, so allocators that leave
+a few pages of each block untouched (size classes) still give runs long
+enough to map.
+
+`patches/0008-share-pages-join-anonymous-vmas.patch`: a restore with
+`--share-pages` joins adjacent private anonymous VMAs alike in every
+respect (in a task without children, outside copy-on-write pairs), so runs
+cross the boundaries an earlier restore's mappings left; a runtime that
+replaces refused `MADV_DONTNEED` ranges with `mmap(MAP_FIXED)`, as Go does,
+otherwise splits its heap into pieces too small to map.
+
+`patches/0009-share-pages-lazy-root-map.patch`: a chain root on FUSE (a
+lazily fetched level) is mapped too (`--no-share-lazy-root-map` turns it
+off); each run of pages a later dump holds is read into anonymous memory
+punched over the root's mapping, so the restore fetches none of the root.
 
 ## What it maps
 
