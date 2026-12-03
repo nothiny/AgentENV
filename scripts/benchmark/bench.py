@@ -18,14 +18,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from aenvbench import experiments, guest, probe, profiles, rl, zoo  # noqa: E402
+from aenvbench import experiments, guest, probe, profiles, replay, rl, zoo  # noqa: E402
 from aenvbench.record import Recorder, Sampler  # noqa: E402
 from aenvbench.server import Server  # noqa: E402
 
-ALL = {**experiments.EXPERIMENTS, **rl.EXPERIMENTS, **zoo.EXPERIMENTS}
+ALL = {**experiments.EXPERIMENTS, **rl.EXPERIMENTS, **zoo.EXPERIMENTS, **replay.EXPERIMENTS}
 WORKLOADS = {"E1": "W-idle", "E2": "W-idle", "E3": "W-mem", "E4": "W-mem", "E5": "W-mem",
              "E6": "W-write-p", "E7": "W-mem", "E8": "W-interleave-k", "E9": "W-micro",
-             "E10": "W-py", "E11": "W-swe", "E12": "W-swe", "E13": "W-swe", "E14": "mixed", "E18": "W-zoo"}
+             "E10": "W-py", "E11": "W-swe", "E12": "W-swe", "E13": "W-swe", "E14": "mixed", "E15": "W-trace", "E18": "W-zoo"}
 
 
 def parse(argv):
@@ -54,6 +54,19 @@ def parse(argv):
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--settle-s", type=float, default=0.0,
                    help="E3/E4: seconds between levels, for the warm pool to refill")
+    # E15 (aenvbench/replay.py): open-loop replay of a W-Trace.
+    p.add_argument("--replay-mode", choices=["sync", "async"], help="E15: default from the trace's meta")
+    p.add_argument("--trainers", type=int, default=1, help="E15: independent trainers (node concurrency)")
+    p.add_argument("--groups-per-step", type=int, default=8, help="E15: groups in a logical training step")
+    p.add_argument("--park-tau", type=float, default=-1.0, help="E15: pause after this many idle seconds; -1 never")
+    p.add_argument("--think-scale", type=float, default=1.0, help="E15: think time multiplier")
+    p.add_argument("--max-steps", type=int, help="E15: actions per episode at most")
+    p.add_argument("--time-limit-s", type=float, help="E15: replay wall time at most")
+    p.add_argument("--start", choices=["snapshot", "cold"], default="snapshot",
+                   help="E15: episodes launch from the task's S0 snapshot, or are created and set up")
+    p.add_argument("--oracle-every", type=int, default=8, help="E15: 1 in M episodes checked; 0 none")
+    p.add_argument("--net-steps", choices=["run", "skip"], default="run",
+                   help="E15: actions marked net (pip install, git fetch...) run, or sleep their time")
     p.add_argument("--sample-period", type=float, default=10.0)
     return p.parse_args(argv)
 
