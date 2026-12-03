@@ -52,6 +52,8 @@ def parse(argv):
     p.add_argument("--max-live", type=int)
     p.add_argument("--duration-s", type=float, help="E14")
     p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--settle-s", type=float, default=0.0,
+                   help="E3/E4: seconds between levels, for the warm pool to refill")
     p.add_argument("--sample-period", type=float, default=10.0)
     return p.parse_args(argv)
 

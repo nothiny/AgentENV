@@ -145,7 +145,7 @@ snapshot() { # box -> SNAP
     check "$MODE: snapshot $2 (HTTP $STATUS)" test "$STATUS" = 201 -a -n "$SNAP"
 }
 launch() { # template -> ID
-    call POST /sandboxes "{\"templateID\":\"$1\",\"timeout\":1800,\"secure\":true}"
+    call POST /sandboxes "{\"templateID\":\"$1\",\"timeout\":1800,\"secure\":false}"
     ID=$(jq -r '.sandboxID // empty' <<<"$BODY_OUT")
     [ "$STATUS" = 201 ] && [ -n "$ID" ]
 }
@@ -168,7 +168,7 @@ run_mode() {
     echo "=== $MODE"
 
     start_node a "$lazy" true
-    call POST /sandboxes-cold "{\"image\":\"$IMAGE\",\"backend\":\"container\",\"timeout\":1800,\"secure\":true,\"cpuCount\":2,\"memoryMB\":$((MIB + 1024))}"
+    call POST /sandboxes-cold "{\"image\":\"$IMAGE\",\"backend\":\"container\",\"timeout\":1800,\"secure\":false,\"cpuCount\":2,\"memoryMB\":$((MIB + 1024))}"
     S=$(jq -r '.sandboxID // empty' <<<"$BODY_OUT")
     check "$MODE: create the source (HTTP $STATUS)" test "$STATUS" = 201 -a -n "$S"
     "$AENV" upload --user root "$S" "$HERE/hot.py" /root/hot.py >/dev/null 2>&1

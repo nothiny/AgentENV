@@ -36,7 +36,11 @@ class Profile:
         # ready from the start, for bursts of launches (E3/E4 at N=32).
         pool_low = os.environ.get("BENCH_POOL_LOW")
         if pool_low:
-            text = re.sub(r"^low_watermark = .*", f"low_watermark = {int(pool_low)}",
+            low_v = int(pool_low)
+            text = re.sub(r"^low_watermark = .*", f"low_watermark = {low_v}",
+                          text, count=1, flags=re.M)
+            text = re.sub(r"^high_watermark = (\d+)",
+                          lambda m: f"high_watermark = {max(int(m.group(1)), low_v)}",
                           text, count=1, flags=re.M)
         keys = {}
         if self.backend == "container":

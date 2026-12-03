@@ -330,12 +330,7 @@ impl LazyStore {
                     continue;
                 };
                 let path = self.file_path(&level.hex, &runs.file);
-                for &(page, count) in &runs.runs {
-                    let at = (page * PAGE).min(*size);
-                    let len = (count * PAGE).min(size - at);
-                    if len == 0 {
-                        continue;
-                    }
+                for (at, len) in hot_jobs(&runs.runs, *size) {
                     push(
                         &mut queue,
                         Job {
@@ -663,6 +658,32 @@ fn fetch_jobs(shared: &Shared) {
 }
 
 /// Reads `[at, at + len)` of the FUSE file `path` ahead into its page cache.
+/// The hot runs of one page image, `(page, count)`, as the byte ranges to
+/// fetch first: sorted, clipped to the file's `size`, and merged where less
+/// than a [`CHUNK`] apart (the store fetches whole chunks, so such a gap
+/// costs at most the chunk it shares), up to [`JOB`] each. A hot set of
+/// thousands of small runs becomes a few large ranged reads instead of a
+/// read, and a network round trip, per run.
+fn hot_jobs(runs: &[(u64, u64)], size: u64) -> Vec<(u64, u64)> {
+    let mut ranges: Vec<(u64, u64)> = runs
+        .iter()
+        .map(|&(page, count)| {
+            let at = page.saturating_mul(PAGE).min(size);
+            (at, at.saturating_add(count.saturating_mul(PAGE)).min(size))
+        })
+        .filter(|(from, to)| to > from)
+        .collect();
+    ranges.sort_unstable();
+    let mut jobs: Vec<(u64, u64)> = Vec::new();
+    for (from, to) in ranges {
+        match jobs.last_mut() {
+            Some((at, end)) if from <= *end + CHUNK && to - *at <= JOB => *end = (*end).max(to),
+            _ => jobs.push((from, to)),
+        }
+    }
+    jobs.into_iter().map(|(at, end)| (at, end - at)).collect()
+}
+
 fn warm(path: &Path, at: u64, len: u64) {
     use std::os::fd::AsRawFd;
     if let Ok(file) = File::open(path) {
@@ -981,6 +1002,22 @@ mod tests {
         assert_eq!((next.priority, next.from, next.to), (1, 1024, 1024 + JOB));
         assert_eq!(queue.jobs.len(), 2);
         Ok(())
+    }
+
+    #[test]
+    fn hot_runs_coalesce_into_few_large_jobs() {
+        // A page in every 16 over 64 MiB: 1024 runs, one 64 KiB apart.
+        let runs: Vec<(u64, u64)> = (0..1024).map(|i| (i * 16, 1)).collect();
+        let jobs = hot_jobs(&runs, 64 << 20);
+        assert_eq!(jobs.len(), 8, "{jobs:?}");
+        assert!(jobs.iter().all(|&(_, len)| len <= JOB));
+        assert_eq!(jobs[0].0, 0);
+        // Runs farther apart than a chunk stay apart; unsorted input and
+        // runs past the end of the file are handled.
+        let jobs = hot_jobs(&[(1024, 4), (0, 2), (1 << 30, 1)], 16 << 20);
+        assert_eq!(jobs, vec![(0, 2 * PAGE), (1024 * PAGE, 4 * PAGE)]);
+        let jobs = hot_jobs(&[(0, 2), (200, 2)], 16 << 20);
+        assert_eq!(jobs, vec![(0, 202 * PAGE)]);
     }
 
     #[tokio::test(flavor = "multi_thread")]

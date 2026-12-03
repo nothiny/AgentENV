@@ -20,6 +20,8 @@ use anyhow::{bail, Context, Result};
 use tokio::sync::{OnceCell, Semaphore};
 use tracing::{info, warn};
 
+use super::chain::MergeKind;
+
 /// The node's restore bound and dump cache.
 pub(super) struct NodeRestores {
     /// One permit per restore preparing or restoring.
@@ -733,9 +735,17 @@ impl DumpCache {
     /// It keeps `dir`'s name (`share-id`), so processes stamped against
     /// `dir` trust their soft-dirty bits against it too, and a dump built on
     /// it holds only what they wrote since. It is a new layer: the record of
-    /// the layer `dir` was packed into is not carried over. Blocks; merges
+    /// the layer `dir` was packed into is not carried over. With
+    /// [`MergeKind::Upper`], only the levels above the chain's root are
+    /// merged, and the new level's parent is the root, hard linked: the
+    /// very files the sandbox maps, and their layer record. Blocks; merges
     /// run one at a time on the node.
-    pub(super) fn flatten(self: &Arc<Self>, criu: &Path, dir: &Path) -> Result<DumpLease> {
+    pub(super) fn flatten(
+        self: &Arc<Self>,
+        criu: &Path,
+        dir: &Path,
+        kind: MergeKind,
+    ) -> Result<DumpLease> {
         let _turn = self.merge_turn.lock().unwrap();
         let key = format!("linked-{}", uuid::Uuid::now_v7().simple());
         let staging = self.root.join(format!("{key}.tmp"));
@@ -744,16 +754,26 @@ impl DumpCache {
         let merged = (|| -> Result<u64> {
             let source =
                 std::fs::canonicalize(dir).with_context(|| format!("resolve {}", dir.display()))?;
+            let root = match kind {
+                MergeKind::Upper => {
+                    let mut levels = super::chain::levels(&source);
+                    anyhow::ensure!(levels.len() > 1, "{} has no parent", source.display());
+                    levels.pop()
+                }
+                MergeKind::Full => None,
+            };
             std::fs::create_dir_all(&self.root)
                 .with_context(|| format!("create {}", self.root.display()))?;
             std::fs::create_dir(&staging)
                 .with_context(|| format!("create {}", staging.display()))?;
             std::os::unix::fs::symlink(&source, staging.join(super::chain::PARENT_LINK))
                 .with_context(|| format!("link {} to {}", staging.display(), source.display()))?;
-            let output = std::process::Command::new(criu)
-                .arg("merge-images")
-                .arg("-D")
-                .arg(&staging)
+            let mut command = std::process::Command::new(criu);
+            command.arg("merge-images").arg("-D").arg(&staging);
+            if root.is_some() {
+                command.arg("--keep-root");
+            }
+            let output = command
                 .arg("-o")
                 .arg(&log)
                 .output()
@@ -774,7 +794,11 @@ impl DumpCache {
                 Err(err) => return Err(err).context("drop the merged dump's layer record"),
             }
             ensure_share_id(&staging)?;
+            // What the merge wrote: the root's files are already counted.
             let bytes = super::snapshot::dir_bytes(&staging)?;
+            if let Some(root) = &root {
+                super::chain::link_parent(&staging, root)?;
+            }
             std::fs::rename(&staging, &target)
                 .with_context(|| format!("move {} to {}", staging.display(), target.display()))?;
             Ok(bytes)
@@ -990,17 +1014,20 @@ mod tests {
         Arc::new(DumpCache::new(dir.join("cache"), capacity))
     }
 
-    /// A stand-in for `criu merge-images -D DIR -o LOG`: links DIR/parent's
-    /// files into DIR, writes a merged page image, removes the link; with
-    /// `fail`, writes a CRIU error to the log and exits 1.
+    /// A stand-in for `criu merge-images -D DIR [--keep-root] -o LOG`: links
+    /// DIR/parent's files into DIR, writes a merged page image (saying
+    /// whether it kept the root), removes the link; with `fail`, writes a
+    /// CRIU error to the log and exits 1.
     fn fake_criu(dir: &Path, fail: bool) -> Result<PathBuf> {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join(if fail { "criu-fail" } else { "criu" });
         let body = if fail {
-            "echo '(00.000001) Error (criu/cr-merge.c:1): merge-images: boom' > \"$5\"; exit 1"
+            "eval log=\\${$#}; \
+             echo '(00.000001) Error (criu/cr-merge.c:1): merge-images: boom' > \"$log\"; exit 1"
         } else {
             "for f in \"$3\"/parent/*; do [ -f \"$f\" ] && ln \"$f\" \"$3\"/; done; \
-             rm \"$3\"/pages-*.img; echo merged > \"$3\"/pages-1.img; rm \"$3\"/parent"
+             k=; [ \"$4\" = --keep-root ] && k=' keep-root'; \
+             rm \"$3\"/pages-*.img; echo \"merged$k\" > \"$3\"/pages-1.img; rm \"$3\"/parent"
         };
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n"))?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
@@ -1018,7 +1045,7 @@ mod tests {
         std::fs::write(top.join(SHARE_ID), "abc\n")?;
         std::fs::write(top.join(crate::snapshot::dump_layer::LAYER_FILE), "{}")?;
 
-        let lease = cache.flatten(&fake_criu(temp.path(), false)?, &top)?;
+        let lease = cache.flatten(&fake_criu(temp.path(), false)?, &top, MergeKind::Full)?;
         let merged = lease.path();
         assert_eq!(
             std::fs::read_to_string(merged.join("pages-1.img"))?,
@@ -1117,13 +1144,65 @@ mod tests {
     }
 
     #[test]
+    fn an_upper_flatten_keeps_the_root_as_its_parent() -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let temp = tempfile::tempdir()?;
+        let cache = cache(temp.path(), u64::MAX);
+        // top -> mid -> root, linked as a materialized chain is.
+        let top = temp.path().join("top");
+        let mid = top.join(".parent");
+        let root = mid.join(".parent");
+        std::fs::create_dir_all(&root)?;
+        std::os::unix::fs::symlink(".parent", top.join("parent"))?;
+        std::os::unix::fs::symlink(".parent", mid.join("parent"))?;
+        std::fs::write(top.join("pages-1.img"), "top")?;
+        std::fs::write(top.join("pstree.img"), "tree")?;
+        std::fs::write(top.join(SHARE_ID), "abc\n")?;
+        std::fs::write(mid.join("pages-1.img"), "mid")?;
+        std::fs::write(root.join("pages-1.img"), "root")?;
+        std::fs::write(root.join(crate::snapshot::dump_layer::LAYER_FILE), "{}")?;
+
+        let lease = cache.flatten(&fake_criu(temp.path(), false)?, &top, MergeKind::Upper)?;
+        let merged = lease.path();
+        assert_eq!(
+            std::fs::read_to_string(merged.join("pages-1.img"))?,
+            "merged keep-root\n"
+        );
+        assert_eq!(std::fs::read_to_string(merged.join(SHARE_ID))?, "abc\n");
+        let levels = super::super::chain::levels(merged);
+        assert_eq!(levels.len(), 2);
+        // The root's very files, and its layer record.
+        assert_eq!(
+            std::fs::metadata(levels[1].join("pages-1.img"))?.ino(),
+            std::fs::metadata(root.join("pages-1.img"))?.ino()
+        );
+        assert!(levels[1]
+            .join(crate::snapshot::dump_layer::LAYER_FILE)
+            .exists());
+        assert!(!merged
+            .join(crate::snapshot::dump_layer::LAYER_FILE)
+            .exists());
+        // Only what the merge wrote counts against the cache.
+        let bytes: Vec<u64> = cache
+            .entries
+            .lock()
+            .unwrap()
+            .values()
+            .filter_map(|entry| entry.dump.get().map(|(_, bytes)| *bytes))
+            .collect();
+        let written = "merged keep-root\n".len() + "tree".len() + "abc\n".len();
+        assert_eq!(bytes, vec![written as u64]);
+        Ok(())
+    }
+
+    #[test]
     fn a_failed_flatten_leaves_nothing_and_says_why() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let cache = cache(temp.path(), u64::MAX);
         let top = temp.path().join("top");
         std::fs::create_dir_all(&top)?;
         std::fs::write(top.join("pages-1.img"), "top")?;
-        let Err(err) = cache.flatten(&fake_criu(temp.path(), true)?, &top) else {
+        let Err(err) = cache.flatten(&fake_criu(temp.path(), true)?, &top, MergeKind::Full) else {
             panic!("the merge succeeded");
         };
         assert!(format!("{err:#}").contains("boom"), "{err:#}");

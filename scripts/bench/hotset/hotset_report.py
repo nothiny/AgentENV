@@ -10,6 +10,11 @@ dump levels both name:
   recall     of the pages K read, the share S3's hot set had named
   precision  of the pages S3's hot set named, the share K read
 
+both per page and per 1 MiB chunk (what the lazy store fetches; it also
+hides the kernel's fault-around, which maps up to 16 cached neighbours of a
+faulting page, so they count as read), and the inflation: S3's hot set over
+the working set the workload reports reading in a step (hot.py's page count).
+
 Snapshot manifests are found in the mode's repository: JSON files whose
 container section has a hot set, matched to S3 and S3b by snapshot id in
 the path or the text, else by age (S3b is the newest).
@@ -55,6 +60,21 @@ def pages(hot):
     return out
 
 
+CHUNK_PAGES = (1 << 20) // 4096
+
+
+def chunks(pages_):
+    return {(d, f, p // CHUNK_PAGES) for d, f, p in pages_}
+
+
+def share(both, of):
+    return both / of if of else None
+
+
+def pct(v):
+    return f"{v:.0%}" if v is not None else "-"
+
+
 def mib(n):
     return f"{n / 2**20:.0f}"
 
@@ -62,13 +82,13 @@ def mib(n):
 def main():
     out = Path(sys.argv[1])
     rows = [json.loads(l) for l in (out / "results.jsonl").read_text().splitlines() if l.strip()]
-    print("| mode | S3 hot set | ready | fetched by ready | step 1 (in box / wall) | step 2 | "
-          "demand | prefetch | recall | precision |")
-    print("|---|---|---|---|---|---|---|---|---|---|")
+    print("| mode | S3 hot set | inflation | ready | fetched by ready | step 1 (in box / wall) | step 2 | "
+          "demand | prefetch | recall (page / chunk) | precision (page / chunk) |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|")
     report = []
     for r in rows:
         recall = precision = "-"
-        rec_v = prec_v = None
+        rec_v = prec_v = rec_c = prec_c = None
         found = manifests(r["repository"]) if os.path.isdir(r["repository"]) else []
         a, b = pick(found, r["s3"]), pick(found, r["s3b"])
         if (a is None or b is None) and len(found) >= 2:
@@ -78,14 +98,19 @@ def main():
             levels = {(d, f) for d, f, _ in pb}
             pa = {p for p in pa if (p[0], p[1]) in levels}
             both = len(pa & pb)
-            rec_v = both / len(pb) if pb else None
-            prec_v = both / len(pa) if pa else None
-            recall = f"{rec_v:.0%}" if rec_v is not None else "-"
-            precision = f"{prec_v:.0%}" if prec_v is not None else "-"
-        report.append({**r, "recall": rec_v, "precision": prec_v})
+            rec_v, prec_v = share(both, len(pb)), share(both, len(pa))
+            ca, cb = chunks(pa), chunks(pb)
+            rec_c, prec_c = share(len(ca & cb), len(cb)), share(len(ca & cb), len(ca))
+        recall, precision = f"{pct(rec_v)} / {pct(rec_c)}", f"{pct(prec_v)} / {pct(prec_c)}"
         first = r["first_step"].split()
+        # hot.py: "ok|bad ELAPSED_MS PAGES" -- the pages its step read.
+        ws = int(first[2]) if len(first) > 2 and first[2].isdigit() else 0
+        inflation = r["s3_hot_pages"] / ws if ws else None
+        report.append({**r, "recall": rec_v, "precision": prec_v, "recall_chunk": rec_c,
+                       "precision_chunk": prec_c, "working_set_pages": ws, "inflation": inflation})
         second = r["second_step"].split()
-        print(f"| {r['mode']} | {r['s3_hot_pages'] * 4096 / 2**20:.0f} MiB | {r['ready_ms']} ms | "
+        infl = f"{inflation:.1f}x" if inflation else "-"
+        print(f"| {r['mode']} | {r['s3_hot_pages'] * 4096 / 2**20:.0f} MiB | {infl} | {r['ready_ms']} ms | "
               f"{mib(r['ready_bytes'])} MiB | {first[1] if len(first) > 1 else '?'} / "
               f"{r['first_step_wall_ms']} ms | {second[1] if len(second) > 1 else '?'} ms | "
               f"{mib(r['demand_bytes'])} MiB | {mib(r['prefetch_bytes'])} MiB | {recall} | {precision} |")
