@@ -12,6 +12,7 @@
 | `M0-new-machine-setup.md` | 新机器部署 | 新机器 | 半天 | 代码已推到 `atc` 分支 |
 | `V3-concurrency-newmachine.md` | V3 正式测量与定位 | 新机器 | 3–4 小时 | M0 |
 | `R0-V1b-V2b-V4b-rerun.md` | 修复后的回归套件，加 V1/V2/V4 重测 | yzd_106 | 约 4 小时 | 新的 CRIU 和 server（含 debug 版）已安装 |
+| `E15-smoke.md` | E15 回放器冒烟（合成 trace），可选公开 R2E 先验小段 | yzd_106 | 约 1 小时 | E15 已同步到 live checkout |
 
 **顺序建议（yzd_106 上同一时间只能有一个 server）：** V5 → V1 → V2 → V4 → V3。新机器上：M0 → V3 → V5 的新机器部分。
 
