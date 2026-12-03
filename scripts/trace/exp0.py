@@ -32,7 +32,7 @@ import csv
 import json
 import math
 import statistics as st
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 
@@ -165,7 +165,7 @@ def analyze(label, eps, taus, cap, out):
         "life_s": {p: q([r["life_s"] for r in rows], p) for p in (0.1, 0.5, 0.9)},
         "idle_per_episode": {p: q([r["idle"] for r in rows], p) for p in (0.1, 0.5, 0.9)},
         "idle_time_weighted": sum(r["think_s"] for r in rows) / life_total if life_total else None,
-        "ends": dict(sorted(defaultdict(int, {e: sum(1 for r in rows if r["end"] == e) for e in {r["end"] for r in rows}}).items())),
+        "ends": dict(sorted(Counter(str(r["end"]) for r in rows).items())),
         "park": {}, "groups": {},
     }
     for tau in taus:

@@ -95,6 +95,11 @@ def r2e_setup(r2e_src):
     return cmds
 
 
+# rLLM's termination reasons (agent_execution_engine.py) -> trace-format names
+RLLM_END = {"env_done": "finish", "max_steps": "max_steps", "timeout": "timeout", "truncation": "truncation",
+            "prompt_truncation": "truncation", "env_timeout": "env_timeout", "error": "error"}
+
+
 def end_of(rec, steps):
     reason = (rec.get("exit_reason") or rec.get("termination_reason") or "").lower()
     for key, val in (("finish", "finish"), ("agent", "finish"), ("max_step", "max_steps"),
@@ -143,7 +148,7 @@ def convert(rec, file_tag, line_no):
                   reward_ms=(c["t_reward1"] - c["t_reward0"]) if c.get("t_reward0") else None,
                   end_ms=c["t_close1"] - a, timing="abs",
                   container_mem_peak=c.get("mem_peak"))
-        ep["end"] = c.get("end") or ep["end"]
+        ep["end"] = RLLM_END.get(c.get("end"), c.get("end")) or ep["end"]
     else:
         ep.update(episode_id=f"{file_tag}:{line_no}", group_id=f"{file_tag}:{repo}:{commit}",
                   group_kind="pseudo", rollout_idx=None, train_step=None, arrive_ms=None,
@@ -165,7 +170,7 @@ def main():
 
     setup = r2e_setup(args.r2e_src)
     tasks = collections.OrderedDict()
-    models, n, bad = collections.Counter(), 0, 0
+    models, empty, n, bad = collections.Counter(), collections.Counter(), 0, 0
     for path in args.inputs:
         tag = Path(path).stem
         with open(path, "rb") as f:
@@ -176,6 +181,11 @@ def main():
                     rec = json.loads(line)
                 except ValueError:
                     bad += 1          # e.g. a truncated last line of a partial download
+                    continue
+                if not rec.get("trajectory_steps"):
+                    # nothing to replay: e.g. the initial prompt exceeded max_prompt_length
+                    # (rLLM raises before the first step; DeepSWE filtered such tasks out)
+                    empty[(rec.get("collect") or {}).get("end") or rec.get("exit_reason") or "?"] += 1
                     continue
                 task_id, image, repo, steps, ep, model = convert(rec, tag, i)
                 models[model] += 1
@@ -198,8 +208,9 @@ def main():
     meta["converted_from"] = [str(p) for p in args.inputs]
     meta["models_seen"] = dict(models)
     meta["tools_embedded"] = bool(args.r2e_src)
+    meta["dropped_without_steps"] = dict(empty)
     Path(f"{out}.meta.json").write_text(json.dumps(meta, indent=2) + "\n")
-    print(f"{n} episodes, {len(tasks)} tasks -> {out}.tasks.jsonl  (skipped {bad} unparsable lines)", file=sys.stderr)
+    print(f"{n} episodes, {len(tasks)} tasks -> {out}.tasks.jsonl  (skipped {bad} unparsable lines, {sum(empty.values())} episodes without steps: {dict(empty)})", file=sys.stderr)
 
 
 if __name__ == "__main__":

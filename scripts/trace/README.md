@@ -97,6 +97,25 @@ waits for its slowest rollout (capped at 5400 s), so expect ~40 min per step: 10
 
 Bring back `runs/*.raw.jsonl`, `*.meta.json` and `*.samples.csv`.
 
+## Notes from testing
+
+- `--model` must be the name vLLM serves (`--served-model-name`, by default the HF id).
+  rLLM's OpenAIEngine sends its own `model` field, and the collector passes `--model` to it.
+- If one rollout fails (vLLM unreachable after rLLM's 3 retries, the initial prompt longer than 4096
+  tokens, ...), it is recorded with `end=error`. Its sandbox is closed and the run goes on; rLLM itself
+  would abort the whole batch. Episodes without steps are dropped by `r2e2trace.py` and counted in
+  `NAME.meta.json` (`dropped_without_steps`).
+- `--resume` reruns only the missing rollouts. A resumed sync step therefore does not have the
+  barrier timing of a normal step; leave such steps out of group-spread analysis (their `t_submit`
+  is later than the rest of the group's).
+
+## Tests
+
+```bash
+# real rLLM v0.2.1 code paths, fake vLLM HTTP server, fake R2E sandbox: no GPU, Docker or network
+python test_collect_r2e.py --tokenizer /path/to/any/Qwen3/snapshot     # expect: ALL OK
+```
+
 ## Dry run (no GPU, no Docker)
 
 ```bash
@@ -105,7 +124,6 @@ python r2e2trace.py /tmp/dry/sync.raw.jsonl --out /tmp/dry/sync --meta /tmp/dry/
 python exp0.py /tmp/dry/sync.tasks.jsonl --outdir /tmp/dry/exp0
 ```
 
-The dry run exercises this directory's own code: scheduling, timestamps, record and trace
-formats. It uses fake engine, env and agent classes. The real rLLM/R2E hooks
-(`TimedEngine.get_model_response`, `TimedSWEEnv.reset/step/compute_final_reward/close`, and the
-termination-reason capture) are only exercised by the pilot.
+The dry run exercises only this directory's own code, with fake engine, env and agent classes.
+`test_collect_r2e.py` also runs rLLM's real engine, agent and parser. What neither covers is
+R2E-Gym's Docker runtime (container start, tools, reward) and a real vLLM; the pilot covers those.

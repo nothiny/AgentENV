@@ -38,6 +38,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 import urllib.request
 from pathlib import Path
 
@@ -67,6 +68,34 @@ LOG = Log()
 OPTS = {}  # env construction options, set in main()
 
 
+def wrap_rollout_engine(eng):
+    """Time every call to the rollout engine (the HTTP request to vLLM).
+
+    rLLM's AgentExecutionEngine.get_model_response calls
+    rollout_engine.get_model_response(prompt, application_id=..., ...), and
+    execute_tasks passes the task index as application_id; eng._keys maps it
+    to the episode key. The ModelOutput carries vLLM's token counts.
+    """
+    inner = eng.rollout_engine.get_model_response
+
+    async def timed(prompt, *a, application_id=None, **kw):
+        key = eng._keys[application_id]
+        t0, out, err = now_ms(), None, None
+        try:
+            out = await inner(prompt, *a, application_id=application_id, **kw)
+            return out
+        except BaseException as e:  # recorded, then re-raised
+            err = repr(e)[:300]
+            raise
+        finally:
+            LOG.get(key)["llm"].append({"t0": t0, "t1": now_ms(), "err": err,
+                                        "tok_in": getattr(out, "prompt_length", None),
+                                        "tok_out": getattr(out, "completion_length", None),
+                                        "finish": getattr(out, "finish_reason", None)})
+
+    eng.rollout_engine.get_model_response = timed
+
+
 def make_classes(dry):
     """Return (EngineClass, EnvClass, AgentClass, Action) — real rLLM/R2E or fakes."""
     if dry:
@@ -92,21 +121,9 @@ def make_classes(dry):
     aee.colorful_print = colorful_print
 
     class TimedEngine(AgentExecutionEngine):
-        async def get_model_response(self, prompt, application_id, **kwargs):
-            key = self._keys[application_id]
-            t0 = now_ms()
-            err = None
-            try:
-                text = await super().get_model_response(prompt, application_id, **kwargs)
-                return text
-            except Exception as e:  # noqa: BLE001 - recorded, then re-raised
-                err, text = repr(e)[:300], ""
-                raise
-            finally:
-                t1 = now_ms()
-                tok_out = len(self.tokenizer.encode(text, add_special_tokens=False)) if text else 0
-                LOG.get(key)["llm"].append({"t0": t0, "t1": t1, "tok_out": tok_out,
-                                            "n_msgs": len(prompt), "err": err})
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            wrap_rollout_engine(self)
 
     class TimedSWEEnv(SWEEnv):
         @staticmethod
@@ -141,7 +158,7 @@ def make_classes(dry):
             t1 = now_ms()
             obs = out[0]
             # RepoEnv keeps the last Observation; its error_code is "0", "Error: Exit code N" or "-1"
-            code = str(getattr(getattr(self.env, "observation", None), "error_code", ""))
+            code = str(getattr(getattr(self.env, "observation", None), "error_code", "")) if cmd else ""
             m = re.search(r"(-?\d+)\s*$", code)
             self._rec()["env"].append({"t0": t0, "t1": t1, "bash_cmd": cmd, "action": a.to_xml_string() if a.function_name else "",
                                        "obs_len": len(obs or ""), "obs_head": (obs or "")[:2000],
@@ -174,7 +191,9 @@ def build_engine(Engine, Env, Agent, args, tokenizer, n_slots):
     eng = Engine(
         engine_name="openai", tokenizer=tokenizer,
         sampling_params={"temperature": args.temperature, "model": args.model},
-        rollout_engine_args={"base_url": args.base_url, "api_key": "None"},
+        # OpenAIEngine sends its own `model` and drops the one in sampling_params
+        # (rllm v0.2.1 openai_engine.completion), so it has to be given here.
+        rollout_engine_args={"model": args.model, "base_url": args.base_url, "api_key": "None"},
         n_parallel_agents=n_slots, max_workers=max(64, 2 * n_slots),
         trajectory_timeout=args.trajectory_timeout, max_steps=args.max_steps,
         max_response_length=args.max_response_length, max_prompt_length=args.max_prompt_length,
@@ -185,8 +204,23 @@ def build_engine(Engine, Env, Agent, args, tokenizer, n_slots):
     orig = eng.run_agent_trajectory_async
 
     async def run(idx, application_id, **kw):
-        LOG.slot_key[idx] = eng._keys[application_id]
-        return await orig(idx, application_id=application_id, **kw)
+        key = eng._keys[application_id]
+        LOG.slot_key[idx] = key
+        try:
+            return await orig(idx, application_id=application_id, **kw)
+        except Exception as e:  # noqa: BLE001
+            # rLLM lets an exception (e.g. vLLM unreachable after retries) escape and
+            # abort the whole batch. Record it, release the sandbox, keep collecting.
+            c = LOG.get(key)["collect"]
+            c["end"], c["error"] = "error", repr(e)[:500]
+            print(f"!! {key}: {c['error']}", file=sys.stderr, flush=True)
+            env = eng.envs[idx]
+            if env is not None and "t_close1" not in c:
+                try:
+                    await asyncio.get_event_loop().run_in_executor(None, env.close)
+                except Exception as e2:  # noqa: BLE001
+                    c["close_error"] = repr(e2)[:300]
+            return types.SimpleNamespace(reward=None)
 
     eng.run_agent_trajectory_async = run
     return eng
@@ -220,11 +254,13 @@ def record_of(key, task, traj, model, max_steps):
                       "exit_code": e["exit"] if e else None,
                       "llm_exec_time": (call["t1"] - call["t0"]) / 1000, "env_exec_time": ((e["t1"] - e["t0"]) / 1000) if e else 0.0,
                       "t_llm0": call["t0"], "t_llm1": call["t1"], "t_env0": e["t0"] if e else None, "t_env1": e["t1"] if e else None,
-                      "token_usage_completion": call["tok_out"], "llm_error": call["err"]})
-    # an LLM call without an env step (truncation / timeout / error) is kept for its think time
-    if steps and not steps[-1]["bash_cmd"]:
-        c.setdefault("tail_llm_ms", steps[-1]["llm_exec_time"] * 1000)
-        steps = steps[:-1]
+                      "token_usage_prompt": call.get("tok_in"), "token_usage_completion": call.get("tok_out"),
+                      "finish_reason": call.get("finish"), "llm_error": call["err"]})
+    # an LLM call that got no env step (truncation / timeout / error): keep its think time
+    # in the episode, not as a step (there is no action to replay)
+    if len(llm) > len(env):
+        c["tail_llm_ms"] = sum(x["t1"] - x["t0"] for x in llm[len(env):])
+        steps = steps[:len(env)]
     reward = getattr(traj, "reward", None)
     if not c.get("end"):
         c["end"] = "finish" if env and env[-1]["done"] else ("max_steps" if len(env) >= max_steps else "unknown")
@@ -274,8 +310,12 @@ def sampler(args, t0, stop, path):
                 if t - last_mem >= args.mem_every * 1000:
                     last_mem = t
                     try:
-                        out = subprocess.run(["docker", "stats", "--no-stream", "--format", "{{.Name}},{{.MemUsage}}"],
-                                             capture_output=True, text=True, timeout=30).stdout
+                        # only this run's live sandboxes, never other containers on the host
+                        with LOG.lock:
+                            names = [r["collect"]["container"] for r in LOG.recs.values()
+                                     if r["collect"].get("container") and "t_close0" not in r["collect"]]
+                        out = subprocess.run(["docker", "stats", "--no-stream", "--format", "{{.Name}},{{.MemUsage}}", *names],
+                                             capture_output=True, text=True, timeout=30).stdout if names else ""
                         for line in out.splitlines():
                             name, _, usage = line.partition(",")
                             b = _bytes(usage.split("/")[0])
@@ -304,7 +344,8 @@ def load_tasks(args):
 
 def git_sha(module):
     try:
-        d = Path(__import__(module).__file__).resolve().parent
+        import importlib.util
+        d = Path(importlib.util.find_spec(module).origin).resolve().parent  # no import side effects
         return subprocess.run(["git", "-C", str(d), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip() or None
     except Exception:  # noqa: BLE001
         return None
@@ -445,20 +486,30 @@ def fake_classes():
         def close(self):
             c = LOG.get(self._key)["collect"]; c["t_close0"] = now_ms(); c["t_close1"] = now_ms()
 
-    class Engine:
+    class FakeRollout:  # stands in for rllm's OpenAIEngine
+        def __init__(self):
+            self.calls = {}
+
+        async def get_model_response(self, prompt, application_id=None, **kw):
+            await asyncio.sleep(random.uniform(0.05, 0.3))
+            k = self.calls[application_id] = self.calls.get(application_id, 0) + 1
+            text = ("<function=finish></function>" if k >= random.randint(3, 8)
+                    else f"<function=execute_bash><parameter=cmd>ls {k}</parameter></function>")
+            return types.SimpleNamespace(text=text, prompt_length=1000 * k, completion_length=100, finish_reason="stop")
+
+    class Engine:  # same call pattern as rllm v0.2.1 AgentExecutionEngine
         def __init__(self, n_parallel_agents, max_steps, env_class, **kw):
             self.n, self.max_steps, self.env_class, self._keys = n_parallel_agents, max_steps, env_class, {}
-            self.slots = [None] * n_parallel_agents
+            self.envs = [None] * n_parallel_agents
+            self.rollout_engine = FakeRollout()
+            wrap_rollout_engine(self)
 
         async def get_model_response(self, prompt, application_id, **kw):
-            key = self._keys[application_id]; t0 = now_ms()
-            await asyncio.sleep(random.uniform(0.05, 0.3))
-            LOG.get(key)["llm"].append({"t0": t0, "t1": now_ms(), "tok_out": 100, "n_msgs": 2, "err": None})
-            k = len(LOG.get(key)["llm"])
-            return "<function=finish></function>" if k >= random.randint(3, 8) else f"<function=execute_bash><parameter=cmd>ls {k}</parameter></function>"
+            out = await self.rollout_engine.get_model_response(prompt, application_id=application_id, enforce_max_prompt_length=False)
+            return out.text
 
         async def run_agent_trajectory_async(self, idx, application_id, **kw):
-            env = self.slots[idx]; loop = asyncio.get_event_loop()
+            env = self.envs[idx]; loop = asyncio.get_event_loop()
             await loop.run_in_executor(None, env.reset)
             for _ in range(self.max_steps):
                 r = await self.get_model_response([], application_id)
@@ -476,8 +527,10 @@ def fake_classes():
                 async with sem:
                     idx = free.pop()
                     try:
-                        self.slots[idx] = self.env_class.from_dict(t)
-                        return await self.run_agent_trajectory_async(idx, application_id=i)
+                        self.envs[idx] = self.env_class.from_dict(t)
+                        res = await self.run_agent_trajectory_async(idx, application_id=i)
+                        res.task = t
+                        return res
                     finally:
                         free.append(idx)
             return await asyncio.gather(*[one(i, t) for i, t in enumerate(tasks)])
