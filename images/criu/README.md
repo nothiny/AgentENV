@@ -55,6 +55,10 @@ the copy-on-write of each page read over it would first fetch the page it
 replaces. There only ranges one image holds are mapped, as before.
 In `shared_pages_discard = "reread"` mode, `MADV_DONTNEED` on such a page
 reads the root's older copy back (the guard refuses it by default).
+`--no-share-root-map` (`no-share-root-map` in a config file) turns the
+mapping from the root off: a restore maps only ranges one image holds, as
+before the patch. It is there to measure what the mapping saves
+(`container.shared_pages_root_map = false`).
 
 `patches/0005-merge-images.patch` adds `criu merge-images -D DIR`. DIR holds
 only a `parent` link to a dump. It writes the same dump into DIR with no

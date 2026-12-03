@@ -393,6 +393,14 @@ impl DumpCache {
             levels.push(lease);
         }
         if !served.is_empty() {
+            let hot = if crate::cfg::ConfigManager::global_config()
+                .container
+                .dump_lazy_hotset
+            {
+                hot
+            } else {
+                &[]
+            };
             self.lazy()?.prefetch(&served, hot, top.hex());
         }
         let mut lease = self

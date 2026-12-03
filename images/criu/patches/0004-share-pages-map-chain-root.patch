@@ -15,9 +15,44 @@ them, as before, or read. The root page_read is moved back after mapping.
 A root on FUSE (a lazily fetched level) is not mapped this way: the copy
 on write of each page read over it would fetch the page it replaces.
 
+--no-share-root-map turns this off (a restore maps only ranges one image
+holds, as before), for measuring what it saves.
+
+diff --git a/criu/config.c b/criu/config.c
+--- a/criu/config.c
++++ b/criu/config.c
+@@ -413,6 +413,7 @@ void init_opts(void)
+ 	/* Default options */
+ 	opts.final_state = TASK_DEAD;
+ 	opts.userns_base = -1;
++	opts.share_root_map = true;
+ 	INIT_LIST_HEAD(&opts.ext_mounts);
+ 	INIT_LIST_HEAD(&opts.inherit_fds);
+ 	INIT_LIST_HEAD(&opts.external);
+@@ -710,6 +711,7 @@ int parse_options(int argc, char **argv, bool *usage_error, bool *has_exec_cmd,
+ 		BOOL_OPT("ghost-fiemap", &opts.ghost_fiemap),
+ 		BOOL_OPT("share-pages", &opts.share_pages),
+ 		BOOL_OPT("share-pages-guard", &opts.share_pages_guard),
++		BOOL_OPT("share-root-map", &opts.share_root_map),
+ 		{},
+ 	};
+ 
+diff --git a/criu/include/cr_options.h b/criu/include/cr_options.h
+--- a/criu/include/cr_options.h
++++ b/criu/include/cr_options.h
+@@ -184,6 +184,8 @@ struct cr_options {
+ 	int share_pages;
+ 	/* --share-pages: madvise(MADV_DONTNEED) on shared memory fails with EINVAL */
+ 	int share_pages_guard;
++	/* --no-share-root-map: map only ranges one image holds (an ablation) */
++	int share_root_map;
+ 	/* --share-pages maps only VMAs of at least this many pages */
+ 	long share_pages_min_vma;
+ 	/* Dump: private mappings of page images under this directory are anonymous memory */
+diff --git a/criu/include/pagemap.h b/criu/include/pagemap.h
 --- a/criu/include/pagemap.h
 +++ b/criu/include/pagemap.h
-@@ -114,6 +114,34 @@
+@@ -114,6 +114,34 @@ int pagemap_enqueue_iovec(struct page_read *pr, void *buf, unsigned long len, st
   * Does not move the page read, though it may seek its parent forward.
   */
  int page_read_file_range(struct page_read *pr, unsigned long vaddr, unsigned long nr, int *fd, off_t *off);
@@ -52,9 +87,10 @@ on write of each page read over it would fetch the page it replaces.
  int pagemap_render_iovec(struct list_head *from, struct task_restore_args *ta);
  
  /*
+diff --git a/criu/mem.c b/criu/mem.c
 --- a/criu/mem.c
 +++ b/criu/mem.c
-@@ -1487,16 +1487,13 @@
+@@ -1487,16 +1487,13 @@ static bool can_share_premapped(struct pstree_item *t, struct vma_area *vma)
   * for the restorer, which moves the VMA piece by piece. Returns whether it
   * did; the caller reads the pages otherwise.
   */
@@ -74,7 +110,7 @@ on write of each page read over it would fetch the page it replaces.
  		return false;
  
  	item = xmalloc(sizeof(*item));
-@@ -1521,6 +1518,179 @@
+@@ -1521,6 +1518,179 @@ static bool share_premapped_run(struct pstree_item *t, struct vma_area *vma, str
  	return true;
  }
  
@@ -152,7 +188,7 @@ on write of each page read over it would fetch the page it replaces.
 +
 +	b->vma = vma;
 +	b->nr = b->cur = 0;
-+	if (root == pr || share_root_lazy(root))
++	if (!opts.share_root_map || root == pr || share_root_lazy(root))
 +		return 0;
 +
 +	page_read_save(root, &pos);
@@ -254,7 +290,7 @@ on write of each page read over it would fetch the page it replaces.
  static int restore_priv_vma_content(struct pstree_item *t, struct page_read *pr)
  {
  	struct vma_area *vma;
-@@ -1534,7 +1704,8 @@
+@@ -1534,7 +1704,8 @@ static int restore_priv_vma_content(struct pstree_item *t, struct page_read *pr)
  	unsigned int nr_compared = 0;
  	unsigned int nr_enqueued = 0;
  	unsigned int nr_lazy = 0;
@@ -264,7 +300,7 @@ on write of each page read over it would fetch the page it replaces.
  	unsigned long va;
  
  	vma = list_first_entry(vmas, struct vma_area, list);
-@@ -1653,10 +1824,18 @@
+@@ -1653,10 +1824,18 @@ static int restore_priv_vma_content(struct pstree_item *t, struct page_read *pr)
  
  				nr = min_t(int, nr_pages - i, (vma->e->end - va) / PAGE_SIZE);
  
@@ -286,7 +322,7 @@ on write of each page read over it would fetch the page it replaces.
  					i += nr - 1;
  					bitmap_set(vma->page_bitmap, off + 1, nr - 1);
  					continue;
-@@ -1676,6 +1855,8 @@
+@@ -1676,6 +1855,8 @@ static int restore_priv_vma_content(struct pstree_item *t, struct page_read *pr)
  	}
  
  err_read:
@@ -295,7 +331,7 @@ on write of each page read over it would fetch the page it replaces.
  	if (pr->sync(pr))
  		return -1;
  
-@@ -1718,7 +1899,9 @@
+@@ -1718,7 +1899,9 @@ err_read:
  	pr_info("nr_dropped_pages:  %d\n", nr_dropped);
  	pr_info("nr_enqueued:       %d\n", nr_enqueued);
  	pr_info("nr_lazy:           %d\n", nr_lazy);
@@ -306,9 +342,10 @@ on write of each page read over it would fetch the page it replaces.
  
  	return 0;
  
+diff --git a/criu/pagemap.c b/criu/pagemap.c
 --- a/criu/pagemap.c
 +++ b/criu/pagemap.c
-@@ -233,6 +233,83 @@
+@@ -233,6 +233,83 @@ static int read_parent_page(struct page_read *pr, unsigned long vaddr, int nr, v
  
  static int maybe_read_page_local(struct page_read *pr, unsigned long vaddr, int nr, void *buf, unsigned flags);
  

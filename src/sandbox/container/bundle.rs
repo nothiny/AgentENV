@@ -358,6 +358,10 @@ pub(super) struct SharePages {
     /// Only VMAs of at least this many pages are mapped
     /// (`share-pages-min-vma`); 0 maps any.
     pub min_vma_pages: u64,
+    /// Runs the chain's root holds are mapped from it; off writes
+    /// `no-share-root-map`, so only runs one image holds are mapped (an
+    /// ablation).
+    pub root_map: bool,
     /// Where the node keeps dumps (`share-images-root`): a later dump of
     /// the container writes memory mapped from images there as the
     /// anonymous memory it was.
@@ -381,6 +385,9 @@ fn criu_config(
         }
         if share.min_vma_pages > 0 {
             config.push_str(&format!("share-pages-min-vma {}\n", share.min_vma_pages));
+        }
+        if !share.root_map {
+            config.push_str("no-share-root-map\n");
         }
         config.push_str(&format!(
             "share-images-root {}\nshare-stamp {}\n",
@@ -904,6 +911,7 @@ mod tests {
             stamp: PathBuf::from("/w/criu-share.stamp"),
             guard: true,
             min_vma_pages: 256,
+            root_map: true,
             images_root: PathBuf::from("/home/container"),
         };
         write_bundle(&BundleSpec {
@@ -922,13 +930,14 @@ mod tests {
             share_pages: Some(&SharePages {
                 guard: false,
                 min_vma_pages: 0,
+                root_map: false,
                 ..share.clone()
             }),
             ..spec(temp.path())
         })?;
         assert_eq!(
             fs::read_to_string(temp.path().join(CRIU_CONFIG))?,
-            "tcp-close\ncgroup-root /aenv-container/aenv-x\nshare-pages\n\
+            "tcp-close\ncgroup-root /aenv-container/aenv-x\nshare-pages\nno-share-root-map\n\
              share-images-root /home/container\nshare-stamp /w/criu-share.stamp\n"
         );
         let config: Value = serde_json::from_slice(&fs::read(temp.path().join("config.json"))?)?;

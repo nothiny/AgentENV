@@ -193,6 +193,12 @@ pub struct ContainerConfig {
     /// for the background fetch.
     #[config(default = 4usize)]
     pub dump_lazy_fetch_concurrency: usize,
+    /// With `dump_lazy_fetch`, the background fetch takes first the pages
+    /// the snapshot's processes had read when it was taken (its hot set).
+    /// Off, it starts with the snapshot's own level: the ablation of the
+    /// hot set.
+    #[config(default = true)]
+    pub dump_lazy_hotset: bool,
     /// Prototype: restored sandboxes (snapshot launches, full fork children,
     /// resumes) map their dump's memory copy-on-write instead of copying
     /// it, so sandboxes restored from one dump share its pages, and their own
@@ -210,6 +216,13 @@ pub struct ContainerConfig {
     /// mapped from the dump; smaller ones are copied. 0 maps any.
     #[config(default = 0u64)]
     pub shared_pages_min_vma_mb: u64,
+    /// With `shared_pages`: a restore of a dump with parents maps each run
+    /// the chain's root holds from the root and reads only later pages over
+    /// it (images/criu patch 0004). Off, it maps only runs one image holds,
+    /// as before that patch: an ablation, for measuring what the mapping
+    /// saves. Off needs a `criu_path` built with the `share-root-map` option.
+    #[config(default = true)]
+    pub shared_pages_root_map: bool,
     /// With `shared_pages` and a `criu_path` built with images/criu's patch
     /// 0005: once a sandbox maps a dump chain this many levels deep (or two
     /// or more that take twice the space of the oldest), the node merges the chain into one dump in the background, and the
@@ -2013,11 +2026,13 @@ mod tests {
         );
         assert!(!config.container.dump_lazy_fetch);
         assert_eq!(config.container.dump_lazy_fetch_concurrency, 4);
+        assert!(config.container.dump_lazy_hotset);
         assert_eq!(
             config.container.shared_pages_discard,
             SharedPagesDiscard::Fail
         );
         assert_eq!(config.container.shared_pages_min_vma_mb, 0);
+        assert!(config.container.shared_pages_root_map);
         assert_eq!(config.container.criu_network_lock, CriuNetworkLock::Skip);
         assert_eq!(config.container.dump_flatten_depth, 4);
         config.validate_enabled_backends().unwrap();
