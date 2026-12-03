@@ -1,0 +1,15 @@
+utc,source,subdirectory,immediate_entries,names_containing_full_manifest_hash
+2026-12-02T14:39:18.831026+00:00,stock,commits,4,0
+2026-12-02T14:39:18.831026+00:00,stock,configs,46,0
+2026-12-02T14:39:18.831026+00:00,stock,indexes,4,0
+2026-12-02T14:39:18.831026+00:00,stock,metadata,247,0
+2026-12-02T14:39:18.831026+00:00,stock,staging,0,0
+2026-12-02T14:39:18.831026+00:00,stock,convert-blocks,0,0
+2026-12-02T14:39:18.831026+00:00,stock,remote-blocks,1,0
+2026-12-02T14:39:18.831026+00:00,verified,commits,11,0
+2026-12-02T14:39:18.831026+00:00,verified,configs,48,2
+2026-12-02T14:39:18.831026+00:00,verified,indexes,11,0
+2026-12-02T14:39:18.831026+00:00,verified,metadata,245,0
+2026-12-02T14:39:18.831026+00:00,verified,staging,0,0
+2026-12-02T14:39:18.831026+00:00,verified,convert-blocks,0,0
+2026-12-02T14:39:18.831026+00:00,verified,remote-blocks,1,0

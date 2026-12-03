@@ -1,0 +1,5 @@
+period,test,profile,utc,message,stalled_secs,attempt,raw
+本轮,E11,CT-runc-u,2026-12-02T12:53:30.179044Z,regctl image copy made no progress; killing it,60,,8h-2026-12-02-r1614/E/E11/CT-runc-u/r1/server.log
+本轮,E11,CT-runc-u,2026-12-02T12:53:30.231028Z,regctl image copy failed before needed layer was ready; retrying,,1,8h-2026-12-02-r1614/E/E11/CT-runc-u/r1/server.log
+本轮,E13,FC,2026-12-02T13:18:02.692582Z,regctl image copy made no progress; killing it,60,,8h-2026-12-02-r1614/E/E13/FC/r1/server.log
+本轮,E13,FC,2026-12-02T13:18:02.744371Z,regctl image copy failed before needed layer was ready; retrying,,1,8h-2026-12-02-r1614/E/E13/FC/r1/server.log

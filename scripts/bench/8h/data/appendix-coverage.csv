@@ -1,0 +1,264 @@
+group,run,status,exit,skip_reason,raw_status
+恢复上限,restore-b1-limit4,已退出,0,,X/restore-b1-limit4/CT-share-u/r1/exit-status
+恢复上限,restore-b1-limit8,已退出,0,,X/restore-b1-limit8/CT-share-u/r1/exit-status
+恢复上限,restore-b1-limit16,已退出,0,,X/restore-b1-limit16/CT-share-u/r1/exit-status
+恢复上限,restore-b1-limit32,已退出,0,,X/restore-b1-limit32/CT-share-u/r1/exit-status
+重复启动,wave-b1-limit8,已退出,0,,X/wave-b1-limit8/CT-share-u/r1/exit-status
+重复启动,wave-b1-limit32,已退出,0,,X/wave-b1-limit32/CT-share-u/r1/exit-status
+pause 等待,gap-b1-ms0,已退出,0,,X/gap-b1-ms0/CT-share-u/r1/exit-status
+pause 等待,gap-b1-ms750,已退出,0,,X/gap-b1-ms750/CT-share-u/r1/exit-status
+pre-dump,predump-b1-mb256,已退出,0,,X/predump-b1-mb256/CT-runc-u/r1/exit-status
+pre-dump,predump-b1-mb4096,已退出,0,,X/predump-b1-mb4096/CT-runc-u/r1/exit-status
+跨节点 lazy,lazy-b1-d0,已退出,0,,X/lazy-b1-d0/exit-status
+跨节点 lazy,lazy-b1-d4,已退出,0,,X/lazy-b1-d4/exit-status
+跨节点 lazy,small-lazy-b1-d4,已退出,0,,X/small-lazy-b1-d4/exit-status
+快照布局与压缩,archive-b1-self-contained-none,已退出,0,,X/archive-b1-self-contained-none/CT-share-u/r1/exit-status
+快照布局与压缩,archive-b1-self-contained-zstd,已退出,0,,X/archive-b1-self-contained-zstd/CT-share-u/r1/exit-status
+快照布局与压缩,archive-b1-chain-none,已退出,0,,X/archive-b1-chain-none/CT-share-u/r1/exit-status
+快照布局与压缩,archive-b1-chain-zstd,已退出,0,,X/archive-b1-chain-zstd/CT-share-u/r1/exit-status
+父实例写入,parent-b1-w0-new,无退出记录,,,X/parent-b1-w0-new/CT-share-u/r1/exit-status
+父实例写入,parent-b1-w0-old,无退出记录,,,X/parent-b1-w0-old/CT-share-u/r1/exit-status
+父实例写入,parent-b1-w10-new,无退出记录,,,X/parent-b1-w10-new/CT-share-u/r1/exit-status
+父实例写入,parent-b1-w10-old,无退出记录,,,X/parent-b1-w10-old/CT-share-u/r1/exit-status
+父实例写入,parent-b1-w100-new,无退出记录,,,X/parent-b1-w100-new/CT-share-u/r1/exit-status
+父实例写入,parent-b1-w100-old,无退出记录,,,X/parent-b1-w100-old/CT-share-u/r1/exit-status
+父实例写入,parent-b1-w250-new,无退出记录,,,X/parent-b1-w250-new/CT-share-u/r1/exit-status
+父实例写入,parent-b1-w250-old,无退出记录,,,X/parent-b1-w250-old/CT-share-u/r1/exit-status
+第四次归档,rollover-b1-d0-w0,无退出记录,,,X/rollover-b1-d0-w0/CT-share-u/r1/exit-status
+第四次归档,rollover-b1-d0-w1000,无退出记录,,,X/rollover-b1-d0-w1000/CT-share-u/r1/exit-status
+第四次归档,rollover-b1-d4-w0,无退出记录,,,X/rollover-b1-d4-w0/CT-share-u/r1/exit-status
+第四次归档,rollover-b1-d4-w1000,无退出记录,,,X/rollover-b1-d4-w1000/CT-share-u/r1/exit-status
+lazy 调试观测,debug-lazy-b1-plain-d4,无退出记录,,,X/debug-lazy-b1-plain-d4/exit-status
+lazy 调试观测,debug-lazy-b1-gdb-d4,无退出记录,,,X/debug-lazy-b1-gdb-d4/exit-status
+50 周期合并阈值,long-depth-b1-d0,无退出记录,,,X/long-depth-b1-d0/CT-share-u/r1/exit-status
+50 周期合并阈值,long-depth-b1-d2,无退出记录,,,X/long-depth-b1-d2/CT-share-u/r1/exit-status
+50 周期合并阈值,long-depth-b1-d4,无退出记录,,,X/long-depth-b1-d4/CT-share-u/r1/exit-status
+50 周期合并阈值,long-depth-b1-d8,无退出记录,,,X/long-depth-b1-d8/CT-share-u/r1/exit-status
+恢复上限,restore-b2-limit4,已退出,0,,X/restore-b2-limit4/CT-share-u/r1/exit-status
+恢复上限,restore-b2-limit8,已退出,0,,X/restore-b2-limit8/CT-share-u/r1/exit-status
+恢复上限,restore-b2-limit16,已退出,0,,X/restore-b2-limit16/CT-share-u/r1/exit-status
+恢复上限,restore-b2-limit32,已退出,0,,X/restore-b2-limit32/CT-share-u/r1/exit-status
+重复启动,wave-b2-limit8,已退出,0,,X/wave-b2-limit8/CT-share-u/r1/exit-status
+重复启动,wave-b2-limit32,已退出,0,,X/wave-b2-limit32/CT-share-u/r1/exit-status
+pause 等待,gap-b2-ms0,已退出,0,,X/gap-b2-ms0/CT-share-u/r1/exit-status
+pause 等待,gap-b2-ms750,已退出,0,,X/gap-b2-ms750/CT-share-u/r1/exit-status
+pre-dump,predump-b2-mb256,已退出,0,,X/predump-b2-mb256/CT-runc-u/r1/exit-status
+pre-dump,predump-b2-mb4096,已退出,0,,X/predump-b2-mb4096/CT-runc-u/r1/exit-status
+跨节点 lazy,lazy-b2-d0,已退出,0,,X/lazy-b2-d0/exit-status
+跨节点 lazy,lazy-b2-d4,已退出,0,,X/lazy-b2-d4/exit-status
+跨节点 lazy,small-lazy-b2-d4,已退出,0,,X/small-lazy-b2-d4/exit-status
+快照布局与压缩,archive-b2-self-contained-none,已退出,0,,X/archive-b2-self-contained-none/CT-share-u/r1/exit-status
+快照布局与压缩,archive-b2-self-contained-zstd,已退出,0,,X/archive-b2-self-contained-zstd/CT-share-u/r1/exit-status
+快照布局与压缩,archive-b2-chain-none,已退出,0,,X/archive-b2-chain-none/CT-share-u/r1/exit-status
+快照布局与压缩,archive-b2-chain-zstd,已退出,0,,X/archive-b2-chain-zstd/CT-share-u/r1/exit-status
+父实例写入,parent-b2-w0-new,无退出记录,,,X/parent-b2-w0-new/CT-share-u/r1/exit-status
+父实例写入,parent-b2-w0-old,无退出记录,,,X/parent-b2-w0-old/CT-share-u/r1/exit-status
+父实例写入,parent-b2-w10-new,无退出记录,,,X/parent-b2-w10-new/CT-share-u/r1/exit-status
+父实例写入,parent-b2-w10-old,无退出记录,,,X/parent-b2-w10-old/CT-share-u/r1/exit-status
+父实例写入,parent-b2-w100-new,无退出记录,,,X/parent-b2-w100-new/CT-share-u/r1/exit-status
+父实例写入,parent-b2-w100-old,无退出记录,,,X/parent-b2-w100-old/CT-share-u/r1/exit-status
+父实例写入,parent-b2-w250-new,无退出记录,,,X/parent-b2-w250-new/CT-share-u/r1/exit-status
+父实例写入,parent-b2-w250-old,无退出记录,,,X/parent-b2-w250-old/CT-share-u/r1/exit-status
+第四次归档,rollover-b2-d0-w0,无退出记录,,,X/rollover-b2-d0-w0/CT-share-u/r1/exit-status
+第四次归档,rollover-b2-d0-w1000,无退出记录,,,X/rollover-b2-d0-w1000/CT-share-u/r1/exit-status
+第四次归档,rollover-b2-d4-w0,无退出记录,,,X/rollover-b2-d4-w0/CT-share-u/r1/exit-status
+第四次归档,rollover-b2-d4-w1000,无退出记录,,,X/rollover-b2-d4-w1000/CT-share-u/r1/exit-status
+lazy 调试观测,debug-lazy-b2-plain-d4,无退出记录,,,X/debug-lazy-b2-plain-d4/exit-status
+lazy 调试观测,debug-lazy-b2-gdb-d4,无退出记录,,,X/debug-lazy-b2-gdb-d4/exit-status
+50 周期合并阈值,long-depth-b2-d0,无退出记录,,,X/long-depth-b2-d0/CT-share-u/r1/exit-status
+50 周期合并阈值,long-depth-b2-d2,无退出记录,,,X/long-depth-b2-d2/CT-share-u/r1/exit-status
+50 周期合并阈值,long-depth-b2-d4,无退出记录,,,X/long-depth-b2-d4/CT-share-u/r1/exit-status
+50 周期合并阈值,long-depth-b2-d8,无退出记录,,,X/long-depth-b2-d8/CT-share-u/r1/exit-status
+恢复上限,restore-b3-limit4,已退出,0,,X/restore-b3-limit4/CT-share-u/r1/exit-status
+恢复上限,restore-b3-limit8,已退出,0,,X/restore-b3-limit8/CT-share-u/r1/exit-status
+恢复上限,restore-b3-limit16,已退出,0,,X/restore-b3-limit16/CT-share-u/r1/exit-status
+恢复上限,restore-b3-limit32,已退出,0,,X/restore-b3-limit32/CT-share-u/r1/exit-status
+重复启动,wave-b3-limit8,已退出,0,,X/wave-b3-limit8/CT-share-u/r1/exit-status
+重复启动,wave-b3-limit32,已退出,0,,X/wave-b3-limit32/CT-share-u/r1/exit-status
+pause 等待,gap-b3-ms0,已退出,0,,X/gap-b3-ms0/CT-share-u/r1/exit-status
+pause 等待,gap-b3-ms750,已退出,0,,X/gap-b3-ms750/CT-share-u/r1/exit-status
+pre-dump,predump-b3-mb256,已退出,0,,X/predump-b3-mb256/CT-runc-u/r1/exit-status
+pre-dump,predump-b3-mb4096,已退出,0,,X/predump-b3-mb4096/CT-runc-u/r1/exit-status
+跨节点 lazy,lazy-b3-d0,已退出,0,,X/lazy-b3-d0/exit-status
+跨节点 lazy,lazy-b3-d4,已退出,0,,X/lazy-b3-d4/exit-status
+跨节点 lazy,small-lazy-b3-d4,已退出,0,,X/small-lazy-b3-d4/exit-status
+快照布局与压缩,archive-b3-self-contained-none,已退出,0,,X/archive-b3-self-contained-none/CT-share-u/r1/exit-status
+快照布局与压缩,archive-b3-self-contained-zstd,已退出,0,,X/archive-b3-self-contained-zstd/CT-share-u/r1/exit-status
+快照布局与压缩,archive-b3-chain-none,已退出,0,,X/archive-b3-chain-none/CT-share-u/r1/exit-status
+快照布局与压缩,archive-b3-chain-zstd,已退出,0,,X/archive-b3-chain-zstd/CT-share-u/r1/exit-status
+父实例写入,parent-b3-w0-new,无退出记录,,,X/parent-b3-w0-new/CT-share-u/r1/exit-status
+父实例写入,parent-b3-w0-old,无退出记录,,,X/parent-b3-w0-old/CT-share-u/r1/exit-status
+父实例写入,parent-b3-w10-new,无退出记录,,,X/parent-b3-w10-new/CT-share-u/r1/exit-status
+父实例写入,parent-b3-w10-old,无退出记录,,,X/parent-b3-w10-old/CT-share-u/r1/exit-status
+父实例写入,parent-b3-w100-new,无退出记录,,,X/parent-b3-w100-new/CT-share-u/r1/exit-status
+父实例写入,parent-b3-w100-old,无退出记录,,,X/parent-b3-w100-old/CT-share-u/r1/exit-status
+父实例写入,parent-b3-w250-new,无退出记录,,,X/parent-b3-w250-new/CT-share-u/r1/exit-status
+父实例写入,parent-b3-w250-old,无退出记录,,,X/parent-b3-w250-old/CT-share-u/r1/exit-status
+第四次归档,rollover-b3-d0-w0,无退出记录,,,X/rollover-b3-d0-w0/CT-share-u/r1/exit-status
+第四次归档,rollover-b3-d0-w1000,无退出记录,,,X/rollover-b3-d0-w1000/CT-share-u/r1/exit-status
+第四次归档,rollover-b3-d4-w0,无退出记录,,,X/rollover-b3-d4-w0/CT-share-u/r1/exit-status
+第四次归档,rollover-b3-d4-w1000,无退出记录,,,X/rollover-b3-d4-w1000/CT-share-u/r1/exit-status
+lazy 调试观测,debug-lazy-b3-plain-d4,无退出记录,,,X/debug-lazy-b3-plain-d4/exit-status
+lazy 调试观测,debug-lazy-b3-gdb-d4,无退出记录,,,X/debug-lazy-b3-gdb-d4/exit-status
+50 周期合并阈值,long-depth-b3-d0,无退出记录,,,X/long-depth-b3-d0/CT-share-u/r1/exit-status
+50 周期合并阈值,long-depth-b3-d2,无退出记录,,,X/long-depth-b3-d2/CT-share-u/r1/exit-status
+50 周期合并阈值,long-depth-b3-d4,无退出记录,,,X/long-depth-b3-d4/CT-share-u/r1/exit-status
+50 周期合并阈值,long-depth-b3-d8,无退出记录,,,X/long-depth-b3-d8/CT-share-u/r1/exit-status
+恢复上限,restore-b4-limit4,已退出,0,,X/restore-b4-limit4/CT-share-u/r1/exit-status
+恢复上限,restore-b4-limit8,已退出,0,,X/restore-b4-limit8/CT-share-u/r1/exit-status
+恢复上限,restore-b4-limit16,已退出,0,,X/restore-b4-limit16/CT-share-u/r1/exit-status
+恢复上限,restore-b4-limit32,已退出,0,,X/restore-b4-limit32/CT-share-u/r1/exit-status
+重复启动,wave-b4-limit8,已退出,0,,X/wave-b4-limit8/CT-share-u/r1/exit-status
+重复启动,wave-b4-limit32,已退出,0,,X/wave-b4-limit32/CT-share-u/r1/exit-status
+pause 等待,gap-b4-ms0,已退出,0,,X/gap-b4-ms0/CT-share-u/r1/exit-status
+pause 等待,gap-b4-ms750,已退出,0,,X/gap-b4-ms750/CT-share-u/r1/exit-status
+pre-dump,predump-b4-mb256,已退出,0,,X/predump-b4-mb256/CT-runc-u/r1/exit-status
+pre-dump,predump-b4-mb4096,已退出,0,,X/predump-b4-mb4096/CT-runc-u/r1/exit-status
+跨节点 lazy,lazy-b4-d0,已退出,0,,X/lazy-b4-d0/exit-status
+跨节点 lazy,lazy-b4-d4,已退出,0,,X/lazy-b4-d4/exit-status
+跨节点 lazy,small-lazy-b4-d4,已退出,0,,X/small-lazy-b4-d4/exit-status
+快照布局与压缩,archive-b4-self-contained-none,已退出,0,,X/archive-b4-self-contained-none/CT-share-u/r1/exit-status
+快照布局与压缩,archive-b4-self-contained-zstd,已退出,0,,X/archive-b4-self-contained-zstd/CT-share-u/r1/exit-status
+快照布局与压缩,archive-b4-chain-none,已退出,0,,X/archive-b4-chain-none/CT-share-u/r1/exit-status
+快照布局与压缩,archive-b4-chain-zstd,已退出,0,,X/archive-b4-chain-zstd/CT-share-u/r1/exit-status
+父实例写入,parent-b4-w0-new,无退出记录,,,X/parent-b4-w0-new/CT-share-u/r1/exit-status
+父实例写入,parent-b4-w0-old,无退出记录,,,X/parent-b4-w0-old/CT-share-u/r1/exit-status
+父实例写入,parent-b4-w10-new,无退出记录,,,X/parent-b4-w10-new/CT-share-u/r1/exit-status
+父实例写入,parent-b4-w10-old,无退出记录,,,X/parent-b4-w10-old/CT-share-u/r1/exit-status
+父实例写入,parent-b4-w100-new,无退出记录,,,X/parent-b4-w100-new/CT-share-u/r1/exit-status
+父实例写入,parent-b4-w100-old,无退出记录,,,X/parent-b4-w100-old/CT-share-u/r1/exit-status
+父实例写入,parent-b4-w250-new,无退出记录,,,X/parent-b4-w250-new/CT-share-u/r1/exit-status
+父实例写入,parent-b4-w250-old,无退出记录,,,X/parent-b4-w250-old/CT-share-u/r1/exit-status
+第四次归档,rollover-b4-d0-w0,无退出记录,,,X/rollover-b4-d0-w0/CT-share-u/r1/exit-status
+第四次归档,rollover-b4-d0-w1000,无退出记录,,,X/rollover-b4-d0-w1000/CT-share-u/r1/exit-status
+第四次归档,rollover-b4-d4-w0,无退出记录,,,X/rollover-b4-d4-w0/CT-share-u/r1/exit-status
+第四次归档,rollover-b4-d4-w1000,无退出记录,,,X/rollover-b4-d4-w1000/CT-share-u/r1/exit-status
+lazy 调试观测,debug-lazy-b4-plain-d4,无退出记录,,,X/debug-lazy-b4-plain-d4/exit-status
+lazy 调试观测,debug-lazy-b4-gdb-d4,无退出记录,,,X/debug-lazy-b4-gdb-d4/exit-status
+50 周期合并阈值,long-depth-b4-d0,无退出记录,,,X/long-depth-b4-d0/CT-share-u/r1/exit-status
+50 周期合并阈值,long-depth-b4-d2,无退出记录,,,X/long-depth-b4-d2/CT-share-u/r1/exit-status
+50 周期合并阈值,long-depth-b4-d4,无退出记录,,,X/long-depth-b4-d4/CT-share-u/r1/exit-status
+50 周期合并阈值,long-depth-b4-d8,无退出记录,,,X/long-depth-b4-d8/CT-share-u/r1/exit-status
+PSS 版本与顺序,pss-b1-current,已退出,0,,X/pss-b1-current/CT-share-u/r1/exit-status
+PSS 版本与顺序,pss-b1-previous,已退出,0,,X/pss-b1-previous/CT-share-u/r1/exit-status
+PSS 版本与顺序,pss-b1-oldcriu,已退出,0,,X/pss-b1-oldcriu/CT-share-u/r1/exit-status
+PSS 版本与顺序,pss-b1-sequence,已退出,0,,X/pss-b1-sequence/CT-share-u/r1/exit-status
+网络槽水位,pool-b1-w2-l8,无退出记录,,,X/pool-b1-w2-l8/CT-share-u/r1/exit-status
+网络槽水位,pool-b1-w2-l32,无退出记录,,,X/pool-b1-w2-l32/CT-share-u/r1/exit-status
+网络槽水位,pool-b1-w16-l8,无退出记录,,,X/pool-b1-w16-l8/CT-share-u/r1/exit-status
+网络槽水位,pool-b1-w16-l32,无退出记录,,,X/pool-b1-w16-l32/CT-share-u/r1/exit-status
+网络槽水位,pool-b1-w32-l8,无退出记录,,,X/pool-b1-w32-l8/CT-share-u/r1/exit-status
+网络槽水位,pool-b1-w32-l32,无退出记录,,,X/pool-b1-w32-l32/CT-share-u/r1/exit-status
+RL rollout 并发,rl-scale-b1-FC,无退出记录,,,X/rl-scale-b1-FC/FC/r1/exit-status
+RL rollout 并发,rl-scale-b1-CT-runc-u,无退出记录,,,X/rl-scale-b1-CT-runc-u/CT-runc-u/r1/exit-status
+RL rollout 并发,rl-scale-b1-CT-share-u,无退出记录,,,X/rl-scale-b1-CT-share-u/CT-share-u/r1/exit-status
+PSS 版本与顺序,pss-b2-current,已退出,0,,X/pss-b2-current/CT-share-u/r1/exit-status
+PSS 版本与顺序,pss-b2-previous,已退出,0,,X/pss-b2-previous/CT-share-u/r1/exit-status
+PSS 版本与顺序,pss-b2-oldcriu,已退出,0,,X/pss-b2-oldcriu/CT-share-u/r1/exit-status
+PSS 版本与顺序,pss-b2-sequence,已退出,0,,X/pss-b2-sequence/CT-share-u/r1/exit-status
+网络槽水位,pool-b2-w2-l8,无退出记录,,,X/pool-b2-w2-l8/CT-share-u/r1/exit-status
+网络槽水位,pool-b2-w2-l32,无退出记录,,,X/pool-b2-w2-l32/CT-share-u/r1/exit-status
+网络槽水位,pool-b2-w16-l8,无退出记录,,,X/pool-b2-w16-l8/CT-share-u/r1/exit-status
+网络槽水位,pool-b2-w16-l32,无退出记录,,,X/pool-b2-w16-l32/CT-share-u/r1/exit-status
+网络槽水位,pool-b2-w32-l8,无退出记录,,,X/pool-b2-w32-l8/CT-share-u/r1/exit-status
+网络槽水位,pool-b2-w32-l32,无退出记录,,,X/pool-b2-w32-l32/CT-share-u/r1/exit-status
+RL rollout 并发,rl-scale-b2-FC,无退出记录,,,X/rl-scale-b2-FC/FC/r1/exit-status
+RL rollout 并发,rl-scale-b2-CT-runc-u,无退出记录,,,X/rl-scale-b2-CT-runc-u/CT-runc-u/r1/exit-status
+RL rollout 并发,rl-scale-b2-CT-share-u,无退出记录,,,X/rl-scale-b2-CT-share-u/CT-share-u/r1/exit-status
+PSS 版本与顺序,pss-b3-current,已退出,0,,X/pss-b3-current/CT-share-u/r1/exit-status
+PSS 版本与顺序,pss-b3-previous,已退出,0,,X/pss-b3-previous/CT-share-u/r1/exit-status
+PSS 版本与顺序,pss-b3-oldcriu,已退出,0,,X/pss-b3-oldcriu/CT-share-u/r1/exit-status
+PSS 版本与顺序,pss-b3-sequence,已退出,0,,X/pss-b3-sequence/CT-share-u/r1/exit-status
+网络槽水位,pool-b3-w2-l8,无退出记录,,,X/pool-b3-w2-l8/CT-share-u/r1/exit-status
+网络槽水位,pool-b3-w2-l32,无退出记录,,,X/pool-b3-w2-l32/CT-share-u/r1/exit-status
+网络槽水位,pool-b3-w16-l8,无退出记录,,,X/pool-b3-w16-l8/CT-share-u/r1/exit-status
+网络槽水位,pool-b3-w16-l32,无退出记录,,,X/pool-b3-w16-l32/CT-share-u/r1/exit-status
+网络槽水位,pool-b3-w32-l8,无退出记录,,,X/pool-b3-w32-l8/CT-share-u/r1/exit-status
+网络槽水位,pool-b3-w32-l32,无退出记录,,,X/pool-b3-w32-l32/CT-share-u/r1/exit-status
+RL rollout 并发,rl-scale-b3-FC,无退出记录,,,X/rl-scale-b3-FC/FC/r1/exit-status
+RL rollout 并发,rl-scale-b3-CT-runc-u,无退出记录,,,X/rl-scale-b3-CT-runc-u/CT-runc-u/r1/exit-status
+RL rollout 并发,rl-scale-b3-CT-share-u,无退出记录,,,X/rl-scale-b3-CT-share-u/CT-share-u/r1/exit-status
+PSS 版本与顺序,pss-b4-current,已退出,0,,X/pss-b4-current/CT-share-u/r1/exit-status
+PSS 版本与顺序,pss-b4-previous,已退出,0,,X/pss-b4-previous/CT-share-u/r1/exit-status
+PSS 版本与顺序,pss-b4-oldcriu,已退出,0,,X/pss-b4-oldcriu/CT-share-u/r1/exit-status
+PSS 版本与顺序,pss-b4-sequence,已退出,0,,X/pss-b4-sequence/CT-share-u/r1/exit-status
+网络槽水位,pool-b4-w2-l8,无退出记录,,,X/pool-b4-w2-l8/CT-share-u/r1/exit-status
+网络槽水位,pool-b4-w2-l32,无退出记录,,,X/pool-b4-w2-l32/CT-share-u/r1/exit-status
+网络槽水位,pool-b4-w16-l8,无退出记录,,,X/pool-b4-w16-l8/CT-share-u/r1/exit-status
+网络槽水位,pool-b4-w16-l32,无退出记录,,,X/pool-b4-w16-l32/CT-share-u/r1/exit-status
+网络槽水位,pool-b4-w32-l8,无退出记录,,,X/pool-b4-w32-l8/CT-share-u/r1/exit-status
+网络槽水位,pool-b4-w32-l32,无退出记录,,,X/pool-b4-w32-l32/CT-share-u/r1/exit-status
+RL rollout 并发,rl-scale-b4-FC,无退出记录,,,X/rl-scale-b4-FC/FC/r1/exit-status
+RL rollout 并发,rl-scale-b4-CT-runc-u,无退出记录,,,X/rl-scale-b4-CT-runc-u/CT-runc-u/r1/exit-status
+RL rollout 并发,rl-scale-b4-CT-share-u,无退出记录,,,X/rl-scale-b4-CT-share-u/CT-share-u/r1/exit-status
+PSS 版本与顺序,pss-b5-current,已退出,0,,X/pss-b5-current/CT-share-u/r1/exit-status
+PSS 版本与顺序,pss-b5-previous,已退出,0,,X/pss-b5-previous/CT-share-u/r1/exit-status
+PSS 版本与顺序,pss-b5-oldcriu,已退出,0,,X/pss-b5-oldcriu/CT-share-u/r1/exit-status
+PSS 版本与顺序,pss-b5-sequence,已退出,0,,X/pss-b5-sequence/CT-share-u/r1/exit-status
+网络槽水位,pool-b5-w2-l8,无退出记录,,,X/pool-b5-w2-l8/CT-share-u/r1/exit-status
+网络槽水位,pool-b5-w2-l32,无退出记录,,,X/pool-b5-w2-l32/CT-share-u/r1/exit-status
+网络槽水位,pool-b5-w16-l8,无退出记录,,,X/pool-b5-w16-l8/CT-share-u/r1/exit-status
+网络槽水位,pool-b5-w16-l32,无退出记录,,,X/pool-b5-w16-l32/CT-share-u/r1/exit-status
+网络槽水位,pool-b5-w32-l8,无退出记录,,,X/pool-b5-w32-l8/CT-share-u/r1/exit-status
+网络槽水位,pool-b5-w32-l32,无退出记录,,,X/pool-b5-w32-l32/CT-share-u/r1/exit-status
+RL rollout 并发,rl-scale-b5-FC,无退出记录,,,X/rl-scale-b5-FC/FC/r1/exit-status
+RL rollout 并发,rl-scale-b5-CT-runc-u,无退出记录,,,X/rl-scale-b5-CT-runc-u/CT-runc-u/r1/exit-status
+RL rollout 并发,rl-scale-b5-CT-share-u,无退出记录,,,X/rl-scale-b5-CT-share-u/CT-share-u/r1/exit-status
+PSS 版本与顺序,pss-b6-current,已退出,0,,X/pss-b6-current/CT-share-u/r1/exit-status
+PSS 版本与顺序,pss-b6-previous,已退出,0,,X/pss-b6-previous/CT-share-u/r1/exit-status
+PSS 版本与顺序,pss-b6-oldcriu,已退出,0,,X/pss-b6-oldcriu/CT-share-u/r1/exit-status
+PSS 版本与顺序,pss-b6-sequence,已退出,0,,X/pss-b6-sequence/CT-share-u/r1/exit-status
+网络槽水位,pool-b6-w2-l8,无退出记录,,,X/pool-b6-w2-l8/CT-share-u/r1/exit-status
+网络槽水位,pool-b6-w2-l32,无退出记录,,,X/pool-b6-w2-l32/CT-share-u/r1/exit-status
+网络槽水位,pool-b6-w16-l8,无退出记录,,,X/pool-b6-w16-l8/CT-share-u/r1/exit-status
+网络槽水位,pool-b6-w16-l32,无退出记录,,,X/pool-b6-w16-l32/CT-share-u/r1/exit-status
+网络槽水位,pool-b6-w32-l8,无退出记录,,,X/pool-b6-w32-l8/CT-share-u/r1/exit-status
+网络槽水位,pool-b6-w32-l32,无退出记录,,,X/pool-b6-w32-l32/CT-share-u/r1/exit-status
+RL rollout 并发,rl-scale-b6-FC,无退出记录,,,X/rl-scale-b6-FC/FC/r1/exit-status
+RL rollout 并发,rl-scale-b6-CT-runc-u,无退出记录,,,X/rl-scale-b6-CT-runc-u/CT-runc-u/r1/exit-status
+RL rollout 并发,rl-scale-b6-CT-share-u,无退出记录,,,X/rl-scale-b6-CT-share-u/CT-share-u/r1/exit-status
+FC fork PSS,fc-fork-memory-b1,已退出,0,,X/fc-fork-memory-b1/FC/r1/exit-status
+写入与密度,density-b1-w0-FC,已退出,0,,X/density-b1-w0-FC/FC/r1/exit-status
+写入与密度,density-b1-w0-CT-runc-u,已退出,0,,X/density-b1-w0-CT-runc-u/CT-runc-u/r1/exit-status
+写入与密度,density-b1-w0-CT-share-u,已退出,0,,X/density-b1-w0-CT-share-u/CT-share-u/r1/exit-status
+写入与密度,density-b1-w10-FC,已退出,0,,X/density-b1-w10-FC/FC/r1/exit-status
+写入与密度,density-b1-w10-CT-runc-u,已退出,0,,X/density-b1-w10-CT-runc-u/CT-runc-u/r1/exit-status
+写入与密度,density-b1-w10-CT-share-u,已退出,0,,X/density-b1-w10-CT-share-u/CT-share-u/r1/exit-status
+写入与密度,density-b1-w100-FC,已退出,0,,X/density-b1-w100-FC/FC/r1/exit-status
+写入与密度,density-b1-w100-CT-runc-u,已退出,0,,X/density-b1-w100-CT-runc-u/CT-runc-u/r1/exit-status
+写入与密度,density-b1-w100-CT-share-u,已退出,0,,X/density-b1-w100-CT-share-u/CT-share-u/r1/exit-status
+写入与密度,density-b1-w1000-FC,已退出,0,,X/density-b1-w1000-FC/FC/r1/exit-status
+写入与密度,density-b1-w1000-CT-runc-u,已退出,0,,X/density-b1-w1000-CT-runc-u/CT-runc-u/r1/exit-status
+写入与密度,density-b1-w1000-CT-share-u,已退出,0,,X/density-b1-w1000-CT-share-u/CT-share-u/r1/exit-status
+FC fork PSS,fc-fork-memory-b2,已退出,0,,X/fc-fork-memory-b2/FC/r1/exit-status
+写入与密度,density-b2-w0-FC,已退出,0,,X/density-b2-w0-FC/FC/r1/exit-status
+写入与密度,density-b2-w0-CT-runc-u,已退出,0,,X/density-b2-w0-CT-runc-u/CT-runc-u/r1/exit-status
+写入与密度,density-b2-w0-CT-share-u,已退出,0,,X/density-b2-w0-CT-share-u/CT-share-u/r1/exit-status
+写入与密度,density-b2-w10-FC,已退出,0,,X/density-b2-w10-FC/FC/r1/exit-status
+写入与密度,density-b2-w10-CT-runc-u,已退出,0,,X/density-b2-w10-CT-runc-u/CT-runc-u/r1/exit-status
+写入与密度,density-b2-w10-CT-share-u,已退出,0,,X/density-b2-w10-CT-share-u/CT-share-u/r1/exit-status
+写入与密度,density-b2-w100-FC,已退出,0,,X/density-b2-w100-FC/FC/r1/exit-status
+写入与密度,density-b2-w100-CT-runc-u,已退出,0,,X/density-b2-w100-CT-runc-u/CT-runc-u/r1/exit-status
+写入与密度,density-b2-w100-CT-share-u,已退出,0,,X/density-b2-w100-CT-share-u/CT-share-u/r1/exit-status
+写入与密度,density-b2-w1000-FC,已退出,0,,X/density-b2-w1000-FC/FC/r1/exit-status
+写入与密度,density-b2-w1000-CT-runc-u,已退出,0,,X/density-b2-w1000-CT-runc-u/CT-runc-u/r1/exit-status
+写入与密度,density-b2-w1000-CT-share-u,已退出,0,,X/density-b2-w1000-CT-share-u/CT-share-u/r1/exit-status
+FC fork PSS,fc-fork-memory-b3,已退出,0,,X/fc-fork-memory-b3/FC/r1/exit-status
+写入与密度,density-b3-w0-FC,已退出,0,,X/density-b3-w0-FC/FC/r1/exit-status
+写入与密度,density-b3-w0-CT-runc-u,已退出,0,,X/density-b3-w0-CT-runc-u/CT-runc-u/r1/exit-status
+写入与密度,density-b3-w0-CT-share-u,已退出,0,,X/density-b3-w0-CT-share-u/CT-share-u/r1/exit-status
+写入与密度,density-b3-w10-FC,已退出,0,,X/density-b3-w10-FC/FC/r1/exit-status
+写入与密度,density-b3-w10-CT-runc-u,已退出,0,,X/density-b3-w10-CT-runc-u/CT-runc-u/r1/exit-status
+写入与密度,density-b3-w10-CT-share-u,已退出,0,,X/density-b3-w10-CT-share-u/CT-share-u/r1/exit-status
+写入与密度,density-b3-w100-FC,已退出,0,,X/density-b3-w100-FC/FC/r1/exit-status
+写入与密度,density-b3-w100-CT-runc-u,已退出,0,,X/density-b3-w100-CT-runc-u/CT-runc-u/r1/exit-status
+写入与密度,density-b3-w100-CT-share-u,已退出,0,,X/density-b3-w100-CT-share-u/CT-share-u/r1/exit-status
+写入与密度,density-b3-w1000-FC,已退出,0,,X/density-b3-w1000-FC/FC/r1/exit-status
+写入与密度,density-b3-w1000-CT-runc-u,已退出,0,,X/density-b3-w1000-CT-runc-u/CT-runc-u/r1/exit-status
+写入与密度,density-b3-w1000-CT-share-u,已退出,0,,X/density-b3-w1000-CT-share-u/CT-share-u/r1/exit-status
+E12 镜像缓存,e12-first,已退出,1,,X/e12-first/CT-share-u/r1/exit-status
+E12 镜像缓存,e12-cold,已退出,0,,X/e12-cold/CT-share-u/r1/exit-status
+E12 镜像缓存,e12-ready-cache,已退出,0,,X/e12-ready-cache/CT-share-u/r1/exit-status
+E12 镜像缓存,e12-b2-first,无退出记录,,,X/e12-b2-first/CT-share-u/r1/exit-status
+E12 镜像缓存,e12-b2-cold,已退出,1,,X/e12-b2-cold/CT-share-u/r1/exit-status
+E12 镜像缓存,e12-b2-ready-cache,已退出,0,,X/e12-b2-ready-cache/CT-share-u/r1/exit-status

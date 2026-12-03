@@ -1,0 +1,16 @@
+{
+  "E5-current": {
+    "dump chain merged into the cache": 13,
+    "dump chain merged; later dumps build on it": 13,
+    "dump chain linked onto its merge": 13,
+    "later dumps build on the merged chain": 13
+  },
+  "E5-before": {
+    "dump chain merged into the cache": 13,
+    "dump chain merged; later dumps build on it": 13
+  },
+  "E5-old-criu": {
+    "this CRIU lacks images/criu's patch 0005; long dump chains are not merged": 1,
+    "dump chain is long; dumping everything": 6
+  }
+}

@@ -32,6 +32,12 @@ class Profile:
         if ublk:
             text = re.sub(r"^daemon_binary_path = .*", f"daemon_binary_path = {toml_value(ublk)}",
                           text, count=1, flags=re.M)
+        # BENCH_POOL_LOW: warm network slots (and Firecracker processes) kept
+        # ready from the start, for bursts of launches (E3/E4 at N=32).
+        pool_low = os.environ.get("BENCH_POOL_LOW")
+        if pool_low:
+            text = re.sub(r"^low_watermark = .*", f"low_watermark = {int(pool_low)}",
+                          text, count=1, flags=re.M)
         keys = {}
         if self.backend == "container":
             keys = {"runtime": self.runtime, **self.container, **(overrides or {})}

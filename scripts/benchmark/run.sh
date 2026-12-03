@@ -14,7 +14,12 @@
 #   BENCH_TOOLS_VERSION, BENCH_TOOLS_URL  tools image override (as the smoke tests)
 #   BENCH_CRIU                            patched CRIU (default /state/criu-shared/criu)
 #   BENCH_COLD_IMAGES=1                   start each round with an empty image cache
-#   BENCH_WORK_ROOT                       optional guarded scratch root under /state/bench/evo-*
+#   BENCH_WARM_IMAGES=0                   skip the image warm-up: by default, when the run
+#                                         names images (--image, --tasks), each profile first
+#                                         creates one sandbox per image on the seed home
+#                                         (OUT/.warm/PROFILE), so no round pulls an image
+#   BENCH_POOL_LOW                        warm network slots / Firecracker processes kept ready
+#   BENCH_WORK_ROOT                       optional guarded scratch root under /state/bench/evo-* or 8h-*
 #   REGCTL_CONFIG                         passed through to the server
 set -euo pipefail
 
@@ -26,6 +31,7 @@ case "$out" in /state/bench/*) ;; *) echo "OUT must be under /state/bench" >&2; 
 [ "$EUID" = 0 ] || { echo "run as root" >&2; exit 2; }
 [ -f /.dockerenv ] && [ -f /src/Cargo.toml ] && [ -d /state ] || { echo "run inside yzd-aenv-ct-dev" >&2; exit 2; }
 HERE=$(cd "$(dirname "$0")" && pwd)
+entrypoint=${BENCH_ENTRYPOINT:-$HERE/bench.py}
 STATE_HOME=${AENV_HOME_PATH:-/state/home}
 RUNTIME=${AENV_RUNTIME_PATH:-/run/yzd-aenv-ct}
 
@@ -40,6 +46,33 @@ exec 9>"$out/.lock"
 flock -n 9 || { echo "another run uses $out" >&2; exit 2; }
 
 IFS=, read -ra list <<<"$profiles"
+
+# The image warm-up: on the seed home itself, so the rounds' copies have it.
+names_images=0
+for arg in "$@"; do case "$arg" in --image|--image=*|--tasks|--tasks=*) names_images=1 ;; esac; done
+if [ "$names_images" = 1 ] && [ "${BENCH_COLD_IMAGES:-0}" != 1 ] && [ "${BENCH_WARM_IMAGES:-1}" = 1 ]; then
+    for profile in "${list[@]}"; do
+        idle || { echo "a server is running or port 18000 is taken" >&2; exit 2; }
+        dir=$out/.warm/$profile/$(date +%Y%m%d-%H%M%S)
+        mkdir -p "$dir"
+        work=$(mktemp -d "$out/.warm/.work.XXXXXX")
+        mkdir -p "$work"/{run,tmp,config}
+        echo "=== image warm-up $profile -> $dir"
+        status=0
+        unshare --mount --propagation private bash -euc '
+            work=$1 home=$2 runtime=$3; shift 3
+            mount --bind "$work/run" "$runtime"
+            mount --bind "$work/tmp" /tmp
+            export AENV_HOME_PATH=$home AENV_RUNTIME_PATH=$runtime XDG_CONFIG_HOME=$work/config TMPDIR=/tmp
+            python3 -B "$@"
+        ' bench "$work" "$STATE_HOME" "$RUNTIME" "$entrypoint" --out "$dir" --exp E0 \
+            --profile "$profile" --round 1 "$@" || status=$?
+        echo "$status" > "$dir/exit-status"
+        [ "$status" = 0 ] || { echo "image warm-up failed for $profile; see $dir" >&2; exit 2; }
+        case "$work" in "$out"/.warm/.work.*) rm -rf --one-file-system -- "$work" ;; esac
+    done
+fi
+
 for profile in "${list[@]}"; do
     for round in $(seq 1 "$rounds"); do
         dir=$out/$profile/r$round
@@ -49,7 +82,7 @@ for profile in "${list[@]}"; do
         work_root=$out
         if [ -n "${BENCH_WORK_ROOT:-}" ]; then
             work_root=$(realpath -e -- "$BENCH_WORK_ROOT")
-            case "$work_root" in /state/bench/evo-*/*) ;; *) exit 2;; esac
+            case "$work_root" in /state/bench/evo-*/*|/state/bench/8h-*/*) ;; *) exit 2;; esac
         fi
         work=$(mktemp -d "$work_root/.work.XXXXXX")
         mkdir -p "$work"/{home,run,tmp,config}
@@ -75,16 +108,18 @@ for profile in "${list[@]}"; do
             echo "after: sandbox_mounts=$left oci=[$oci] netns=[$netns]"
             [ "$left" = 0 ] && [ -z "$oci" ] && [ -z "$netns" ] || exit 125
             exit "$status"
-        ' bench "$work" "$STATE_HOME" "$RUNTIME" "$HERE/bench.py" --out "$dir" --exp "$exp" \
+        ' bench "$work" "$STATE_HOME" "$RUNTIME" "$entrypoint" --out "$dir" --exp "$exp" \
             --profile "$profile" --round "$round" "$@" || status=$?
         for _ in $(seq 1 40); do ublk > "$dir/ublk-after.txt"; cmp -s "$dir/ublk-before.txt" "$dir/ublk-after.txt" && break; sleep 0.5; done
         echo "$status" > "$dir/exit-status"
         if [ "$status" != 125 ] && idle && cmp -s "$dir/ublk-before.txt" "$dir/ublk-after.txt"; then
             if [ -n "${BENCH_WORK_ROOT:-}" ]; then
                 : "${work:?}"
-                case "$work" in /state/bench/evo-*/*/.work.*) ;; *) exit 1;; esac
-                if mountpoint -q -- "$work"; then exit 1; fi
-                echo "rm -rf --one-file-system -- $work"
+                case "$work" in /state/bench/evo-*/*/.work.*|/state/bench/8h-*/*/.work.*) ;; *) exit 1;; esac
+                if findmnt -rn -o TARGET | awk -v p="$work" '$0==p || index($0,p "/")==1 {hit=1} END {exit !hit}'; then
+                    exit 1
+                fi
+                printf 'rm -rf --one-file-system -- %q\n' "$work"
             fi
             rm -rf --one-file-system -- "$work"
         else

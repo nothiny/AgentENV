@@ -232,7 +232,8 @@ def e4(ctx):
         with ThreadPoolExecutor(max_workers=max(1, count)) as pool:
             oks = list(pool.map(lambda k: ctx.ws.verify(k)[0], kids))
         ctx.rec.check("fork children verify", all(oks) and len(kids) == count, n=count)
-        ctx.rec.sample("fork_all_ms", (time.monotonic() - start) * 1000, ok=all(oks), n=count)
+        ctx.rec.sample("fork_all_ms", (time.monotonic() - start) * 1000,
+                       ok=len(kids) == count and all(oks), n=count)
         cap = capture_fields(ctx.server, offset, "container captured for a full fork")
         for key in ("frozen_ms", "dump_ms", "pre_dump_ms"):
             if number(cap, key) is not None:
@@ -586,10 +587,16 @@ def e14(ctx):
     end = time.monotonic() + duration
     errors = 0
     while time.monotonic() < end:
+        # Launches, forks (two children) and snapshot launches only while
+        # they keep the live set within the target.
+        room = target - len(live)
         op = rng.choices(["launch", "exec", "write", "fork", "pause", "snapshot", "delete"],
-                         [25 if len(live) < target else 2, 25, 15, 8, 8, 4, 15])[0]
+                         [25 if room > 0 else 0, 25, 15, 8 if room >= 2 else 0, 8,
+                          4 if room > 0 else 0, 15])[0]
+        if not live:
+            op = "launch"
         try:
-            if op == "launch" or not live:
+            if op == "launch":
                 r = ctx.server.launch(template)
                 live.append(r["body"]["sandboxID"])
                 ok = ctx.ws.verify(live[-1])[0]
@@ -597,12 +604,13 @@ def e14(ctx):
                 ok = ctx.server.exec(rng.choice(live), "true")["code"] == 0
             elif op == "write":
                 sid = rng.choice(live)
-                ctx.ws.ctl(sid, "write", rng.choice([10, 100]), rng.randrange(1 << 20))
-                ok = ctx.ws.verify(sid)[0]
+                wrote = ctx.ws.ctl(sid, "write", rng.choice([10, 100]), rng.randrange(1 << 20))
+                ok = wrote["ok"] and ctx.ws.verify(sid)[0]
             elif op == "fork":
-                r = ctx.server.fork(rng.choice(live), 2)
+                # Children that started are live even if another failed.
+                r = ctx.server.fork(rng.choice(live), 2, check=False)
                 live += r["kids"]
-                ok = all(ctx.ws.verify(k)[0] for k in r["kids"])
+                ok = len(r["kids"]) == 2 and all(ctx.ws.verify(k)[0] for k in r["kids"])
             elif op == "pause":
                 sid = rng.choice(live)
                 ctx.server.pause(sid)
@@ -627,5 +635,32 @@ def e14(ctx):
     delete_all(ctx.server, live)
 
 
-EXPERIMENTS = {"E1": e1, "E2": e2, "E3": e3, "E4": e4, "E5": e5, "E6": e6, "E7": e7,
+# -- E0: image warm-up (run.sh, before the measured rounds) --------------------------
+
+def e0(ctx):
+    """One sandbox from each image the run uses (--image, the --tasks images),
+    so the node's image cache holds them converted. run.sh runs it on the seed
+    home before the rounds, which copy that cache: no round pulls an image."""
+    images = {ctx.args.image} if ctx.args.image else set()
+    if ctx.args.tasks:
+        for line in Path(ctx.args.tasks).read_text().splitlines():
+            if line.strip():
+                images.add(json.loads(line)["image"])
+    for image in sorted(images):
+        ok = False
+        for attempt in range(3):
+            t0 = time.monotonic()
+            body = {"image": image, "backend": ctx.server.profile.backend, "cpuCount": 1,
+                    "memoryMB": 1024, "timeout": 3600, "autoPause": False}
+            r = ctx.server.request("POST", "/sandboxes-cold", body, timeout=3600)
+            ok = r["status"] == 201
+            ctx.rec.sample("warm_create_ms", (time.monotonic() - t0) * 1000, ok=ok,
+                           image=image, attempt=attempt)
+            if ok:
+                ctx.server.delete(r["body"]["sandboxID"])
+                break
+        ctx.rec.check(f"image {image} is in the image cache", ok)
+
+
+EXPERIMENTS = {"E0": e0, "E1": e1, "E2": e2, "E3": e3, "E4": e4, "E5": e5, "E6": e6, "E7": e7,
                "E8": e8, "E9": e9, "E10": e10, "E14": e14}

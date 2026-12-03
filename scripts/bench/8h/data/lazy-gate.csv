@@ -1,0 +1,4 @@
+group,warn_utc,source_cache,all_observed_gates,matching_prior_start_flatten_calls,last_gate_return,gate_to_warn_ms,inventory_server_pid,unresolved_pages_links,targets_existing_under_actual_cache
+B userns,2026-12-02T08:30:32.938294Z,/state/bench/8h-2026-12-02-r1614/B/userns/multinode-chain-runc/r1/.work.yubhcz/lazy/b/home/container/dump-cache/01a235e076f97bb0ac2bc935e2f32a9f,0,0,,,1784032,12,12
+lazy,2026-12-02T13:47:57.882295Z,/state/bench/8h-2026-12-02-r1614/F/lazy/.work.1K10Qg/lazy/b/home/container/dump-cache/01a2370311387e909489ad9d5e1ba914,12,1,0,76.93195343017578,3611985,12,12
+lazy-small,2026-12-02T13:48:34.344019Z,/state/bench/8h-2026-12-02-r1614/F/lazy-small/.work.zwxWNF/lazy/b/home/container/dump-cache/01a23703a0197f41a8655294a467b6c8,13,1,0,73.9297866821289,3616900,9,9

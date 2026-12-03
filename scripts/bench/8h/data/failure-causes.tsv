@@ -1,0 +1,82 @@
+mode	suite	trial	exit	first_failing_check	timens	raw_fd	where	issue
+userns	c2	1	1	FAIL  outbound HTTP works	0	0		P3-001
+userns	snapshot-crun	1	1	FAIL  launch from the snapshot (HTTP 500, 397 ms)	1	0	B/userns/snapshot-crun/r1/snapshot-server.log,B/userns/snapshot-crun/r1/suite.log	
+userns	snapshot-crun	2	1	FAIL  launch from the snapshot (HTTP 500, 408 ms)	1	0	B/userns/snapshot-crun/r2/snapshot-server.log,B/userns/snapshot-crun/r2/suite.log	
+userns	snapshot-crun	3	1	FAIL  launch from the snapshot (HTTP 500, 401 ms)	1	0	B/userns/snapshot-crun/r3/snapshot-server.log,B/userns/snapshot-crun/r3/suite.log	
+userns	snapshot-crun	4	1	FAIL  launch from the snapshot (HTTP 500, 398 ms)	1	0	B/userns/snapshot-crun/r4/snapshot-server.log,B/userns/snapshot-crun/r4/suite.log	
+userns	fork-crun	1	1	FAIL  fork into three (HTTP 201, 874 ms)	1	0	B/userns/fork-crun/r1/fullfork-server.log,B/userns/fork-crun/r1/suite.log	
+userns	fork-crun	2	1	FAIL  fork into three (HTTP 201, 840 ms)	1	0	B/userns/fork-crun/r2/fullfork-server.log,B/userns/fork-crun/r2/suite.log	
+userns	fork-crun	3	1	FAIL  fork into three (HTTP 201, 990 ms)	1	0	B/userns/fork-crun/r3/fullfork-server.log,B/userns/fork-crun/r3/suite.log	
+userns	fork-crun	4	1	FAIL  fork into three (HTTP 201, 895 ms)	1	0	B/userns/fork-crun/r4/fullfork-server.log,B/userns/fork-crun/r4/suite.log	
+userns	pause-crun	1	1	FAIL  resume (HTTP 500, 455 ms)	1	0	B/userns/pause-crun/r1/pause-server.log	
+userns	pause-crun	2	1	FAIL  resume (HTTP 500, 470 ms)	1	0	B/userns/pause-crun/r2/pause-server.log	
+userns	pause-crun	3	1	FAIL  resume (HTTP 500, 495 ms)	1	0	B/userns/pause-crun/r3/pause-server.log	
+userns	pause-crun	4	1	FAIL  resume (HTTP 500, 494 ms)	1	0	B/userns/pause-crun/r4/pause-server.log	
+userns	sharedpages-crun	1	1	FAIL  on: 8 launches succeed (0)	1	0	B/userns/sharedpages-crun/r1/sharedpages-server.log	
+userns	sharedpages-crun	2	1	FAIL  on: 8 launches succeed (0)	1	0	B/userns/sharedpages-crun/r2/sharedpages-server.log	
+userns	sharedpages-crun	3	1	FAIL  on: 8 launches succeed (0)	1	0	B/userns/sharedpages-crun/r3/sharedpages-server.log	
+userns	sharedpages-crun	4	1	FAIL  on: 8 launches succeed (0)	1	0	B/userns/sharedpages-crun/r4/sharedpages-server.log	
+userns	multinode-chain-crun	1	1	FAIL  chain: launch L of S1 (HTTP 500)	1	0	B/userns/multinode-chain-crun/r1/diagnostics/chain/a/server.log,B/userns/multinode-chain-crun/r1/diagnostics/lazy/a/server.log,B/userns/multinode-chain-crun/r1/diagnostics/self-contained/a/server.log,B/userns/multinode-chain-crun/r1/multinode-chain-server.log	
+userns	multinode-chain-crun	2	1	FAIL  chain: launch L of S1 (HTTP 500)	1	0	B/userns/multinode-chain-crun/r2/diagnostics/chain/a/server.log,B/userns/multinode-chain-crun/r2/diagnostics/lazy/a/server.log,B/userns/multinode-chain-crun/r2/diagnostics/self-contained/a/server.log,B/userns/multinode-chain-crun/r2/multinode-chain-server.log	
+userns	multinode-chain-crun	3	1	FAIL  chain: launch L of S1 (HTTP 500)	1	0	B/userns/multinode-chain-crun/r3/diagnostics/chain/a/server.log,B/userns/multinode-chain-crun/r3/diagnostics/lazy/a/server.log,B/userns/multinode-chain-crun/r3/diagnostics/self-contained/a/server.log,B/userns/multinode-chain-crun/r3/multinode-chain-server.log	
+userns	multinode-chain-crun	4	1	FAIL  chain: launch L of S1 (HTTP 500)	1	0	B/userns/multinode-chain-crun/r4/diagnostics/chain/a/server.log,B/userns/multinode-chain-crun/r4/diagnostics/lazy/a/server.log,B/userns/multinode-chain-crun/r4/diagnostics/self-contained/a/server.log,B/userns/multinode-chain-crun/r4/multinode-chain-server.log	
+userns	criu	1	1	FAIL  tree/plain: restore ((00.049715)     26: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)	1	0	B/userns/criu/r1/suite.log	
+userns	criu	2	1	FAIL  tree/plain: restore ((00.057239)     26: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)	1	0	B/userns/criu/r2/suite.log	
+userns	criu	3	1	FAIL  tree/plain: restore ((00.051731)     26: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)	1	0	B/userns/criu/r3/suite.log	
+userns	criu	4	1	FAIL  tree/plain: restore ((00.049814)     26: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)	1	0	B/userns/criu/r4/suite.log	
+default	c4	1	1	FAIL  its child keeps the parent's processes	1	0	B/default/c4/r1/c4-server.log	
+default	c4	2	1	FAIL  its child keeps the parent's processes	1	0	B/default/c4/r2/c4-server.log	
+default	c4	3	1	FAIL  its child keeps the parent's processes	1	0	B/default/c4/r3/c4-server.log	
+default	c4	4	1	FAIL  its child keeps the parent's processes	1	0	B/default/c4/r4/c4-server.log	
+default	c6	1	1	FAIL  every launch of it lands on node-ct (0/4)	1	0	B/default/c6/r1/c6/node-ct.log,B/default/c6/r1/suite.log	
+default	c6	2	1	FAIL  every launch of it lands on node-ct (0/4)	1	0	B/default/c6/r2/c6/node-ct.log,B/default/c6/r2/suite.log	
+default	c6	3	1	FAIL  every launch of it lands on node-ct (0/4)	1	0	B/default/c6/r3/c6/node-ct.log,B/default/c6/r3/suite.log	
+default	c6	4	1	FAIL  every launch of it lands on node-ct (0/4)	1	0	B/default/c6/r4/c6/node-ct.log,B/default/c6/r4/suite.log	
+default	snapshot-runc	1	1	FAIL  launch from the snapshot (HTTP 500, 409 ms)	1	0	B/default/snapshot-runc/r1/snapshot-server.log,B/default/snapshot-runc/r1/suite.log	
+default	snapshot-runc	2	1	FAIL  launch from the snapshot (HTTP 500, 403 ms)	1	0	B/default/snapshot-runc/r2/snapshot-server.log,B/default/snapshot-runc/r2/suite.log	
+default	snapshot-runc	3	1	FAIL  launch from the snapshot (HTTP 500, 397 ms)	1	0	B/default/snapshot-runc/r3/snapshot-server.log,B/default/snapshot-runc/r3/suite.log	
+default	snapshot-runc	4	1	FAIL  launch from the snapshot (HTTP 500, 367 ms)	1	0	B/default/snapshot-runc/r4/snapshot-server.log,B/default/snapshot-runc/r4/suite.log	
+default	fork-runc	1	1	FAIL  fork into three (HTTP 201, 899 ms)	1	0	B/default/fork-runc/r1/fullfork-server.log,B/default/fork-runc/r1/suite.log	
+default	fork-runc	2	1	FAIL  fork into three (HTTP 201, 904 ms)	1	0	B/default/fork-runc/r2/fullfork-server.log,B/default/fork-runc/r2/suite.log	
+default	fork-runc	3	1	FAIL  fork into three (HTTP 201, 888 ms)	1	0	B/default/fork-runc/r3/fullfork-server.log,B/default/fork-runc/r3/suite.log	
+default	fork-runc	4	1	FAIL  fork into three (HTTP 201, 941 ms)	1	0	B/default/fork-runc/r4/fullfork-server.log,B/default/fork-runc/r4/suite.log	
+default	pause-runc	1	1	FAIL  resume (HTTP 500, 480 ms)	1	0	B/default/pause-runc/r1/pause-server.log	
+default	pause-runc	2	1	FAIL  resume (HTTP 500, 453 ms)	1	0	B/default/pause-runc/r2/pause-server.log	
+default	pause-runc	3	1	FAIL  resume (HTTP 500, 414 ms)	1	0	B/default/pause-runc/r3/pause-server.log	
+default	pause-runc	4	1	FAIL  resume (HTTP 500, 497 ms)	1	0	B/default/pause-runc/r4/pause-server.log	
+default	sharedpages-runc	1	1	FAIL  on: 8 launches succeed (0)	1	0	B/default/sharedpages-runc/r1/sharedpages-server.log	
+default	sharedpages-runc	2	1	FAIL  on: 8 launches succeed (0)	1	0	B/default/sharedpages-runc/r2/sharedpages-server.log	
+default	sharedpages-runc	3	1	FAIL  on: 8 launches succeed (0)	1	0	B/default/sharedpages-runc/r3/sharedpages-server.log	
+default	sharedpages-runc	4	1	FAIL  on: 8 launches succeed (0)	1	0	B/default/sharedpages-runc/r4/sharedpages-server.log	
+default	multinode-chain-runc	1	1	FAIL  chain: launch L of S1 (HTTP 500)	1	0	B/default/multinode-chain-runc/r1/diagnostics/chain/a/server.log,B/default/multinode-chain-runc/r1/diagnostics/lazy/a/server.log,B/default/multinode-chain-runc/r1/diagnostics/self-contained/a/server.log,B/default/multinode-chain-runc/r1/multinode-chain-server.log	
+default	multinode-chain-runc	2	1	FAIL  chain: launch L of S1 (HTTP 500)	1	0	B/default/multinode-chain-runc/r2/diagnostics/chain/a/server.log,B/default/multinode-chain-runc/r2/diagnostics/lazy/a/server.log,B/default/multinode-chain-runc/r2/diagnostics/self-contained/a/server.log,B/default/multinode-chain-runc/r2/multinode-chain-server.log	
+default	multinode-chain-runc	3	1	FAIL  chain: launch L of S1 (HTTP 500)	1	0	B/default/multinode-chain-runc/r3/diagnostics/chain/a/server.log,B/default/multinode-chain-runc/r3/diagnostics/lazy/a/server.log,B/default/multinode-chain-runc/r3/diagnostics/self-contained/a/server.log,B/default/multinode-chain-runc/r3/multinode-chain-server.log	
+default	multinode-chain-runc	4	1	FAIL  chain: launch L of S1 (HTTP 500)	1	0	B/default/multinode-chain-runc/r4/diagnostics/chain/a/server.log,B/default/multinode-chain-runc/r4/diagnostics/lazy/a/server.log,B/default/multinode-chain-runc/r4/diagnostics/self-contained/a/server.log,B/default/multinode-chain-runc/r4/multinode-chain-server.log	
+default	snapshot-crun	1	1	FAIL  launch from the snapshot (HTTP 500, 426 ms)	1	0	B/default/snapshot-crun/r1/snapshot-server.log,B/default/snapshot-crun/r1/suite.log	
+default	snapshot-crun	2	1	FAIL  launch from the snapshot (HTTP 500, 359 ms)	1	0	B/default/snapshot-crun/r2/snapshot-server.log,B/default/snapshot-crun/r2/suite.log	
+default	snapshot-crun	3	1	FAIL  launch from the snapshot (HTTP 500, 377 ms)	1	0	B/default/snapshot-crun/r3/snapshot-server.log,B/default/snapshot-crun/r3/suite.log	
+default	snapshot-crun	4	1	FAIL  launch from the snapshot (HTTP 500, 364 ms)	1	0	B/default/snapshot-crun/r4/snapshot-server.log,B/default/snapshot-crun/r4/suite.log	
+default	fork-crun	1	1	FAIL  fork into three (HTTP 201, 872 ms)	1	0	B/default/fork-crun/r1/fullfork-server.log,B/default/fork-crun/r1/suite.log	
+default	fork-crun	2	1	FAIL  fork into three (HTTP 201, 1190 ms)	1	0	B/default/fork-crun/r2/fullfork-server.log,B/default/fork-crun/r2/suite.log	
+default	fork-crun	3	1	FAIL  fork into three (HTTP 201, 912 ms)	1	0	B/default/fork-crun/r3/fullfork-server.log,B/default/fork-crun/r3/suite.log	
+default	fork-crun	4	1	FAIL  fork into three (HTTP 201, 988 ms)	1	0	B/default/fork-crun/r4/fullfork-server.log,B/default/fork-crun/r4/suite.log	
+default	pause-crun	1	1	FAIL  resume (HTTP 500, 438 ms)	1	0	B/default/pause-crun/r1/pause-server.log	
+default	pause-crun	2	1	FAIL  resume (HTTP 500, 476 ms)	1	0	B/default/pause-crun/r2/pause-server.log	
+default	pause-crun	3	1	FAIL  resume (HTTP 500, 457 ms)	1	0	B/default/pause-crun/r3/pause-server.log	
+default	pause-crun	4	1	FAIL  resume (HTTP 500, 446 ms)	1	0	B/default/pause-crun/r4/pause-server.log	
+default	sharedpages-crun	1	1	FAIL  on: 8 launches succeed (0)	1	0	B/default/sharedpages-crun/r1/sharedpages-server.log	
+default	sharedpages-crun	2	1	FAIL  on: 8 launches succeed (0)	1	0	B/default/sharedpages-crun/r2/sharedpages-server.log	
+default	sharedpages-crun	3	1	FAIL  on: 8 launches succeed (0)	1	0	B/default/sharedpages-crun/r3/sharedpages-server.log	
+default	sharedpages-crun	4	1	FAIL  on: 8 launches succeed (0)	1	0	B/default/sharedpages-crun/r4/sharedpages-server.log	
+default	multinode-chain-crun	1	1	FAIL  chain: launch L of S1 (HTTP 500)	1	0	B/default/multinode-chain-crun/r1/diagnostics/chain/a/server.log,B/default/multinode-chain-crun/r1/diagnostics/lazy/a/server.log,B/default/multinode-chain-crun/r1/diagnostics/self-contained/a/server.log,B/default/multinode-chain-crun/r1/multinode-chain-server.log	
+default	multinode-chain-crun	2	1	FAIL  chain: launch L of S1 (HTTP 500)	1	0	B/default/multinode-chain-crun/r2/diagnostics/chain/a/server.log,B/default/multinode-chain-crun/r2/diagnostics/lazy/a/server.log,B/default/multinode-chain-crun/r2/diagnostics/self-contained/a/server.log,B/default/multinode-chain-crun/r2/multinode-chain-server.log	
+default	multinode-chain-crun	3	1	FAIL  chain: launch L of S1 (HTTP 500)	1	0	B/default/multinode-chain-crun/r3/diagnostics/chain/a/server.log,B/default/multinode-chain-crun/r3/diagnostics/lazy/a/server.log,B/default/multinode-chain-crun/r3/diagnostics/self-contained/a/server.log,B/default/multinode-chain-crun/r3/multinode-chain-server.log	
+default	multinode-chain-crun	4	1	FAIL  chain: launch L of S1 (HTTP 500)	1	0	B/default/multinode-chain-crun/r4/diagnostics/chain/a/server.log,B/default/multinode-chain-crun/r4/diagnostics/lazy/a/server.log,B/default/multinode-chain-crun/r4/diagnostics/self-contained/a/server.log,B/default/multinode-chain-crun/r4/multinode-chain-server.log	
+default	criu	1	1	FAIL  tree/plain: restore ((00.072573)     26: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)	1	0	B/default/criu/r1/suite.log	
+default	criu	2	1	FAIL  tree/plain: restore ((00.056157)     26: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)	1	0	B/default/criu/r2/suite.log	
+default	criu	3	1	FAIL  tree/plain: restore ((00.059243)     26: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)	1	0	B/default/criu/r3/suite.log	
+default	criu	4	1	FAIL  tree/plain: restore ((00.050412)     26: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)	1	0	B/default/criu/r4/suite.log	
+default	consistency	1	1	FAIL  container round 1: fork (HTTP 201, 0 children)	1	0	B/default/consistency/r1/consistency-server.log	
+default	consistency	2	1	FAIL  container round 1: fork (HTTP 201, 0 children)	1	0	B/default/consistency/r2/consistency-server.log	
+default	consistency	3	1	FAIL  container round 1: fork (HTTP 201, 0 children)	1	0	B/default/consistency/r3/consistency-server.log	
+default	consistency	4	1	FAIL  container round 1: fork (HTTP 201, 0 children)	1	0	B/default/consistency/r4/consistency-server.log	

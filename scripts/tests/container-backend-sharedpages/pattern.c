@@ -9,6 +9,10 @@
 //            -> "<label> dontneed zero|snapshot|other", or
 //               "<label> dontneed refused <errno>" if madvise failed and
 //               the page kept what was written
+//   SIGURG   write page 0, MADV_DONTNEED from the untouched page before
+//            the pattern through page 0
+//            -> "<label> straddle zero|snapshot|other", or
+//               "<label> straddle refused <errno>"
 // The label comes from DIR/label at each signal; lines are appended to
 // DIR/log. The first line is "ready <pid>".
 #define _GNU_SOURCE
@@ -56,8 +60,10 @@ int main(int argc, char **argv) {
     if (argc != 3) return 2;
     dir = argv[1];
     pages = strtoul(argv[2], 0, 10) << 8;
-    mem = mmap(0, pages * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (mem == MAP_FAILED) return 1;
+    /* A page never touched before the pattern: a dump has none of it. */
+    uint64_t *base = mmap(0, (pages + 1) * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (base == MAP_FAILED) return 1;
+    mem = base + 512;
     for (size_t p = 0; p < pages; p++)
         for (size_t w = 0; w < 512; w++) mem[p * 512 + w] = expected(p, w);
     int null = open("/dev/null", O_RDWR);
@@ -70,6 +76,7 @@ int main(int argc, char **argv) {
     signal(SIGHUP, on_signal);
     signal(SIGALRM, on_signal);
     signal(SIGWINCH, on_signal);
+    signal(SIGURG, on_signal);
     log_line("ready", (long)getpid());
     for (;;) {
         pause();
@@ -100,6 +107,20 @@ int main(int argc, char **argv) {
                                : page[0] == expected(1, 0) ? "dontneed snapshot"
                                                            : "dontneed other";
             log_line(what, 0);
+            break;
+        }
+        case SIGURG: {
+            /* From the untouched page before the pattern into its first. */
+            mem[0] = 0x5678;
+            if (madvise(mem - 512, 2 * 4096, MADV_DONTNEED)) {
+                long err = errno;
+                log_line(mem[0] == 0x5678 ? "straddle refused" : "straddle other", err);
+                break;
+            }
+            log_line(mem[0] == 0 ? "straddle zero"
+                     : mem[0] == expected(0, 0) ? "straddle snapshot"
+                                                : "straddle other",
+                     0);
             break;
         }
         }

@@ -187,6 +187,11 @@ static void gaps_step(void) {
         /* Page 5 is in a rewritten gap, page 40 in a run of the dump. */
         int r = madvise((char *)mem + 5 * 4096ul, 4096, MADV_DONTNEED);
         say(mem[5 * WORDS] == 0 ? "gap-zero" : "gap-data", r ? errno : 0);
+        /* From gap page 31 into the run at page 32: refused as a whole. */
+        r = madvise((char *)mem + 31 * 4096ul, 2 * 4096, MADV_DONTNEED);
+        say(mem[32 * WORDS] != pattern(32) ? "straddle-zero" :
+            mem[31 * WORDS] != ~pattern(31) ? "straddle-gap-zero" : "straddle-intact",
+            r ? errno : 0);
         r = madvise((char *)mem + 40 * 4096ul, 4096, MADV_DONTNEED);
         say(mem[40 * WORDS] == pattern(40) ? "run-intact" : "run-zero", r ? errno : 0);
     }

@@ -39,6 +39,14 @@ def write(text):
     d = os.path.dirname(path)
     if d: os.makedirs(d, exist_ok=True)
     with open(path, "w", encoding="utf-8", errors="surrogateescape") as f: f.write(text)
+    # A rewrite of the same length within the second the module was
+    # compiled would leave its .pyc looking current: drop it.
+    if path.endswith(".py"):
+        import glob
+        stem = os.path.splitext(os.path.basename(path))[0]
+        for pyc in glob.glob(os.path.join(d or ".", "__pycache__", glob.escape(stem) + ".*.pyc")):
+            try: os.unlink(pyc)
+            except OSError: pass
 try:
     if kind == "create": write(op.get("file_text", ""))
     elif kind == "view": read() if os.path.isfile(path) else os.listdir(path or ".")
@@ -71,7 +79,9 @@ class Replayer:
     def __init__(self, server, task):
         self.server, self.task = server, task
         self.wd = task.get("workdir", "/testbed")
-        self.env = task.get("env", "")
+        # No bytecode written: see EDIT_HELPER; a shell edit (sed -i) of the
+        # same length in the same second would hit the same stale .pyc.
+        self.env = "export PYTHONDONTWRITEBYTECODE=1; " + task.get("env", "")
 
     def sh(self, sid, command, timeout=120, cd=True):
         script = (f"cd {shlex.quote(self.wd)} && " if cd else "") + f"{self.env}{command}"
@@ -333,8 +343,12 @@ def e13(ctx):
     steps = task["trajectories"][0][:10]
     snap, _, _ = prepare(ctx.server, task)
     rp = Replayer(ctx.server, task)
+    # The first episode's end state is the oracle: every episode, launched
+    # or cold, replays the same steps from the same state.
+    end_state = None
     for mode, count in (("launch", episodes), ("cold", max(3, episodes // 20))):
         t_all = time.monotonic()
+        completed, checking = 0, 0.0
         for e in range(count):
             t0 = time.monotonic()
             if mode == "launch":
@@ -352,9 +366,23 @@ def e13(ctx):
                     rp.sh(sid, cmd, timeout=1800, cd=False)
             ctx.rec.sample("reset_ms", (time.monotonic() - t0) * 1000, mode=mode, warmup=e < 2)
             rp.replay(sid, steps, prints=False)
+            t_check = time.monotonic()
+            state = rp.fingerprint(sid)
+            check_s = time.monotonic() - t_check
+            checking += check_s
+            if end_state is None:
+                end_state = state
+            same = bool(state) and state == end_state
+            ctx.rec.check("e13 episode ends in the trajectory's state", same, mode=mode,
+                          episode=e, state=state, expected=end_state)
             d = ctx.server.delete(sid)
-            ctx.rec.sample("episode_s", time.monotonic() - t0, mode=mode, ok=d["status"] == 204)
-        ctx.rec.sample("episodes_per_h", count / (time.monotonic() - t_all) * 3600, mode=mode)
+            ok = d["status"] == 204
+            # The episode as before: the check's exec is not part of it.
+            ctx.rec.sample("episode_s", time.monotonic() - t0 - check_s, mode=mode, ok=ok)
+            completed += ok and same
+        # Completed episodes only, over the time they took (checks excluded).
+        ctx.rec.sample("episodes_per_h", completed / (time.monotonic() - t_all - checking) * 3600,
+                       mode=mode, ok=completed == count, attempted=count, completed=completed)
 
 
 EXPERIMENTS = {"E11": e11, "E12": e12, "E13": e13}

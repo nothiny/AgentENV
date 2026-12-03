@@ -1,0 +1,101 @@
+group,relative_path,exit
+C 六个注入点,C/container-mount-drive/CT-share-u/r1,2
+C 六个注入点,C/container-pause-seal/CT-share-u/r1,0
+C 六个注入点,C/container-restore/CT-share-u/r1,0
+C 六个注入点,C/persist-paused-record/CT-share-u/r1,0
+C 六个注入点,C/publish-rootfs-delay/CT-share-u/r1,0
+C 六个注入点,C/restack-rewrite-config/CT-share-u/r1,0
+C 复查和崩溃矩阵,C/mount-control/CT-share-u/r1,0
+C 复查和崩溃矩阵,C/mount-repeat/CT-share-u/r1,0
+C 复查和崩溃矩阵,C/crash-retry/CT-share-u/r1,0
+D 限制活跃数的长稳,D/E14/CT-runc-u/r1,0
+D 限制活跃数的长稳,D/E14/FC/r1,2
+D 限制活跃数的长稳,D/E14-bound/CT-share-u/r1,2
+D 原调度中止轮,D/E14/CT-share-u/r1,130
+E 完整矩阵,E/E1/FC/r1,0
+E 完整矩阵,E/E1/FC/r2,0
+E 完整矩阵,E/E1/FC/r3,0
+E 完整矩阵,E/E1/CT-runc-u/r1,0
+E 完整矩阵,E/E1/CT-runc-u/r2,0
+E 完整矩阵,E/E1/CT-runc-u/r3,0
+E 完整矩阵,E/E1/CT-share-u/r1,0
+E 完整矩阵,E/E1/CT-share-u/r2,0
+E 完整矩阵,E/E1/CT-share-u/r3,0
+E 完整矩阵,E/E3/FC/r1,0
+E 完整矩阵,E/E3/FC/r2,0
+E 完整矩阵,E/E3/FC/r3,0
+E 完整矩阵,E/E3/CT-runc-u/r1,0
+E 完整矩阵,E/E3/CT-runc-u/r2,0
+E 完整矩阵,E/E3/CT-runc-u/r3,0
+E 完整矩阵,E/E3/CT-share-u/r1,0
+E 完整矩阵,E/E3/CT-share-u/r2,0
+E 完整矩阵,E/E3/CT-share-u/r3,0
+E 完整矩阵,E/E4/FC/r1,0
+E 完整矩阵,E/E4/FC/r2,0
+E 完整矩阵,E/E4/FC/r3,0
+E 完整矩阵,E/E4/CT-runc-u/r1,0
+E 完整矩阵,E/E4/CT-runc-u/r2,0
+E 完整矩阵,E/E4/CT-runc-u/r3,0
+E 完整矩阵,E/E4/CT-share-u/r1,0
+E 完整矩阵,E/E4/CT-share-u/r2,0
+E 完整矩阵,E/E4/CT-share-u/r3,0
+E 完整矩阵,E/E6/FC/r1,0
+E 完整矩阵,E/E6/FC/r2,0
+E 完整矩阵,E/E6/FC/r3,0
+E 完整矩阵,E/E6/CT-runc-u/r1,0
+E 完整矩阵,E/E6/CT-runc-u/r2,0
+E 完整矩阵,E/E6/CT-runc-u/r3,0
+E 完整矩阵,E/E6/CT-share-u/r1,0
+E 完整矩阵,E/E6/CT-share-u/r2,0
+E 完整矩阵,E/E6/CT-share-u/r3,0
+E 完整矩阵,E/E9/FC/r1,0
+E 完整矩阵,E/E9/FC/r2,0
+E 完整矩阵,E/E9/FC/r3,0
+E 完整矩阵,E/E9/CT-runc-u/r1,0
+E 完整矩阵,E/E9/CT-runc-u/r2,0
+E 完整矩阵,E/E9/CT-runc-u/r3,0
+E 完整矩阵,E/E9/CT-share-u/r1,0
+E 完整矩阵,E/E9/CT-share-u/r2,0
+E 完整矩阵,E/E9/CT-share-u/r3,0
+E 冷启动无 userns 对照,E/E1-no-userns/CT-runc/r1,0
+E 冷启动无 userns 对照,E/E1-no-userns/CT-runc/r2,0
+E 冷启动无 userns 对照,E/E1-no-userns/CT-runc/r3,0
+E 两次全写的历史对照,E/C10-current-two/CT-share-u/r1,0
+E 两次全写的历史对照,E/C10-current-two/CT-share-u/r2,0
+E 两次全写的历史对照,E/C10-current-two/CT-share-u/r3,0
+E 两次全写的历史对照,E/C10-old-two/CT-share-u/r1,0
+E 两次全写的历史对照,E/C10-old-two/CT-share-u/r2,0
+E 两次全写的历史对照,E/C10-old-two/CT-share-u/r3,0
+E5 三版本 50 轮,E/E5-current/CT-share-u/r1,0
+E5 三版本 50 轮,E/E5-before/CT-share-u/r1,0
+E5 三版本 50 轮,E/E5-old-criu/CT-share-u/r1,0
+E5 后端对照,E/E5-fc/FC/r1,0
+E5 后端对照,E/E5-runc/CT-runc-u/r1,0
+E 并发及保留快照,E/E3-concurrency8/CT-share-u/r1,0
+E 并发及保留快照,E/E3-concurrency32/CT-share-u/r1,0
+E 并发及保留快照,E/C10-store/CT-share-u/r1,0
+E RL 短跑,E/E11/FC/r1,1
+E RL 短跑,E/E11/CT-runc-u/r1,1
+E RL 短跑,E/E11/CT-share-u/r1,1
+E RL 短跑,E/E13/FC/r1,1
+E RL 短跑,E/E13/CT-runc-u/r1,1
+E RL 短跑,E/E13/CT-share-u/r1,1
+E RL 镜像准备,E/rl-seed-prep/CT-share-u/r1,0
+E RL 已转换缓存补测,E/E11-cached/FC/r1,0
+E RL 已转换缓存补测,E/E11-cached/CT-runc-u/r1,0
+E RL 已转换缓存补测,E/E11-cached/CT-share-u/r1,0
+E RL 已转换缓存补测,E/E13-cached/FC/r1,0
+E RL 已转换缓存补测,E/E13-cached/CT-runc-u/r1,0
+E RL 已转换缓存补测,E/E13-cached/CT-share-u/r1,0
+F 专项 bench,F/crash-merge-window/CT-share-u/r1,0
+F 专项 bench,F/flatten0/CT-share-u/r1,0
+F 专项 bench,F/flatten1/CT-share-u/r1,0
+F 专项 bench,F/overlap/CT-share-u/r1,0
+F 专项 bench,F/merge-correctness/CT-share-u/r1,0
+F 专项 bench,F/small-cache/CT-share-u/r1,0
+F 专项 bench,F/kept-merges/CT-share-u/r1,0
+F 第九条合并容量补测,F/kept-merges-small-ninth/CT-share-u/r1,0
+F 专项 bench,F/shared-off/CT-runc-u/r1,0
+F 跨节点 lazy,F/lazy,0
+F 跨节点 lazy,F/lazy-small,1
+F 跨节点 lazy,F/lazy-old,0

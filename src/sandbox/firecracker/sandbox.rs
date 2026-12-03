@@ -1489,7 +1489,7 @@ impl FirecrackerSandbox {
         let runtime_policy = launch.common().runtime_policy;
         let current_network_policy = launch.common().network_policy.clone();
         let current_custom_extension_params = launch.common().custom_extension_params.clone();
-        debug!(work_dir = %work_dir.path().display(), "sandbox work directory prepared");
+        debug!(sandbox_id = %id, work_dir = %work_dir.path().display(), "sandbox work directory prepared");
 
         Ok(Self {
             id,
@@ -1654,8 +1654,10 @@ impl FirecrackerSandbox {
         let fc_cwd = self.work_dir.path();
         let vm_state_src = fs::canonicalize(&config.vm_state_path)
             .unwrap_or_else(|_| config.vm_state_path.clone());
+        // Its own id: within a fork the span carries the source's.
         debug!(
-            fc_cwd = %fc_cwd.display(),
+            sandbox_id = %self.id,
+            work_dir = %fc_cwd.display(),
             vm_state_path = %vm_state_src.display(),
             "starting sandbox from snapshot config"
         );
@@ -1783,6 +1785,7 @@ impl FirecrackerSandbox {
         let warm_dir = warm.work_dir.path();
         let (warm_stdout, warm_stderr) = warm_stdio_paths(warm_dir, capture_output);
         debug!(
+            sandbox_id = %self.id,
             slot = warm.slot.idx,
             pool_work_dir = %warm_dir.display(),
             "using warm firecracker from pool"

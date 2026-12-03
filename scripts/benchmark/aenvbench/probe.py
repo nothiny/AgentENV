@@ -205,4 +205,12 @@ def node_sample(server=None, heavy=False):
         row["artifacts_bytes"] = du_bytes(home / "persisted-sandboxes")
         usage = shutil.disk_usage("/state")
         row["state_free_bytes"] = usage.free
+    if heavy and os.environ.get("BENCH_8H_SOAK"):
+        runtime = Path(os.environ["AENV_RUNTIME_PATH"])
+        netns = runtime / "netns"
+        row["netns"] = len(list(netns.iterdir())) if netns.is_dir() else 0
+        result = subprocess.run(["runc", "--root", runtime / "container/runtime", "list", "-q"],
+                                capture_output=True, text=True, timeout=5)
+        row["runc_containers"] = sum(line.startswith("aenv-") for line in result.stdout.splitlines())
+        row["ublk_devices"] = sorted(path.name for path in Path("/dev").glob("ublkb*"))
     return row

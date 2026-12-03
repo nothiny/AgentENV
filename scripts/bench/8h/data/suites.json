@@ -1,0 +1,4480 @@
+[
+ {
+  "path": "B/userns/c1/r1",
+  "mode": "userns",
+  "suite": "c1",
+  "trial": 1,
+  "rc": 0,
+  "pass": 14,
+  "fail": [],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:16:34+08:00",
+   "2026-12-02T16:16:56+08:00"
+  ],
+  "loads": [
+   "16:16:34 up 67 days,  7:30,  0 users,  load average: 26.82, 27.50, 43.64",
+   "16:16:56 up 67 days,  7:30,  0 users,  load average: 23.88, 26.78, 43.05"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ]
+ },
+ {
+  "path": "B/userns/c2/r1",
+  "mode": "userns",
+  "suite": "c2",
+  "trial": 1,
+  "rc": 1,
+  "pass": 24,
+  "fail": [
+   "FAIL  outbound HTTP works"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:16:56+08:00",
+   "2026-12-02T16:17:14+08:00"
+  ],
+  "loads": [
+   "16:16:56 up 67 days,  7:30,  0 users,  load average: 23.88, 26.78, 43.05",
+   "16:17:14 up 67 days,  7:30,  0 users,  load average: 24.54, 26.70, 42.68"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/userns-c2-r1.txt"
+ },
+ {
+  "path": "B/userns/c2/r2",
+  "mode": "userns",
+  "suite": "c2",
+  "trial": 2,
+  "rc": 0,
+  "pass": 25,
+  "fail": [],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:17:15+08:00",
+   "2026-12-02T16:17:28+08:00"
+  ],
+  "loads": [
+   "16:17:15 up 67 days,  7:30,  0 users,  load average: 24.54, 26.70, 42.68",
+   "16:17:28 up 67 days,  7:31,  0 users,  load average: 24.40, 26.60, 42.47"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ]
+ },
+ {
+  "path": "B/userns/c2/r3",
+  "mode": "userns",
+  "suite": "c2",
+  "trial": 3,
+  "rc": 0,
+  "pass": 25,
+  "fail": [],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:17:29+08:00",
+   "2026-12-02T16:17:43+08:00"
+  ],
+  "loads": [
+   "16:17:29 up 67 days,  7:31,  0 users,  load average: 25.09, 26.70, 42.42",
+   "16:17:43 up 67 days,  7:31,  0 users,  load average: 23.30, 26.27, 42.11"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ]
+ },
+ {
+  "path": "B/userns/c2/r4",
+  "mode": "userns",
+  "suite": "c2",
+  "trial": 4,
+  "rc": 0,
+  "pass": 25,
+  "fail": [],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:17:44+08:00",
+   "2026-12-02T16:17:58+08:00"
+  ],
+  "loads": [
+   "16:17:44 up 67 days,  7:31,  0 users,  load average: 23.28, 26.21, 42.01",
+   "16:17:58 up 67 days,  7:31,  0 users,  load average: 21.99, 25.84, 41.72"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ]
+ },
+ {
+  "path": "B/userns/c3-network/r1",
+  "mode": "userns",
+  "suite": "c3-network",
+  "trial": 1,
+  "rc": 0,
+  "pass": 17,
+  "fail": [],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:17:58+08:00",
+   "2026-12-02T16:18:49+08:00"
+  ],
+  "loads": [
+   "16:17:58 up 67 days,  7:31,  0 users,  load average: 21.99, 25.84, 41.72",
+   "16:18:49 up 67 days,  7:32,  0 users,  load average: 21.29, 24.80, 40.43"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ]
+ },
+ {
+  "path": "B/userns/c3-guest/r1",
+  "mode": "userns",
+  "suite": "c3-guest",
+  "trial": 1,
+  "rc": 0,
+  "pass": 14,
+  "fail": [],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:18:50+08:00",
+   "2026-12-02T16:19:13+08:00"
+  ],
+  "loads": [
+   "16:18:50 up 67 days,  7:32,  0 users,  load average: 21.29, 24.80, 40.43",
+   "16:19:13 up 67 days,  7:32,  0 users,  load average: 22.55, 24.89, 40.13"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ]
+ },
+ {
+  "path": "B/userns/c3-drives/r1",
+  "mode": "userns",
+  "suite": "c3-drives",
+  "trial": 1,
+  "rc": 0,
+  "pass": 24,
+  "fail": [],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:19:13+08:00",
+   "2026-12-02T16:19:51+08:00"
+  ],
+  "loads": [
+   "16:19:13 up 67 days,  7:32,  0 users,  load average: 22.55, 24.89, 40.13",
+   "16:19:51 up 67 days,  7:33,  0 users,  load average: 28.46, 26.09, 39.89"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ]
+ },
+ {
+  "path": "B/userns/c4/r1",
+  "mode": "userns",
+  "suite": "c4",
+  "trial": 1,
+  "rc": 0,
+  "pass": 29,
+  "fail": [],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:19:51+08:00",
+   "2026-12-02T16:20:18+08:00"
+  ],
+  "loads": [
+   "16:19:51 up 67 days,  7:33,  0 users,  load average: 28.46, 26.09, 39.89",
+   "16:20:18 up 67 days,  7:33,  0 users,  load average: 23.97, 25.24, 39.24"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ]
+ },
+ {
+  "path": "B/userns/review/r1",
+  "mode": "userns",
+  "suite": "review",
+  "trial": 1,
+  "rc": 0,
+  "pass": 19,
+  "fail": [],
+  "skip": [
+   "SKIP  subPath link traversal cases"
+  ],
+  "times": [
+   "2026-12-02T16:20:18+08:00",
+   "2026-12-02T16:21:44+08:00"
+  ],
+  "loads": [
+   "16:20:18 up 67 days,  7:34,  0 users,  load average: 23.97, 25.24, 39.24",
+   "16:21:44 up 67 days,  7:35,  0 users,  load average: 84.03, 40.47, 43.07"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ]
+ },
+ {
+  "path": "B/userns/c6/r1",
+  "mode": "userns",
+  "suite": "c6",
+  "trial": 1,
+  "rc": 0,
+  "pass": 18,
+  "fail": [],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:21:44+08:00",
+   "2026-12-02T16:22:20+08:00"
+  ],
+  "loads": [
+   "16:21:44 up 67 days,  7:35,  0 users,  load average: 84.03, 40.47, 43.07",
+   "16:22:20 up 67 days,  7:36,  0 users,  load average: 118.80, 54.25, 47.60"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ]
+ },
+ {
+  "path": "B/userns/isolation/r1",
+  "mode": "userns",
+  "suite": "isolation",
+  "trial": 1,
+  "rc": 0,
+  "pass": 39,
+  "fail": [],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:22:20+08:00",
+   "2026-12-02T16:22:46+08:00"
+  ],
+  "loads": [
+   "16:22:20 up 67 days,  7:36,  0 users,  load average: 118.80, 54.25, 47.60",
+   "16:22:46 up 67 days,  7:36,  0 users,  load average: 108.75, 57.06, 48.71"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ]
+ },
+ {
+  "path": "B/userns/crash/r1",
+  "mode": "userns",
+  "suite": "crash",
+  "trial": 1,
+  "rc": 0,
+  "pass": 28,
+  "fail": [],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:22:46+08:00",
+   "2026-12-02T16:23:41+08:00"
+  ],
+  "loads": [
+   "16:22:46 up 67 days,  7:36,  0 users,  load average: 108.75, 57.06, 48.71",
+   "16:23:41 up 67 days,  7:37,  0 users,  load average: 94.31, 61.51, 50.70"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ]
+ },
+ {
+  "path": "B/userns/snapshot-runc/r1",
+  "mode": "userns",
+  "suite": "snapshot-runc",
+  "trial": 1,
+  "rc": 0,
+  "pass": 42,
+  "fail": [],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:23:41+08:00",
+   "2026-12-02T16:25:07+08:00"
+  ],
+  "loads": [
+   "16:23:41 up 67 days,  7:37,  0 users,  load average: 94.31, 61.51, 50.70",
+   "16:25:07 up 67 days,  7:38,  0 users,  load average: 81.39, 65.61, 53.11"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ]
+ },
+ {
+  "path": "B/userns/fork-runc/r1",
+  "mode": "userns",
+  "suite": "fork-runc",
+  "trial": 1,
+  "rc": 0,
+  "pass": 64,
+  "fail": [],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:25:07+08:00",
+   "2026-12-02T16:25:53+08:00"
+  ],
+  "loads": [
+   "16:25:07 up 67 days,  7:38,  0 users,  load average: 81.39, 65.61, 53.11",
+   "16:25:53 up 67 days,  7:39,  0 users,  load average: 72.30, 65.43, 53.64"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ]
+ },
+ {
+  "path": "B/userns/pause-runc/r1",
+  "mode": "userns",
+  "suite": "pause-runc",
+  "trial": 1,
+  "rc": 0,
+  "pass": 69,
+  "fail": [],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:25:54+08:00",
+   "2026-12-02T16:27:16+08:00"
+  ],
+  "loads": [
+   "16:25:54 up 67 days,  7:39,  0 users,  load average: 71.71, 65.42, 53.70",
+   "16:27:16 up 67 days,  7:40,  0 users,  load average: 62.31, 63.96, 54.17"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ]
+ },
+ {
+  "path": "B/userns/sharedpages-runc/r1",
+  "mode": "userns",
+  "suite": "sharedpages-runc",
+  "trial": 1,
+  "rc": 0,
+  "pass": 54,
+  "fail": [],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:27:17+08:00",
+   "2026-12-02T16:29:29+08:00"
+  ],
+  "loads": [
+   "16:27:17 up 67 days,  7:40,  0 users,  load average: 62.31, 63.96, 54.17",
+   "16:29:29 up 67 days,  7:43,  0 users,  load average: 51.66, 59.64, 53.93"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ]
+ },
+ {
+  "path": "B/userns/multinode-chain-runc/r1",
+  "mode": "userns",
+  "suite": "multinode-chain-runc",
+  "trial": 1,
+  "rc": 0,
+  "pass": 86,
+  "fail": [],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:29:30+08:00",
+   "2026-12-02T16:31:21+08:00"
+  ],
+  "loads": [
+   "16:29:30 up 67 days,  7:43,  0 users,  load average: 51.66, 59.64, 53.93",
+   "16:31:21 up 67 days,  7:45,  0 users,  load average: 48.16, 55.88, 53.22"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/userns-multinode-chain-runc-r1.txt"
+ },
+ {
+  "path": "B/userns/snapshot-crun/r1",
+  "mode": "userns",
+  "suite": "snapshot-crun",
+  "trial": 1,
+  "rc": 1,
+  "pass": 19,
+  "fail": [
+   "FAIL  launch from the snapshot (HTTP 500, 397 ms)",
+   "FAIL  it is a container",
+   "FAIL  it runs the source's process (pid 13)",
+   "FAIL  it counts on from the snapshot (6, then  -> )",
+   "FAIL  its rootfs is as captured",
+   "FAIL  its volume is as captured",
+   "FAIL  its envd takes its own token",
+   "FAIL  and refuses the source's",
+   "FAIL  it restored from the captured dump",
+   "FAIL  launch without a token (HTTP 500)",
+   "FAIL  it runs the source's process",
+   "FAIL  its envd takes no token",
+   "FAIL  and its volume is its own copy as captured",
+   "FAIL  it reused the unpacked dump",
+   "FAIL  launch after the source is gone (HTTP 500)",
+   "FAIL  it runs the source's process",
+   "FAIL  12 concurrent launches all succeed (0)",
+   "FAIL  each runs the source's process (0)",
+   "FAIL  some waited their turn at the bound of 4 (longest 0 ms)",
+   "FAIL  launch after the restart (HTTP 500)",
+   "FAIL  it unpacked the stored dump",
+   "FAIL  it runs the source's process",
+   "FAIL  its rootfs is as captured"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:31:22+08:00",
+   "2026-12-02T16:31:49+08:00"
+  ],
+  "loads": [
+   "16:31:22 up 67 days,  7:45,  0 users,  load average: 48.16, 55.88, 53.22",
+   "16:31:49 up 67 days,  7:45,  0 users,  load average: 56.04, 57.40, 53.81"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/userns-snapshot-crun-r1.txt"
+ },
+ {
+  "path": "B/userns/snapshot-crun/r2",
+  "mode": "userns",
+  "suite": "snapshot-crun",
+  "trial": 2,
+  "rc": 1,
+  "pass": 19,
+  "fail": [
+   "FAIL  launch from the snapshot (HTTP 500, 408 ms)",
+   "FAIL  it is a container",
+   "FAIL  it runs the source's process (pid 14)",
+   "FAIL  it counts on from the snapshot (6, then  -> )",
+   "FAIL  its rootfs is as captured",
+   "FAIL  its volume is as captured",
+   "FAIL  its envd takes its own token",
+   "FAIL  and refuses the source's",
+   "FAIL  it restored from the captured dump",
+   "FAIL  launch without a token (HTTP 500)",
+   "FAIL  it runs the source's process",
+   "FAIL  its envd takes no token",
+   "FAIL  and its volume is its own copy as captured",
+   "FAIL  it reused the unpacked dump",
+   "FAIL  launch after the source is gone (HTTP 500)",
+   "FAIL  it runs the source's process",
+   "FAIL  12 concurrent launches all succeed (0)",
+   "FAIL  each runs the source's process (0)",
+   "FAIL  some waited their turn at the bound of 4 (longest 0 ms)",
+   "FAIL  launch after the restart (HTTP 500)",
+   "FAIL  it unpacked the stored dump",
+   "FAIL  it runs the source's process",
+   "FAIL  its rootfs is as captured"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:31:49+08:00",
+   "2026-12-02T16:32:22+08:00"
+  ],
+  "loads": [
+   "16:31:49 up 67 days,  7:45,  0 users,  load average: 53.39, 56.83, 53.64",
+   "16:32:22 up 67 days,  7:46,  0 users,  load average: 46.56, 54.67, 53.02"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/userns-snapshot-crun-r2.txt"
+ },
+ {
+  "path": "B/userns/snapshot-crun/r3",
+  "mode": "userns",
+  "suite": "snapshot-crun",
+  "trial": 3,
+  "rc": 1,
+  "pass": 19,
+  "fail": [
+   "FAIL  launch from the snapshot (HTTP 500, 401 ms)",
+   "FAIL  it is a container",
+   "FAIL  it runs the source's process (pid 14)",
+   "FAIL  it counts on from the snapshot (6, then  -> )",
+   "FAIL  its rootfs is as captured",
+   "FAIL  its volume is as captured",
+   "FAIL  its envd takes its own token",
+   "FAIL  and refuses the source's",
+   "FAIL  it restored from the captured dump",
+   "FAIL  launch without a token (HTTP 500)",
+   "FAIL  it runs the source's process",
+   "FAIL  its envd takes no token",
+   "FAIL  and its volume is its own copy as captured",
+   "FAIL  it reused the unpacked dump",
+   "FAIL  launch after the source is gone (HTTP 500)",
+   "FAIL  it runs the source's process",
+   "FAIL  12 concurrent launches all succeed (0)",
+   "FAIL  each runs the source's process (0)",
+   "FAIL  some waited their turn at the bound of 4 (longest 0 ms)",
+   "FAIL  launch after the restart (HTTP 500)",
+   "FAIL  it unpacked the stored dump",
+   "FAIL  it runs the source's process",
+   "FAIL  its rootfs is as captured"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:32:23+08:00",
+   "2026-12-02T16:33:33+08:00"
+  ],
+  "loads": [
+   "16:32:23 up 67 days,  7:46,  0 users,  load average: 46.56, 54.67, 53.02",
+   "16:33:33 up 67 days,  7:47,  0 users,  load average: 32.74, 49.11, 51.22"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/userns-snapshot-crun-r3.txt"
+ },
+ {
+  "path": "B/userns/snapshot-crun/r4",
+  "mode": "userns",
+  "suite": "snapshot-crun",
+  "trial": 4,
+  "rc": 1,
+  "pass": 19,
+  "fail": [
+   "FAIL  launch from the snapshot (HTTP 500, 398 ms)",
+   "FAIL  it is a container",
+   "FAIL  it runs the source's process (pid 13)",
+   "FAIL  it counts on from the snapshot (6, then  -> )",
+   "FAIL  its rootfs is as captured",
+   "FAIL  its volume is as captured",
+   "FAIL  its envd takes its own token",
+   "FAIL  and refuses the source's",
+   "FAIL  it restored from the captured dump",
+   "FAIL  launch without a token (HTTP 500)",
+   "FAIL  it runs the source's process",
+   "FAIL  its envd takes no token",
+   "FAIL  and its volume is its own copy as captured",
+   "FAIL  it reused the unpacked dump",
+   "FAIL  launch after the source is gone (HTTP 500)",
+   "FAIL  it runs the source's process",
+   "FAIL  12 concurrent launches all succeed (0)",
+   "FAIL  each runs the source's process (0)",
+   "FAIL  some waited their turn at the bound of 4 (longest 0 ms)",
+   "FAIL  launch after the restart (HTTP 500)",
+   "FAIL  it unpacked the stored dump",
+   "FAIL  it runs the source's process",
+   "FAIL  its rootfs is as captured"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:33:33+08:00",
+   "2026-12-02T16:33:55+08:00"
+  ],
+  "loads": [
+   "16:33:33 up 67 days,  7:47,  0 users,  load average: 32.74, 49.11, 51.22",
+   "16:33:55 up 67 days,  7:47,  0 users,  load average: 28.41, 46.77, 50.39"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/userns-snapshot-crun-r4.txt"
+ },
+ {
+  "path": "B/userns/fork-crun/r1",
+  "mode": "userns",
+  "suite": "fork-crun",
+  "trial": 1,
+  "rc": 1,
+  "pass": 18,
+  "fail": [
+   "FAIL  fork into three (HTTP 201, 874 ms)",
+   "FAIL  child 0 is running",
+   "FAIL  child 0 runs the source's process (pid 13)",
+   "FAIL  child 0 counts on from the fork (6, then  -> )",
+   "FAIL  child 0 has the rootfs as forked",
+   "FAIL  child 0 has the volume as forked",
+   "FAIL  child 0 has its own token",
+   "FAIL  child 0's envd takes its own token",
+   "FAIL  child 0's envd refuses the source's token",
+   "FAIL  child 0 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 0",
+   "FAIL  child 1 is running",
+   "FAIL  child 1 runs the source's process (pid 13)",
+   "FAIL  child 1 counts on from the fork (6, then  -> )",
+   "FAIL  child 1 has the rootfs as forked",
+   "FAIL  child 1 has the volume as forked",
+   "FAIL  child 1 has its own token",
+   "FAIL  child 1's envd takes its own token",
+   "FAIL  child 1's envd refuses the source's token",
+   "FAIL  child 1 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 1",
+   "FAIL  child 2 is running",
+   "FAIL  child 2 runs the source's process (pid 13)",
+   "FAIL  child 2 counts on from the fork (6, then  -> )",
+   "FAIL  child 2 has the rootfs as forked",
+   "FAIL  child 2 has the volume as forked",
+   "FAIL  child 2 has its own token",
+   "FAIL  child 2's envd takes its own token",
+   "FAIL  child 2's envd refuses the source's token",
+   "FAIL  child 2 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 2",
+   "FAIL  a child's envd refuses its sibling's token",
+   "FAIL  a child's rootfs write stays out of its sibling",
+   "FAIL  a child's volume write stays out of its sibling",
+   "FAIL  each child has its own volume copy (0 new)",
+   "FAIL  four runtime containers",
+   "FAIL  two children restored",
+   "FAIL  one child reports its restore error",
+   "FAIL  the failed child's volume copy is deleted (0 new)",
+   "FAIL  three runtime containers"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:33:55+08:00",
+   "2026-12-02T16:34:53+08:00"
+  ],
+  "loads": [
+   "16:33:55 up 67 days,  7:47,  0 users,  load average: 28.41, 46.77, 50.39",
+   "16:34:53 up 67 days,  7:48,  0 users,  load average: 36.88, 46.60, 50.15"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/userns-fork-crun-r1.txt"
+ },
+ {
+  "path": "B/userns/fork-crun/r2",
+  "mode": "userns",
+  "suite": "fork-crun",
+  "trial": 2,
+  "rc": 1,
+  "pass": 18,
+  "fail": [
+   "FAIL  fork into three (HTTP 201, 840 ms)",
+   "FAIL  child 0 is running",
+   "FAIL  child 0 runs the source's process (pid 14)",
+   "FAIL  child 0 counts on from the fork (6, then  -> )",
+   "FAIL  child 0 has the rootfs as forked",
+   "FAIL  child 0 has the volume as forked",
+   "FAIL  child 0 has its own token",
+   "FAIL  child 0's envd takes its own token",
+   "FAIL  child 0's envd refuses the source's token",
+   "FAIL  child 0 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 0",
+   "FAIL  child 1 is running",
+   "FAIL  child 1 runs the source's process (pid 14)",
+   "FAIL  child 1 counts on from the fork (6, then  -> )",
+   "FAIL  child 1 has the rootfs as forked",
+   "FAIL  child 1 has the volume as forked",
+   "FAIL  child 1 has its own token",
+   "FAIL  child 1's envd takes its own token",
+   "FAIL  child 1's envd refuses the source's token",
+   "FAIL  child 1 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 1",
+   "FAIL  child 2 is running",
+   "FAIL  child 2 runs the source's process (pid 14)",
+   "FAIL  child 2 counts on from the fork (6, then  -> )",
+   "FAIL  child 2 has the rootfs as forked",
+   "FAIL  child 2 has the volume as forked",
+   "FAIL  child 2 has its own token",
+   "FAIL  child 2's envd takes its own token",
+   "FAIL  child 2's envd refuses the source's token",
+   "FAIL  child 2 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 2",
+   "FAIL  a child's envd refuses its sibling's token",
+   "FAIL  a child's rootfs write stays out of its sibling",
+   "FAIL  a child's volume write stays out of its sibling",
+   "FAIL  each child has its own volume copy (0 new)",
+   "FAIL  four runtime containers",
+   "FAIL  two children restored",
+   "FAIL  one child reports its restore error",
+   "FAIL  the failed child's volume copy is deleted (0 new)",
+   "FAIL  three runtime containers"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:34:53+08:00",
+   "2026-12-02T16:35:48+08:00"
+  ],
+  "loads": [
+   "16:34:53 up 67 days,  7:48,  0 users,  load average: 36.88, 46.60, 50.15",
+   "16:35:48 up 67 days,  7:49,  0 users,  load average: 24.31, 41.49, 48.20"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/userns-fork-crun-r2.txt"
+ },
+ {
+  "path": "B/userns/fork-crun/r3",
+  "mode": "userns",
+  "suite": "fork-crun",
+  "trial": 3,
+  "rc": 1,
+  "pass": 18,
+  "fail": [
+   "FAIL  fork into three (HTTP 201, 990 ms)",
+   "FAIL  child 0 is running",
+   "FAIL  child 0 runs the source's process (pid 13)",
+   "FAIL  child 0 counts on from the fork (6, then  -> )",
+   "FAIL  child 0 has the rootfs as forked",
+   "FAIL  child 0 has the volume as forked",
+   "FAIL  child 0 has its own token",
+   "FAIL  child 0's envd takes its own token",
+   "FAIL  child 0's envd refuses the source's token",
+   "FAIL  child 0 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 0",
+   "FAIL  child 1 is running",
+   "FAIL  child 1 runs the source's process (pid 13)",
+   "FAIL  child 1 counts on from the fork (6, then  -> )",
+   "FAIL  child 1 has the rootfs as forked",
+   "FAIL  child 1 has the volume as forked",
+   "FAIL  child 1 has its own token",
+   "FAIL  child 1's envd takes its own token",
+   "FAIL  child 1's envd refuses the source's token",
+   "FAIL  child 1 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 1",
+   "FAIL  child 2 is running",
+   "FAIL  child 2 runs the source's process (pid 13)",
+   "FAIL  child 2 counts on from the fork (6, then  -> )",
+   "FAIL  child 2 has the rootfs as forked",
+   "FAIL  child 2 has the volume as forked",
+   "FAIL  child 2 has its own token",
+   "FAIL  child 2's envd takes its own token",
+   "FAIL  child 2's envd refuses the source's token",
+   "FAIL  child 2 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 2",
+   "FAIL  a child's envd refuses its sibling's token",
+   "FAIL  a child's rootfs write stays out of its sibling",
+   "FAIL  a child's volume write stays out of its sibling",
+   "FAIL  each child has its own volume copy (0 new)",
+   "FAIL  four runtime containers",
+   "FAIL  two children restored",
+   "FAIL  one child reports its restore error",
+   "FAIL  the failed child's volume copy is deleted (0 new)",
+   "FAIL  three runtime containers"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:35:48+08:00",
+   "2026-12-02T16:36:42+08:00"
+  ],
+  "loads": [
+   "16:35:48 up 67 days,  7:49,  0 users,  load average: 24.31, 41.49, 48.20",
+   "16:36:42 up 67 days,  7:50,  0 users,  load average: 19.32, 37.21, 46.35"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/userns-fork-crun-r3.txt"
+ },
+ {
+  "path": "B/userns/fork-crun/r4",
+  "mode": "userns",
+  "suite": "fork-crun",
+  "trial": 4,
+  "rc": 1,
+  "pass": 18,
+  "fail": [
+   "FAIL  fork into three (HTTP 201, 895 ms)",
+   "FAIL  child 0 is running",
+   "FAIL  child 0 runs the source's process (pid 13)",
+   "FAIL  child 0 counts on from the fork (6, then  -> )",
+   "FAIL  child 0 has the rootfs as forked",
+   "FAIL  child 0 has the volume as forked",
+   "FAIL  child 0 has its own token",
+   "FAIL  child 0's envd takes its own token",
+   "FAIL  child 0's envd refuses the source's token",
+   "FAIL  child 0 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 0",
+   "FAIL  child 1 is running",
+   "FAIL  child 1 runs the source's process (pid 13)",
+   "FAIL  child 1 counts on from the fork (6, then  -> )",
+   "FAIL  child 1 has the rootfs as forked",
+   "FAIL  child 1 has the volume as forked",
+   "FAIL  child 1 has its own token",
+   "FAIL  child 1's envd takes its own token",
+   "FAIL  child 1's envd refuses the source's token",
+   "FAIL  child 1 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 1",
+   "FAIL  child 2 is running",
+   "FAIL  child 2 runs the source's process (pid 13)",
+   "FAIL  child 2 counts on from the fork (6, then  -> )",
+   "FAIL  child 2 has the rootfs as forked",
+   "FAIL  child 2 has the volume as forked",
+   "FAIL  child 2 has its own token",
+   "FAIL  child 2's envd takes its own token",
+   "FAIL  child 2's envd refuses the source's token",
+   "FAIL  child 2 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 2",
+   "FAIL  a child's envd refuses its sibling's token",
+   "FAIL  a child's rootfs write stays out of its sibling",
+   "FAIL  a child's volume write stays out of its sibling",
+   "FAIL  each child has its own volume copy (0 new)",
+   "FAIL  four runtime containers",
+   "FAIL  two children restored",
+   "FAIL  one child reports its restore error",
+   "FAIL  the failed child's volume copy is deleted (0 new)",
+   "FAIL  three runtime containers"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:36:42+08:00",
+   "2026-12-02T16:37:36+08:00"
+  ],
+  "loads": [
+   "16:36:42 up 67 days,  7:50,  0 users,  load average: 19.32, 37.21, 46.35",
+   "16:37:36 up 67 days,  7:51,  0 users,  load average: 16.09, 33.34, 44.50"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/userns-fork-crun-r4.txt"
+ },
+ {
+  "path": "B/userns/pause-crun/r1",
+  "mode": "userns",
+  "suite": "pause-crun",
+  "trial": 1,
+  "rc": 1,
+  "pass": 49,
+  "fail": [
+   "FAIL  resume (HTTP 500, 455 ms)",
+   "FAIL  state is running",
+   "FAIL  the resume released its dump",
+   "FAIL  the same process runs on (pid 14 -> Error: 410 Gone: sandbox is not proxyable in its current state)",
+   "FAIL  it keeps counting from where it was (6, then Error: 410 Gone: sandbox is not proxyable in its current state -> Error: 410 Gone: sandbox is not proxyable in its current state)",
+   "FAIL  rootfs files are back",
+   "FAIL  volume files are back",
+   "FAIL  the volume is writable",
+   "FAIL  one runtime container",
+   "FAIL  connect resumes it (HTTP 500)",
+   "FAIL  and releases that dump too",
+   "FAIL  the same process still runs",
+   "FAIL  the second volume write is kept",
+   "FAIL  and resumes after the restart (HTTP 500, 464 ms)",
+   "FAIL  with the same process",
+   "FAIL  and resumes (HTTP 500)",
+   "FAIL  with the files from before and after the failed pause",
+   "FAIL  resume it (HTTP 500)",
+   "FAIL  fork it (HTTP 404)",
+   "FAIL  the child forks again (HTTP 404)"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:37:37+08:00",
+   "2026-12-02T16:39:14+08:00"
+  ],
+  "loads": [
+   "16:37:37 up 67 days,  7:51,  0 users,  load average: 16.09, 33.34, 44.50",
+   "16:39:14 up 67 days,  7:52,  0 users,  load average: 15.56, 28.29, 41.60"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/userns-pause-crun-r1.txt"
+ },
+ {
+  "path": "B/userns/pause-crun/r2",
+  "mode": "userns",
+  "suite": "pause-crun",
+  "trial": 2,
+  "rc": 1,
+  "pass": 49,
+  "fail": [
+   "FAIL  resume (HTTP 500, 470 ms)",
+   "FAIL  state is running",
+   "FAIL  the resume released its dump",
+   "FAIL  the same process runs on (pid 14 -> Error: 410 Gone: sandbox is not proxyable in its current state)",
+   "FAIL  it keeps counting from where it was (6, then Error: 410 Gone: sandbox is not proxyable in its current state -> Error: 410 Gone: sandbox is not proxyable in its current state)",
+   "FAIL  rootfs files are back",
+   "FAIL  volume files are back",
+   "FAIL  the volume is writable",
+   "FAIL  one runtime container",
+   "FAIL  connect resumes it (HTTP 500)",
+   "FAIL  and releases that dump too",
+   "FAIL  the same process still runs",
+   "FAIL  the second volume write is kept",
+   "FAIL  and resumes after the restart (HTTP 500, 350 ms)",
+   "FAIL  with the same process",
+   "FAIL  and resumes (HTTP 500)",
+   "FAIL  with the files from before and after the failed pause",
+   "FAIL  resume it (HTTP 500)",
+   "FAIL  fork it (HTTP 404)",
+   "FAIL  the child forks again (HTTP 404)"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:39:14+08:00",
+   "2026-12-02T16:40:37+08:00"
+  ],
+  "loads": [
+   "16:39:14 up 67 days,  7:52,  0 users,  load average: 25.76, 30.20, 42.14",
+   "16:40:37 up 67 days,  7:54,  0 users,  load average: 22.74, 29.60, 41.05"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/userns-pause-crun-r2.txt"
+ },
+ {
+  "path": "B/userns/pause-crun/r3",
+  "mode": "userns",
+  "suite": "pause-crun",
+  "trial": 3,
+  "rc": 1,
+  "pass": 49,
+  "fail": [
+   "FAIL  resume (HTTP 500, 495 ms)",
+   "FAIL  state is running",
+   "FAIL  the resume released its dump",
+   "FAIL  the same process runs on (pid 14 -> Error: 410 Gone: sandbox is not proxyable in its current state)",
+   "FAIL  it keeps counting from where it was (6, then Error: 410 Gone: sandbox is not proxyable in its current state -> Error: 410 Gone: sandbox is not proxyable in its current state)",
+   "FAIL  rootfs files are back",
+   "FAIL  volume files are back",
+   "FAIL  the volume is writable",
+   "FAIL  one runtime container",
+   "FAIL  connect resumes it (HTTP 500)",
+   "FAIL  and releases that dump too",
+   "FAIL  the same process still runs",
+   "FAIL  the second volume write is kept",
+   "FAIL  and resumes after the restart (HTTP 500, 423 ms)",
+   "FAIL  with the same process",
+   "FAIL  and resumes (HTTP 500)",
+   "FAIL  with the files from before and after the failed pause",
+   "FAIL  resume it (HTTP 500)",
+   "FAIL  fork it (HTTP 404)",
+   "FAIL  the child forks again (HTTP 404)"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:40:37+08:00",
+   "2026-12-02T16:42:05+08:00"
+  ],
+  "loads": [
+   "16:40:37 up 67 days,  7:54,  0 users,  load average: 22.74, 29.60, 41.05",
+   "16:42:05 up 67 days,  7:55,  0 users,  load average: 15.51, 25.38, 38.49"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/userns-pause-crun-r3.txt"
+ },
+ {
+  "path": "B/userns/pause-crun/r4",
+  "mode": "userns",
+  "suite": "pause-crun",
+  "trial": 4,
+  "rc": 1,
+  "pass": 49,
+  "fail": [
+   "FAIL  resume (HTTP 500, 494 ms)",
+   "FAIL  state is running",
+   "FAIL  the resume released its dump",
+   "FAIL  the same process runs on (pid 13 -> Error: 410 Gone: sandbox is not proxyable in its current state)",
+   "FAIL  it keeps counting from where it was (6, then Error: 410 Gone: sandbox is not proxyable in its current state -> Error: 410 Gone: sandbox is not proxyable in its current state)",
+   "FAIL  rootfs files are back",
+   "FAIL  volume files are back",
+   "FAIL  the volume is writable",
+   "FAIL  one runtime container",
+   "FAIL  connect resumes it (HTTP 500)",
+   "FAIL  and releases that dump too",
+   "FAIL  the same process still runs",
+   "FAIL  the second volume write is kept",
+   "FAIL  and resumes after the restart (HTTP 500, 438 ms)",
+   "FAIL  with the same process",
+   "FAIL  and resumes (HTTP 500)",
+   "FAIL  with the files from before and after the failed pause",
+   "FAIL  resume it (HTTP 500)",
+   "FAIL  fork it (HTTP 404)",
+   "FAIL  the child forks again (HTTP 404)"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:42:05+08:00",
+   "2026-12-02T16:44:03+08:00"
+  ],
+  "loads": [
+   "16:42:05 up 67 days,  7:55,  0 users,  load average: 15.51, 25.38, 38.49",
+   "16:44:03 up 67 days,  7:57,  0 users,  load average: 20.13, 24.14, 36.51"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/userns-pause-crun-r4.txt"
+ },
+ {
+  "path": "B/userns/sharedpages-crun/r1",
+  "mode": "userns",
+  "suite": "sharedpages-crun",
+  "trial": 1,
+  "rc": 1,
+  "pass": 5,
+  "fail": [
+   "FAIL  on: 8 launches succeed (0)",
+   "FAIL  on: every launch reports shared_pages=true (0)",
+   "FAIL  on: every launch verifies the whole pattern (0)",
+   "FAIL  on: a launch writes 10% of the pattern",
+   "FAIL  on: it now differs",
+   "FAIL  on: another launch is unaffected",
+   "FAIL  on: MADV_DONTNEED gives refused 22 ()"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:44:03+08:00",
+   "2026-12-02T16:44:41+08:00"
+  ],
+  "loads": [
+   "16:44:03 up 67 days,  7:57,  0 users,  load average: 20.13, 24.14, 36.51",
+   "16:44:41 up 67 days,  7:58,  0 users,  load average: 19.19, 23.39, 35.73"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/userns-sharedpages-crun-r1.txt"
+ },
+ {
+  "path": "B/userns/sharedpages-crun/r2",
+  "mode": "userns",
+  "suite": "sharedpages-crun",
+  "trial": 2,
+  "rc": 1,
+  "pass": 5,
+  "fail": [
+   "FAIL  on: 8 launches succeed (0)",
+   "FAIL  on: every launch reports shared_pages=true (0)",
+   "FAIL  on: every launch verifies the whole pattern (0)",
+   "FAIL  on: a launch writes 10% of the pattern",
+   "FAIL  on: it now differs",
+   "FAIL  on: another launch is unaffected",
+   "FAIL  on: MADV_DONTNEED gives refused 22 ()"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:44:42+08:00",
+   "2026-12-02T16:45:25+08:00"
+  ],
+  "loads": [
+   "16:44:42 up 67 days,  7:58,  0 users,  load average: 19.19, 23.39, 35.73",
+   "16:45:25 up 67 days,  7:59,  0 users,  load average: 26.04, 24.16, 35.38"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/userns-sharedpages-crun-r2.txt"
+ },
+ {
+  "path": "B/userns/sharedpages-crun/r3",
+  "mode": "userns",
+  "suite": "sharedpages-crun",
+  "trial": 3,
+  "rc": 1,
+  "pass": 5,
+  "fail": [
+   "FAIL  on: 8 launches succeed (0)",
+   "FAIL  on: every launch reports shared_pages=true (0)",
+   "FAIL  on: every launch verifies the whole pattern (0)",
+   "FAIL  on: a launch writes 10% of the pattern",
+   "FAIL  on: it now differs",
+   "FAIL  on: another launch is unaffected",
+   "FAIL  on: MADV_DONTNEED gives refused 22 ()"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:45:26+08:00",
+   "2026-12-02T16:46:06+08:00"
+  ],
+  "loads": [
+   "16:45:26 up 67 days,  7:59,  0 users,  load average: 26.04, 24.16, 35.38",
+   "16:46:06 up 67 days,  7:59,  0 users,  load average: 35.39, 27.24, 35.97"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/userns-sharedpages-crun-r3.txt"
+ },
+ {
+  "path": "B/userns/sharedpages-crun/r4",
+  "mode": "userns",
+  "suite": "sharedpages-crun",
+  "trial": 4,
+  "rc": 1,
+  "pass": 5,
+  "fail": [
+   "FAIL  on: 8 launches succeed (0)",
+   "FAIL  on: every launch reports shared_pages=true (0)",
+   "FAIL  on: every launch verifies the whole pattern (0)",
+   "FAIL  on: a launch writes 10% of the pattern",
+   "FAIL  on: it now differs",
+   "FAIL  on: another launch is unaffected",
+   "FAIL  on: MADV_DONTNEED gives refused 22 ()"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:46:07+08:00",
+   "2026-12-02T16:46:47+08:00"
+  ],
+  "loads": [
+   "16:46:07 up 67 days,  7:59,  0 users,  load average: 35.39, 27.24, 35.97",
+   "16:46:47 up 67 days,  8:00,  0 users,  load average: 41.82, 29.31, 36.26"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/userns-sharedpages-crun-r4.txt"
+ },
+ {
+  "path": "B/userns/multinode-chain-crun/r1",
+  "mode": "userns",
+  "suite": "multinode-chain-crun",
+  "trial": 1,
+  "rc": 1,
+  "pass": 23,
+  "fail": [
+   "FAIL  chain: launch L of S1 (HTTP 500)",
+   "FAIL  chain: L reads the pattern",
+   "FAIL  chain: L writes 1%",
+   "FAIL  chain: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: L writes 1% again",
+   "FAIL  chain: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: S3 stores one new layer (2)",
+   "FAIL  chain: S3 records L's hot set (none pages)",
+   "FAIL  chain: an unknown dumpLayout is refused (HTTP 404)",
+   "FAIL  chain: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node b's S3 reads L's writes",
+   "FAIL  chain: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node b's S2 reads L's writes",
+   "FAIL  chain: K writes 10%",
+   "FAIL  chain: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: S4 on node b stores one new layer (none)",
+   "FAIL  chain: pause node b's S2 launch (HTTP 404)",
+   "FAIL  chain: resume it after a restart (HTTP 404)",
+   "FAIL  chain: the resumed one reads L's writes",
+   "FAIL  chain: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  chain: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node a's S4 reads K's writes",
+   "FAIL  lazy: launch L of S1 (HTTP 500)",
+   "FAIL  lazy: L reads the pattern",
+   "FAIL  lazy: L writes 1%",
+   "FAIL  lazy: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: L writes 1% again",
+   "FAIL  lazy: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: S3 stores one new layer (2)",
+   "FAIL  lazy: S3 records L's hot set (none pages)",
+   "FAIL  lazy: an unknown dumpLayout is refused (HTTP 404)",
+   "FAIL  lazy: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node b's S3 reads L's writes",
+   "FAIL  lazy: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node b's S2 reads L's writes",
+   "FAIL  lazy: node b fetched levels lazily (0 levels whole)",
+   "FAIL  lazy: K writes 10%",
+   "FAIL  lazy: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: S4 on node b stores one new layer (none)",
+   "FAIL  lazy: pause node b's S2 launch (HTTP 404)",
+   "FAIL  lazy: resume it after a restart (HTTP 404)",
+   "FAIL  lazy: the resumed one reads L's writes",
+   "FAIL  lazy: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  lazy: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node a's S4 reads K's writes",
+   "FAIL  self-contained: launch L of S1 (HTTP 500)",
+   "FAIL  self-contained: L reads the pattern",
+   "FAIL  self-contained: L writes 1%",
+   "FAIL  self-contained: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: L writes 1% again",
+   "FAIL  self-contained: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node b's S3 reads L's writes",
+   "FAIL  self-contained: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node b's S2 reads L's writes",
+   "FAIL  self-contained: K writes 10%",
+   "FAIL  self-contained: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: pause node b's S2 launch (HTTP 404)",
+   "FAIL  self-contained: resume it after a restart (HTTP 404)",
+   "FAIL  self-contained: the resumed one reads L's writes",
+   "FAIL  self-contained: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  self-contained: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node a's S4 reads K's writes"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:46:48+08:00",
+   "2026-12-02T16:47:53+08:00"
+  ],
+  "loads": [
+   "16:46:48 up 67 days,  8:00,  0 users,  load average: 41.82, 29.31, 36.26",
+   "16:47:53 up 67 days,  8:01,  0 users,  load average: 115.70, 53.83, 44.28"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/userns-multinode-chain-crun-r1.txt"
+ },
+ {
+  "path": "B/userns/multinode-chain-crun/r2",
+  "mode": "userns",
+  "suite": "multinode-chain-crun",
+  "trial": 2,
+  "rc": 1,
+  "pass": 23,
+  "fail": [
+   "FAIL  chain: launch L of S1 (HTTP 500)",
+   "FAIL  chain: L reads the pattern",
+   "FAIL  chain: L writes 1%",
+   "FAIL  chain: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: L writes 1% again",
+   "FAIL  chain: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: S3 stores one new layer (2)",
+   "FAIL  chain: S3 records L's hot set (none pages)",
+   "FAIL  chain: an unknown dumpLayout is refused (HTTP 404)",
+   "FAIL  chain: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node b's S3 reads L's writes",
+   "FAIL  chain: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node b's S2 reads L's writes",
+   "FAIL  chain: K writes 10%",
+   "FAIL  chain: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: S4 on node b stores one new layer (none)",
+   "FAIL  chain: pause node b's S2 launch (HTTP 404)",
+   "FAIL  chain: resume it after a restart (HTTP 404)",
+   "FAIL  chain: the resumed one reads L's writes",
+   "FAIL  chain: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  chain: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node a's S4 reads K's writes",
+   "FAIL  lazy: launch L of S1 (HTTP 500)",
+   "FAIL  lazy: L reads the pattern",
+   "FAIL  lazy: L writes 1%",
+   "FAIL  lazy: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: L writes 1% again",
+   "FAIL  lazy: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: S3 stores one new layer (2)",
+   "FAIL  lazy: S3 records L's hot set (none pages)",
+   "FAIL  lazy: an unknown dumpLayout is refused (HTTP 404)",
+   "FAIL  lazy: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node b's S3 reads L's writes",
+   "FAIL  lazy: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node b's S2 reads L's writes",
+   "FAIL  lazy: node b fetched levels lazily (0 levels whole)",
+   "FAIL  lazy: K writes 10%",
+   "FAIL  lazy: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: S4 on node b stores one new layer (none)",
+   "FAIL  lazy: pause node b's S2 launch (HTTP 404)",
+   "FAIL  lazy: resume it after a restart (HTTP 404)",
+   "FAIL  lazy: the resumed one reads L's writes",
+   "FAIL  lazy: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  lazy: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node a's S4 reads K's writes",
+   "FAIL  self-contained: launch L of S1 (HTTP 500)",
+   "FAIL  self-contained: L reads the pattern",
+   "FAIL  self-contained: L writes 1%",
+   "FAIL  self-contained: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: L writes 1% again",
+   "FAIL  self-contained: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node b's S3 reads L's writes",
+   "FAIL  self-contained: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node b's S2 reads L's writes",
+   "FAIL  self-contained: K writes 10%",
+   "FAIL  self-contained: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: pause node b's S2 launch (HTTP 404)",
+   "FAIL  self-contained: resume it after a restart (HTTP 404)",
+   "FAIL  self-contained: the resumed one reads L's writes",
+   "FAIL  self-contained: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  self-contained: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node a's S4 reads K's writes"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:47:55+08:00",
+   "2026-12-02T16:48:52+08:00"
+  ],
+  "loads": [
+   "16:47:55 up 67 days,  8:01,  0 users,  load average: 115.25, 54.76, 44.63",
+   "16:48:52 up 67 days,  8:02,  0 users,  load average: 60.66, 50.06, 43.63"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/userns-multinode-chain-crun-r2.txt"
+ },
+ {
+  "path": "B/userns/multinode-chain-crun/r3",
+  "mode": "userns",
+  "suite": "multinode-chain-crun",
+  "trial": 3,
+  "rc": 1,
+  "pass": 23,
+  "fail": [
+   "FAIL  chain: launch L of S1 (HTTP 500)",
+   "FAIL  chain: L reads the pattern",
+   "FAIL  chain: L writes 1%",
+   "FAIL  chain: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: L writes 1% again",
+   "FAIL  chain: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: S3 stores one new layer (2)",
+   "FAIL  chain: S3 records L's hot set (none pages)",
+   "FAIL  chain: an unknown dumpLayout is refused (HTTP 404)",
+   "FAIL  chain: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node b's S3 reads L's writes",
+   "FAIL  chain: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node b's S2 reads L's writes",
+   "FAIL  chain: K writes 10%",
+   "FAIL  chain: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: S4 on node b stores one new layer (none)",
+   "FAIL  chain: pause node b's S2 launch (HTTP 404)",
+   "FAIL  chain: resume it after a restart (HTTP 404)",
+   "FAIL  chain: the resumed one reads L's writes",
+   "FAIL  chain: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  chain: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node a's S4 reads K's writes",
+   "FAIL  lazy: launch L of S1 (HTTP 500)",
+   "FAIL  lazy: L reads the pattern",
+   "FAIL  lazy: L writes 1%",
+   "FAIL  lazy: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: L writes 1% again",
+   "FAIL  lazy: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: S3 stores one new layer (2)",
+   "FAIL  lazy: S3 records L's hot set (none pages)",
+   "FAIL  lazy: an unknown dumpLayout is refused (HTTP 404)",
+   "FAIL  lazy: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node b's S3 reads L's writes",
+   "FAIL  lazy: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node b's S2 reads L's writes",
+   "FAIL  lazy: node b fetched levels lazily (0 levels whole)",
+   "FAIL  lazy: K writes 10%",
+   "FAIL  lazy: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: S4 on node b stores one new layer (none)",
+   "FAIL  lazy: pause node b's S2 launch (HTTP 404)",
+   "FAIL  lazy: resume it after a restart (HTTP 404)",
+   "FAIL  lazy: the resumed one reads L's writes",
+   "FAIL  lazy: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  lazy: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node a's S4 reads K's writes",
+   "FAIL  self-contained: launch L of S1 (HTTP 500)",
+   "FAIL  self-contained: L reads the pattern",
+   "FAIL  self-contained: L writes 1%",
+   "FAIL  self-contained: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: L writes 1% again",
+   "FAIL  self-contained: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node b's S3 reads L's writes",
+   "FAIL  self-contained: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node b's S2 reads L's writes",
+   "FAIL  self-contained: K writes 10%",
+   "FAIL  self-contained: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: pause node b's S2 launch (HTTP 404)",
+   "FAIL  self-contained: resume it after a restart (HTTP 404)",
+   "FAIL  self-contained: the resumed one reads L's writes",
+   "FAIL  self-contained: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  self-contained: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node a's S4 reads K's writes"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:48:53+08:00",
+   "2026-12-02T16:50:05+08:00"
+  ],
+  "loads": [
+   "16:48:53 up 67 days,  8:02,  0 users,  load average: 60.66, 50.06, 43.63",
+   "16:50:05 up 67 days,  8:03,  0 users,  load average: 77.58, 57.49, 46.70"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/userns-multinode-chain-crun-r3.txt"
+ },
+ {
+  "path": "B/userns/multinode-chain-crun/r4",
+  "mode": "userns",
+  "suite": "multinode-chain-crun",
+  "trial": 4,
+  "rc": 1,
+  "pass": 23,
+  "fail": [
+   "FAIL  chain: launch L of S1 (HTTP 500)",
+   "FAIL  chain: L reads the pattern",
+   "FAIL  chain: L writes 1%",
+   "FAIL  chain: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: L writes 1% again",
+   "FAIL  chain: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: S3 stores one new layer (2)",
+   "FAIL  chain: S3 records L's hot set (none pages)",
+   "FAIL  chain: an unknown dumpLayout is refused (HTTP 404)",
+   "FAIL  chain: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node b's S3 reads L's writes",
+   "FAIL  chain: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node b's S2 reads L's writes",
+   "FAIL  chain: K writes 10%",
+   "FAIL  chain: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: S4 on node b stores one new layer (none)",
+   "FAIL  chain: pause node b's S2 launch (HTTP 404)",
+   "FAIL  chain: resume it after a restart (HTTP 404)",
+   "FAIL  chain: the resumed one reads L's writes",
+   "FAIL  chain: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  chain: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node a's S4 reads K's writes",
+   "FAIL  lazy: launch L of S1 (HTTP 500)",
+   "FAIL  lazy: L reads the pattern",
+   "FAIL  lazy: L writes 1%",
+   "FAIL  lazy: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: L writes 1% again",
+   "FAIL  lazy: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: S3 stores one new layer (2)",
+   "FAIL  lazy: S3 records L's hot set (none pages)",
+   "FAIL  lazy: an unknown dumpLayout is refused (HTTP 404)",
+   "FAIL  lazy: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node b's S3 reads L's writes",
+   "FAIL  lazy: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node b's S2 reads L's writes",
+   "FAIL  lazy: node b fetched levels lazily (0 levels whole)",
+   "FAIL  lazy: K writes 10%",
+   "FAIL  lazy: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: S4 on node b stores one new layer (none)",
+   "FAIL  lazy: pause node b's S2 launch (HTTP 404)",
+   "FAIL  lazy: resume it after a restart (HTTP 404)",
+   "FAIL  lazy: the resumed one reads L's writes",
+   "FAIL  lazy: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  lazy: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node a's S4 reads K's writes",
+   "FAIL  self-contained: launch L of S1 (HTTP 500)",
+   "FAIL  self-contained: L reads the pattern",
+   "FAIL  self-contained: L writes 1%",
+   "FAIL  self-contained: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: L writes 1% again",
+   "FAIL  self-contained: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node b's S3 reads L's writes",
+   "FAIL  self-contained: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node b's S2 reads L's writes",
+   "FAIL  self-contained: K writes 10%",
+   "FAIL  self-contained: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: pause node b's S2 launch (HTTP 404)",
+   "FAIL  self-contained: resume it after a restart (HTTP 404)",
+   "FAIL  self-contained: the resumed one reads L's writes",
+   "FAIL  self-contained: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  self-contained: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node a's S4 reads K's writes"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:50:06+08:00",
+   "2026-12-02T16:51:10+08:00"
+  ],
+  "loads": [
+   "16:50:06 up 67 days,  8:03,  0 users,  load average: 77.58, 57.49, 46.70",
+   "16:51:10 up 67 days,  8:04,  0 users,  load average: 39.81, 50.28, 44.94"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/userns-multinode-chain-crun-r4.txt"
+ },
+ {
+  "path": "B/userns/criu/r1",
+  "mode": "userns",
+  "suite": "criu",
+  "trial": 1,
+  "rc": 1,
+  "pass": 1,
+  "fail": [
+   "FAIL  tree/plain: restore ((00.049715)     26: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  rwx/plain: restore ((00.049133)    484: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  adjacent/plain: restore ((00.051769)    937: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  holes/plain: restore ((00.049009)   1390: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  tree/predump: restore ((00.056216)   1843: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  rwx/predump: restore ((00.053677)   2314: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  adjacent/predump: restore ((00.066312)   2780: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  holes/predump: restore ((00.051669)   3246: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  chain: restore 0 ((00.057881)      1: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  gaps: restore 0 ((00.048140)      1: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  only 11 of 20 checks reported"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:51:11+08:00",
+   "2026-12-02T16:52:43+08:00"
+  ],
+  "loads": [
+   "16:51:11 up 67 days,  8:04,  0 users,  load average: 39.81, 50.28, 44.94",
+   "16:52:43 up 67 days,  8:06,  0 users,  load average: 59.38, 54.87, 47.07"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/userns-criu-r1.txt"
+ },
+ {
+  "path": "B/userns/criu/r2",
+  "mode": "userns",
+  "suite": "criu",
+  "trial": 2,
+  "rc": 1,
+  "pass": 1,
+  "fail": [
+   "FAIL  tree/plain: restore ((00.057239)     26: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  rwx/plain: restore ((00.046691)    484: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  adjacent/plain: restore ((00.049847)    937: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  holes/plain: restore ((00.047099)   1390: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  tree/predump: restore ((00.050587)   1843: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  rwx/predump: restore ((00.053236)   2314: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  adjacent/predump: restore ((00.054455)   2780: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  holes/predump: restore ((00.045696)   3246: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  chain: restore 0 ((00.048011)      1: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  gaps: restore 0 ((00.045158)      1: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  only 11 of 20 checks reported"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:52:44+08:00",
+   "2026-12-02T16:54:16+08:00"
+  ],
+  "loads": [
+   "16:52:44 up 67 days,  8:06,  0 users,  load average: 59.38, 54.87, 47.07",
+   "16:54:16 up 67 days,  8:07,  0 users,  load average: 24.54, 44.16, 44.00"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/userns-criu-r2.txt"
+ },
+ {
+  "path": "B/userns/criu/r3",
+  "mode": "userns",
+  "suite": "criu",
+  "trial": 3,
+  "rc": 1,
+  "pass": 1,
+  "fail": [
+   "FAIL  tree/plain: restore ((00.051731)     26: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  rwx/plain: restore ((00.061055)    484: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  adjacent/plain: restore ((00.050310)    937: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  holes/plain: restore ((00.079485)   1390: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  tree/predump: restore ((00.051829)   1843: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  rwx/predump: restore ((00.052800)   2314: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  adjacent/predump: restore ((00.054235)   2780: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  holes/predump: restore ((00.063273)   3246: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  chain: restore 0 ((00.054084)      1: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  gaps: restore 0 ((00.050034)      1: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  only 11 of 20 checks reported"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:54:16+08:00",
+   "2026-12-02T16:55:48+08:00"
+  ],
+  "loads": [
+   "16:54:16 up 67 days,  8:07,  0 users,  load average: 24.54, 44.16, 44.00",
+   "16:55:48 up 67 days,  8:09,  0 users,  load average: 20.32, 37.06, 41.46"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/userns-criu-r3.txt"
+ },
+ {
+  "path": "B/userns/criu/r4",
+  "mode": "userns",
+  "suite": "criu",
+  "trial": 4,
+  "rc": 1,
+  "pass": 1,
+  "fail": [
+   "FAIL  tree/plain: restore ((00.049814)     26: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  rwx/plain: restore ((00.055912)    484: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  adjacent/plain: restore ((00.055494)    937: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  holes/plain: restore ((00.059000)   1390: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  tree/predump: restore ((00.058348)   1843: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  rwx/predump: restore ((00.052764)   2314: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  adjacent/predump: restore ((00.058175)   2780: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  holes/predump: restore ((00.062246)   3246: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  chain: restore 0 ((00.063723)      1: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  gaps: restore 0 ((00.064251)      1: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  only 11 of 20 checks reported"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:55:49+08:00",
+   "2026-12-02T16:57:21+08:00"
+  ],
+  "loads": [
+   "16:55:49 up 67 days,  8:09,  0 users,  load average: 20.32, 37.06, 41.46",
+   "16:57:21 up 67 days,  8:11,  0 users,  load average: 66.97, 44.45, 43.43"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/userns-criu-r4.txt"
+ },
+ {
+  "path": "B/userns/consistency/r1",
+  "mode": "userns",
+  "suite": "consistency",
+  "trial": 1,
+  "rc": 0,
+  "pass": 13,
+  "fail": [],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:57:22+08:00",
+   "2026-12-02T16:58:57+08:00"
+  ],
+  "loads": [
+   "16:57:22 up 67 days,  8:11,  0 users,  load average: 66.97, 44.45, 43.43",
+   "16:58:57 up 67 days,  8:12,  0 users,  load average: 81.19, 58.54, 48.74"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ]
+ },
+ {
+  "path": "B/default/c1/r1",
+  "mode": "default",
+  "suite": "c1",
+  "trial": 1,
+  "rc": 0,
+  "pass": 14,
+  "fail": [],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:58:58+08:00",
+   "2026-12-02T16:59:25+08:00"
+  ],
+  "loads": [
+   "16:58:58 up 67 days,  8:12,  0 users,  load average: 81.19, 58.54, 48.74",
+   "16:59:25 up 67 days,  8:13,  0 users,  load average: 89.67, 62.17, 50.23"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ]
+ },
+ {
+  "path": "B/default/c2/r1",
+  "mode": "default",
+  "suite": "c2",
+  "trial": 1,
+  "rc": 0,
+  "pass": 25,
+  "fail": [],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:59:26+08:00",
+   "2026-12-02T16:59:49+08:00"
+  ],
+  "loads": [
+   "16:59:26 up 67 days,  8:13,  0 users,  load average: 89.67, 62.17, 50.23",
+   "16:59:49 up 67 days,  8:13,  0 users,  load average: 89.62, 64.72, 51.41"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ]
+ },
+ {
+  "path": "B/default/c3-network/r1",
+  "mode": "default",
+  "suite": "c3-network",
+  "trial": 1,
+  "rc": 0,
+  "pass": 17,
+  "fail": [],
+  "skip": [],
+  "times": [
+   "2026-12-02T16:59:50+08:00",
+   "2026-12-02T17:00:29+08:00"
+  ],
+  "loads": [
+   "16:59:50 up 67 days,  8:13,  0 users,  load average: 89.62, 64.72, 51.41",
+   "17:00:29 up 67 days,  8:14,  0 users,  load average: 59.82, 60.06, 50.35"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ]
+ },
+ {
+  "path": "B/default/c3-guest/r1",
+  "mode": "default",
+  "suite": "c3-guest",
+  "trial": 1,
+  "rc": 0,
+  "pass": 14,
+  "fail": [],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:00:29+08:00",
+   "2026-12-02T17:00:52+08:00"
+  ],
+  "loads": [
+   "17:00:29 up 67 days,  8:14,  0 users,  load average: 56.47, 59.37, 50.17",
+   "17:00:52 up 67 days,  8:14,  0 users,  load average: 50.53, 57.72, 49.82"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ]
+ },
+ {
+  "path": "B/default/c3-drives/r1",
+  "mode": "default",
+  "suite": "c3-drives",
+  "trial": 1,
+  "rc": 0,
+  "pass": 24,
+  "fail": [],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:00:52+08:00",
+   "2026-12-02T17:01:11+08:00"
+  ],
+  "loads": [
+   "17:00:52 up 67 days,  8:14,  0 users,  load average: 50.53, 57.72, 49.82",
+   "17:01:11 up 67 days,  8:14,  0 users,  load average: 45.16, 56.01, 49.42"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ]
+ },
+ {
+  "path": "B/default/c4/r1",
+  "mode": "default",
+  "suite": "c4",
+  "trial": 1,
+  "rc": 1,
+  "pass": 28,
+  "fail": [
+   "FAIL  its child keeps the parent's processes"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:01:11+08:00",
+   "2026-12-02T17:01:22+08:00"
+  ],
+  "loads": [
+   "17:01:11 up 67 days,  8:14,  0 users,  load average: 45.16, 56.01, 49.42",
+   "17:01:22 up 67 days,  8:15,  0 users,  load average: 44.87, 55.62, 49.37"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-c4-r1.txt"
+ },
+ {
+  "path": "B/default/c4/r2",
+  "mode": "default",
+  "suite": "c4",
+  "trial": 2,
+  "rc": 1,
+  "pass": 28,
+  "fail": [
+   "FAIL  its child keeps the parent's processes"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:01:22+08:00",
+   "2026-12-02T17:01:33+08:00"
+  ],
+  "loads": [
+   "17:01:22 up 67 days,  8:15,  0 users,  load average: 44.87, 55.62, 49.37",
+   "17:01:33 up 67 days,  8:15,  0 users,  load average: 44.86, 55.23, 49.31"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-c4-r2.txt"
+ },
+ {
+  "path": "B/default/c4/r3",
+  "mode": "default",
+  "suite": "c4",
+  "trial": 3,
+  "rc": 1,
+  "pass": 28,
+  "fail": [
+   "FAIL  its child keeps the parent's processes"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:01:33+08:00",
+   "2026-12-02T17:01:46+08:00"
+  ],
+  "loads": [
+   "17:01:33 up 67 days,  8:15,  0 users,  load average: 44.86, 55.23, 49.31",
+   "17:01:46 up 67 days,  8:15,  0 users,  load average: 37.73, 53.14, 48.72"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-c4-r3.txt"
+ },
+ {
+  "path": "B/default/c4/r4",
+  "mode": "default",
+  "suite": "c4",
+  "trial": 4,
+  "rc": 1,
+  "pass": 28,
+  "fail": [
+   "FAIL  its child keeps the parent's processes"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:01:46+08:00",
+   "2026-12-02T17:01:57+08:00"
+  ],
+  "loads": [
+   "17:01:46 up 67 days,  8:15,  0 users,  load average: 37.73, 53.14, 48.72",
+   "17:01:57 up 67 days,  8:15,  0 users,  load average: 38.91, 52.85, 48.67"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-c4-r4.txt"
+ },
+ {
+  "path": "B/default/review/r1",
+  "mode": "default",
+  "suite": "review",
+  "trial": 1,
+  "rc": 0,
+  "pass": 19,
+  "fail": [],
+  "skip": [
+   "SKIP  subPath link traversal cases"
+  ],
+  "times": [
+   "2026-12-02T17:01:57+08:00",
+   "2026-12-02T17:02:44+08:00"
+  ],
+  "loads": [
+   "17:01:57 up 67 days,  8:15,  0 users,  load average: 38.91, 52.85, 48.67",
+   "17:02:44 up 67 days,  8:16,  0 users,  load average: 32.68, 48.73, 47.47"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ]
+ },
+ {
+  "path": "B/default/c6/r1",
+  "mode": "default",
+  "suite": "c6",
+  "trial": 1,
+  "rc": 1,
+  "pass": 13,
+  "fail": [
+   "FAIL  every launch of it lands on node-ct (0/4)"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:02:45+08:00",
+   "2026-12-02T17:03:06+08:00"
+  ],
+  "loads": [
+   "17:02:45 up 67 days,  8:16,  0 users,  load average: 32.68, 48.73, 47.47",
+   "17:03:06 up 67 days,  8:16,  0 users,  load average: 35.45, 48.32, 47.36"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-c6-r1.txt"
+ },
+ {
+  "path": "B/default/c6/r2",
+  "mode": "default",
+  "suite": "c6",
+  "trial": 2,
+  "rc": 1,
+  "pass": 13,
+  "fail": [
+   "FAIL  every launch of it lands on node-ct (0/4)"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:03:06+08:00",
+   "2026-12-02T17:03:21+08:00"
+  ],
+  "loads": [
+   "17:03:06 up 67 days,  8:16,  0 users,  load average: 35.45, 48.32, 47.36",
+   "17:03:21 up 67 days,  8:17,  0 users,  load average: 42.67, 49.31, 47.70"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-c6-r2.txt"
+ },
+ {
+  "path": "B/default/c6/r3",
+  "mode": "default",
+  "suite": "c6",
+  "trial": 3,
+  "rc": 1,
+  "pass": 13,
+  "fail": [
+   "FAIL  every launch of it lands on node-ct (0/4)"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:03:22+08:00",
+   "2026-12-02T17:03:45+08:00"
+  ],
+  "loads": [
+   "17:03:22 up 67 days,  8:17,  0 users,  load average: 42.67, 49.31, 47.70",
+   "17:03:45 up 67 days,  8:17,  0 users,  load average: 45.77, 49.45, 47.79"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-c6-r3.txt"
+ },
+ {
+  "path": "B/default/c6/r4",
+  "mode": "default",
+  "suite": "c6",
+  "trial": 4,
+  "rc": 1,
+  "pass": 13,
+  "fail": [
+   "FAIL  every launch of it lands on node-ct (0/4)"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:03:46+08:00",
+   "2026-12-02T17:04:00+08:00"
+  ],
+  "loads": [
+   "17:03:46 up 67 days,  8:17,  0 users,  load average: 45.77, 49.45, 47.79",
+   "17:04:00 up 67 days,  8:17,  0 users,  load average: 43.40, 48.68, 47.56"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-c6-r4.txt"
+ },
+ {
+  "path": "B/default/isolation/r1",
+  "mode": "default",
+  "suite": "isolation",
+  "trial": 1,
+  "rc": 0,
+  "pass": 39,
+  "fail": [],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:04:00+08:00",
+   "2026-12-02T17:04:14+08:00"
+  ],
+  "loads": [
+   "17:04:00 up 67 days,  8:17,  0 users,  load average: 43.40, 48.68, 47.56",
+   "17:04:14 up 67 days,  8:17,  0 users,  load average: 41.85, 48.09, 47.38"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ]
+ },
+ {
+  "path": "B/default/crash/r1",
+  "mode": "default",
+  "suite": "crash",
+  "trial": 1,
+  "rc": 0,
+  "pass": 28,
+  "fail": [],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:04:14+08:00",
+   "2026-12-02T17:04:26+08:00"
+  ],
+  "loads": [
+   "17:04:14 up 67 days,  8:17,  0 users,  load average: 41.85, 48.09, 47.38",
+   "17:04:26 up 67 days,  8:18,  0 users,  load average: 42.94, 48.14, 47.41"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ]
+ },
+ {
+  "path": "B/default/snapshot-runc/r1",
+  "mode": "default",
+  "suite": "snapshot-runc",
+  "trial": 1,
+  "rc": 1,
+  "pass": 19,
+  "fail": [
+   "FAIL  launch from the snapshot (HTTP 500, 409 ms)",
+   "FAIL  it is a container",
+   "FAIL  it runs the source's process (pid 18)",
+   "FAIL  it counts on from the snapshot (6, then  -> )",
+   "FAIL  its rootfs is as captured",
+   "FAIL  its volume is as captured",
+   "FAIL  its envd takes its own token",
+   "FAIL  and refuses the source's",
+   "FAIL  it restored from the captured dump",
+   "FAIL  launch without a token (HTTP 500)",
+   "FAIL  it runs the source's process",
+   "FAIL  its envd takes no token",
+   "FAIL  and its volume is its own copy as captured",
+   "FAIL  it reused the unpacked dump",
+   "FAIL  launch after the source is gone (HTTP 500)",
+   "FAIL  it runs the source's process",
+   "FAIL  12 concurrent launches all succeed (0)",
+   "FAIL  each runs the source's process (0)",
+   "FAIL  some waited their turn at the bound of 4 (longest 0 ms)",
+   "FAIL  launch after the restart (HTTP 500)",
+   "FAIL  it unpacked the stored dump",
+   "FAIL  it runs the source's process",
+   "FAIL  its rootfs is as captured"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:04:26+08:00",
+   "2026-12-02T17:04:39+08:00"
+  ],
+  "loads": [
+   "17:04:26 up 67 days,  8:18,  0 users,  load average: 42.94, 48.14, 47.41",
+   "17:04:39 up 67 days,  8:18,  0 users,  load average: 41.48, 47.50, 47.21"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-snapshot-runc-r1.txt"
+ },
+ {
+  "path": "B/default/snapshot-runc/r2",
+  "mode": "default",
+  "suite": "snapshot-runc",
+  "trial": 2,
+  "rc": 1,
+  "pass": 19,
+  "fail": [
+   "FAIL  launch from the snapshot (HTTP 500, 403 ms)",
+   "FAIL  it is a container",
+   "FAIL  it runs the source's process (pid 18)",
+   "FAIL  it counts on from the snapshot (6, then  -> )",
+   "FAIL  its rootfs is as captured",
+   "FAIL  its volume is as captured",
+   "FAIL  its envd takes its own token",
+   "FAIL  and refuses the source's",
+   "FAIL  it restored from the captured dump",
+   "FAIL  launch without a token (HTTP 500)",
+   "FAIL  it runs the source's process",
+   "FAIL  its envd takes no token",
+   "FAIL  and its volume is its own copy as captured",
+   "FAIL  it reused the unpacked dump",
+   "FAIL  launch after the source is gone (HTTP 500)",
+   "FAIL  it runs the source's process",
+   "FAIL  12 concurrent launches all succeed (0)",
+   "FAIL  each runs the source's process (0)",
+   "FAIL  some waited their turn at the bound of 4 (longest 0 ms)",
+   "FAIL  launch after the restart (HTTP 500)",
+   "FAIL  it unpacked the stored dump",
+   "FAIL  it runs the source's process",
+   "FAIL  its rootfs is as captured"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:04:40+08:00",
+   "2026-12-02T17:04:52+08:00"
+  ],
+  "loads": [
+   "17:04:40 up 67 days,  8:18,  0 users,  load average: 41.48, 47.50, 47.21",
+   "17:04:52 up 67 days,  8:18,  0 users,  load average: 37.52, 46.45, 46.87"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-snapshot-runc-r2.txt"
+ },
+ {
+  "path": "B/default/snapshot-runc/r3",
+  "mode": "default",
+  "suite": "snapshot-runc",
+  "trial": 3,
+  "rc": 1,
+  "pass": 19,
+  "fail": [
+   "FAIL  launch from the snapshot (HTTP 500, 397 ms)",
+   "FAIL  it is a container",
+   "FAIL  it runs the source's process (pid 19)",
+   "FAIL  it counts on from the snapshot (6, then  -> )",
+   "FAIL  its rootfs is as captured",
+   "FAIL  its volume is as captured",
+   "FAIL  its envd takes its own token",
+   "FAIL  and refuses the source's",
+   "FAIL  it restored from the captured dump",
+   "FAIL  launch without a token (HTTP 500)",
+   "FAIL  it runs the source's process",
+   "FAIL  its envd takes no token",
+   "FAIL  and its volume is its own copy as captured",
+   "FAIL  it reused the unpacked dump",
+   "FAIL  launch after the source is gone (HTTP 500)",
+   "FAIL  it runs the source's process",
+   "FAIL  12 concurrent launches all succeed (0)",
+   "FAIL  each runs the source's process (0)",
+   "FAIL  some waited their turn at the bound of 4 (longest 0 ms)",
+   "FAIL  launch after the restart (HTTP 500)",
+   "FAIL  it unpacked the stored dump",
+   "FAIL  it runs the source's process",
+   "FAIL  its rootfs is as captured"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:04:52+08:00",
+   "2026-12-02T17:05:23+08:00"
+  ],
+  "loads": [
+   "17:04:52 up 67 days,  8:18,  0 users,  load average: 37.52, 46.45, 46.87",
+   "17:05:23 up 67 days,  8:19,  0 users,  load average: 31.37, 44.21, 46.12"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-snapshot-runc-r3.txt"
+ },
+ {
+  "path": "B/default/snapshot-runc/r4",
+  "mode": "default",
+  "suite": "snapshot-runc",
+  "trial": 4,
+  "rc": 1,
+  "pass": 19,
+  "fail": [
+   "FAIL  launch from the snapshot (HTTP 500, 367 ms)",
+   "FAIL  it is a container",
+   "FAIL  it runs the source's process (pid 18)",
+   "FAIL  it counts on from the snapshot (6, then  -> )",
+   "FAIL  its rootfs is as captured",
+   "FAIL  its volume is as captured",
+   "FAIL  its envd takes its own token",
+   "FAIL  and refuses the source's",
+   "FAIL  it restored from the captured dump",
+   "FAIL  launch without a token (HTTP 500)",
+   "FAIL  it runs the source's process",
+   "FAIL  its envd takes no token",
+   "FAIL  and its volume is its own copy as captured",
+   "FAIL  it reused the unpacked dump",
+   "FAIL  launch after the source is gone (HTTP 500)",
+   "FAIL  it runs the source's process",
+   "FAIL  12 concurrent launches all succeed (0)",
+   "FAIL  each runs the source's process (0)",
+   "FAIL  some waited their turn at the bound of 4 (longest 0 ms)",
+   "FAIL  launch after the restart (HTTP 500)",
+   "FAIL  it unpacked the stored dump",
+   "FAIL  it runs the source's process",
+   "FAIL  its rootfs is as captured"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:05:23+08:00",
+   "2026-12-02T17:05:35+08:00"
+  ],
+  "loads": [
+   "17:05:23 up 67 days,  8:19,  0 users,  load average: 31.37, 44.21, 46.12",
+   "17:05:35 up 67 days,  8:19,  0 users,  load average: 26.80, 42.57, 45.55"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-snapshot-runc-r4.txt"
+ },
+ {
+  "path": "B/default/fork-runc/r1",
+  "mode": "default",
+  "suite": "fork-runc",
+  "trial": 1,
+  "rc": 1,
+  "pass": 18,
+  "fail": [
+   "FAIL  fork into three (HTTP 201, 899 ms)",
+   "FAIL  child 0 is running",
+   "FAIL  child 0 runs the source's process (pid 18)",
+   "FAIL  child 0 counts on from the fork (6, then  -> )",
+   "FAIL  child 0 has the rootfs as forked",
+   "FAIL  child 0 has the volume as forked",
+   "FAIL  child 0 has its own token",
+   "FAIL  child 0's envd takes its own token",
+   "FAIL  child 0's envd refuses the source's token",
+   "FAIL  child 0 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 0",
+   "FAIL  child 1 is running",
+   "FAIL  child 1 runs the source's process (pid 18)",
+   "FAIL  child 1 counts on from the fork (6, then  -> )",
+   "FAIL  child 1 has the rootfs as forked",
+   "FAIL  child 1 has the volume as forked",
+   "FAIL  child 1 has its own token",
+   "FAIL  child 1's envd takes its own token",
+   "FAIL  child 1's envd refuses the source's token",
+   "FAIL  child 1 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 1",
+   "FAIL  child 2 is running",
+   "FAIL  child 2 runs the source's process (pid 18)",
+   "FAIL  child 2 counts on from the fork (6, then  -> )",
+   "FAIL  child 2 has the rootfs as forked",
+   "FAIL  child 2 has the volume as forked",
+   "FAIL  child 2 has its own token",
+   "FAIL  child 2's envd takes its own token",
+   "FAIL  child 2's envd refuses the source's token",
+   "FAIL  child 2 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 2",
+   "FAIL  a child's envd refuses its sibling's token",
+   "FAIL  a child's rootfs write stays out of its sibling",
+   "FAIL  a child's volume write stays out of its sibling",
+   "FAIL  each child has its own volume copy (0 new)",
+   "FAIL  four runtime containers",
+   "FAIL  two children restored",
+   "FAIL  one child reports its restore error",
+   "FAIL  the failed child's volume copy is deleted (0 new)",
+   "FAIL  three runtime containers"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:05:35+08:00",
+   "2026-12-02T17:05:53+08:00"
+  ],
+  "loads": [
+   "17:05:35 up 67 days,  8:19,  0 users,  load average: 26.80, 42.57, 45.55",
+   "17:05:53 up 67 days,  8:19,  0 users,  load average: 22.92, 40.94, 44.97"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-fork-runc-r1.txt"
+ },
+ {
+  "path": "B/default/fork-runc/r2",
+  "mode": "default",
+  "suite": "fork-runc",
+  "trial": 2,
+  "rc": 1,
+  "pass": 18,
+  "fail": [
+   "FAIL  fork into three (HTTP 201, 904 ms)",
+   "FAIL  child 0 is running",
+   "FAIL  child 0 runs the source's process (pid 19)",
+   "FAIL  child 0 counts on from the fork (6, then  -> )",
+   "FAIL  child 0 has the rootfs as forked",
+   "FAIL  child 0 has the volume as forked",
+   "FAIL  child 0 has its own token",
+   "FAIL  child 0's envd takes its own token",
+   "FAIL  child 0's envd refuses the source's token",
+   "FAIL  child 0 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 0",
+   "FAIL  child 1 is running",
+   "FAIL  child 1 runs the source's process (pid 19)",
+   "FAIL  child 1 counts on from the fork (6, then  -> )",
+   "FAIL  child 1 has the rootfs as forked",
+   "FAIL  child 1 has the volume as forked",
+   "FAIL  child 1 has its own token",
+   "FAIL  child 1's envd takes its own token",
+   "FAIL  child 1's envd refuses the source's token",
+   "FAIL  child 1 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 1",
+   "FAIL  child 2 is running",
+   "FAIL  child 2 runs the source's process (pid 19)",
+   "FAIL  child 2 counts on from the fork (6, then  -> )",
+   "FAIL  child 2 has the rootfs as forked",
+   "FAIL  child 2 has the volume as forked",
+   "FAIL  child 2 has its own token",
+   "FAIL  child 2's envd takes its own token",
+   "FAIL  child 2's envd refuses the source's token",
+   "FAIL  child 2 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 2",
+   "FAIL  a child's envd refuses its sibling's token",
+   "FAIL  a child's rootfs write stays out of its sibling",
+   "FAIL  a child's volume write stays out of its sibling",
+   "FAIL  each child has its own volume copy (0 new)",
+   "FAIL  four runtime containers",
+   "FAIL  two children restored",
+   "FAIL  one child reports its restore error",
+   "FAIL  the failed child's volume copy is deleted (0 new)",
+   "FAIL  three runtime containers"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:05:54+08:00",
+   "2026-12-02T17:06:13+08:00"
+  ],
+  "loads": [
+   "17:05:54 up 67 days,  8:19,  0 users,  load average: 22.92, 40.94, 44.97",
+   "17:06:13 up 67 days,  8:19,  0 users,  load average: 19.25, 38.93, 44.22"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-fork-runc-r2.txt"
+ },
+ {
+  "path": "B/default/fork-runc/r3",
+  "mode": "default",
+  "suite": "fork-runc",
+  "trial": 3,
+  "rc": 1,
+  "pass": 18,
+  "fail": [
+   "FAIL  fork into three (HTTP 201, 888 ms)",
+   "FAIL  child 0 is running",
+   "FAIL  child 0 runs the source's process (pid 18)",
+   "FAIL  child 0 counts on from the fork (6, then  -> )",
+   "FAIL  child 0 has the rootfs as forked",
+   "FAIL  child 0 has the volume as forked",
+   "FAIL  child 0 has its own token",
+   "FAIL  child 0's envd takes its own token",
+   "FAIL  child 0's envd refuses the source's token",
+   "FAIL  child 0 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 0",
+   "FAIL  child 1 is running",
+   "FAIL  child 1 runs the source's process (pid 18)",
+   "FAIL  child 1 counts on from the fork (6, then  -> )",
+   "FAIL  child 1 has the rootfs as forked",
+   "FAIL  child 1 has the volume as forked",
+   "FAIL  child 1 has its own token",
+   "FAIL  child 1's envd takes its own token",
+   "FAIL  child 1's envd refuses the source's token",
+   "FAIL  child 1 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 1",
+   "FAIL  child 2 is running",
+   "FAIL  child 2 runs the source's process (pid 18)",
+   "FAIL  child 2 counts on from the fork (6, then  -> )",
+   "FAIL  child 2 has the rootfs as forked",
+   "FAIL  child 2 has the volume as forked",
+   "FAIL  child 2 has its own token",
+   "FAIL  child 2's envd takes its own token",
+   "FAIL  child 2's envd refuses the source's token",
+   "FAIL  child 2 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 2",
+   "FAIL  a child's envd refuses its sibling's token",
+   "FAIL  a child's rootfs write stays out of its sibling",
+   "FAIL  a child's volume write stays out of its sibling",
+   "FAIL  each child has its own volume copy (0 new)",
+   "FAIL  four runtime containers",
+   "FAIL  two children restored",
+   "FAIL  one child reports its restore error",
+   "FAIL  the failed child's volume copy is deleted (0 new)",
+   "FAIL  three runtime containers"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:06:13+08:00",
+   "2026-12-02T17:06:31+08:00"
+  ],
+  "loads": [
+   "17:06:13 up 67 days,  8:19,  0 users,  load average: 19.25, 38.93, 44.22",
+   "17:06:31 up 67 days,  8:20,  0 users,  load average: 16.50, 37.03, 43.48"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-fork-runc-r3.txt"
+ },
+ {
+  "path": "B/default/fork-runc/r4",
+  "mode": "default",
+  "suite": "fork-runc",
+  "trial": 4,
+  "rc": 1,
+  "pass": 18,
+  "fail": [
+   "FAIL  fork into three (HTTP 201, 941 ms)",
+   "FAIL  child 0 is running",
+   "FAIL  child 0 runs the source's process (pid 18)",
+   "FAIL  child 0 counts on from the fork (6, then  -> )",
+   "FAIL  child 0 has the rootfs as forked",
+   "FAIL  child 0 has the volume as forked",
+   "FAIL  child 0 has its own token",
+   "FAIL  child 0's envd takes its own token",
+   "FAIL  child 0's envd refuses the source's token",
+   "FAIL  child 0 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 0",
+   "FAIL  child 1 is running",
+   "FAIL  child 1 runs the source's process (pid 18)",
+   "FAIL  child 1 counts on from the fork (6, then  -> )",
+   "FAIL  child 1 has the rootfs as forked",
+   "FAIL  child 1 has the volume as forked",
+   "FAIL  child 1 has its own token",
+   "FAIL  child 1's envd takes its own token",
+   "FAIL  child 1's envd refuses the source's token",
+   "FAIL  child 1 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 1",
+   "FAIL  child 2 is running",
+   "FAIL  child 2 runs the source's process (pid 18)",
+   "FAIL  child 2 counts on from the fork (6, then  -> )",
+   "FAIL  child 2 has the rootfs as forked",
+   "FAIL  child 2 has the volume as forked",
+   "FAIL  child 2 has its own token",
+   "FAIL  child 2's envd takes its own token",
+   "FAIL  child 2's envd refuses the source's token",
+   "FAIL  child 2 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 2",
+   "FAIL  a child's envd refuses its sibling's token",
+   "FAIL  a child's rootfs write stays out of its sibling",
+   "FAIL  a child's volume write stays out of its sibling",
+   "FAIL  each child has its own volume copy (0 new)",
+   "FAIL  four runtime containers",
+   "FAIL  two children restored",
+   "FAIL  one child reports its restore error",
+   "FAIL  the failed child's volume copy is deleted (0 new)",
+   "FAIL  three runtime containers"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:06:32+08:00",
+   "2026-12-02T17:06:53+08:00"
+  ],
+  "loads": [
+   "17:06:32 up 67 days,  8:20,  0 users,  load average: 16.50, 37.03, 43.48",
+   "17:06:53 up 67 days,  8:20,  0 users,  load average: 19.24, 36.43, 43.15"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-fork-runc-r4.txt"
+ },
+ {
+  "path": "B/default/pause-runc/r1",
+  "mode": "default",
+  "suite": "pause-runc",
+  "trial": 1,
+  "rc": 1,
+  "pass": 49,
+  "fail": [
+   "FAIL  resume (HTTP 500, 480 ms)",
+   "FAIL  state is running",
+   "FAIL  the resume released its dump",
+   "FAIL  the same process runs on (pid 18 -> Error: 410 Gone: sandbox is not proxyable in its current state)",
+   "FAIL  it keeps counting from where it was (6, then Error: 410 Gone: sandbox is not proxyable in its current state -> Error: 410 Gone: sandbox is not proxyable in its current state)",
+   "FAIL  rootfs files are back",
+   "FAIL  volume files are back",
+   "FAIL  the volume is writable",
+   "FAIL  one runtime container",
+   "FAIL  connect resumes it (HTTP 500)",
+   "FAIL  and releases that dump too",
+   "FAIL  the same process still runs",
+   "FAIL  the second volume write is kept",
+   "FAIL  and resumes after the restart (HTTP 500, 420 ms)",
+   "FAIL  with the same process",
+   "FAIL  and resumes (HTTP 500)",
+   "FAIL  with the files from before and after the failed pause",
+   "FAIL  resume it (HTTP 500)",
+   "FAIL  fork it (HTTP 404)",
+   "FAIL  the child forks again (HTTP 404)"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:06:53+08:00",
+   "2026-12-02T17:07:49+08:00"
+  ],
+  "loads": [
+   "17:06:53 up 67 days,  8:20,  0 users,  load average: 19.24, 36.43, 43.15",
+   "17:07:49 up 67 days,  8:21,  0 users,  load average: 13.74, 31.71, 41.10"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-pause-runc-r1.txt"
+ },
+ {
+  "path": "B/default/pause-runc/r2",
+  "mode": "default",
+  "suite": "pause-runc",
+  "trial": 2,
+  "rc": 1,
+  "pass": 49,
+  "fail": [
+   "FAIL  resume (HTTP 500, 453 ms)",
+   "FAIL  state is running",
+   "FAIL  the resume released its dump",
+   "FAIL  the same process runs on (pid 19 -> Error: 410 Gone: sandbox is not proxyable in its current state)",
+   "FAIL  it keeps counting from where it was (6, then Error: 410 Gone: sandbox is not proxyable in its current state -> Error: 410 Gone: sandbox is not proxyable in its current state)",
+   "FAIL  rootfs files are back",
+   "FAIL  volume files are back",
+   "FAIL  the volume is writable",
+   "FAIL  one runtime container",
+   "FAIL  connect resumes it (HTTP 500)",
+   "FAIL  and releases that dump too",
+   "FAIL  the same process still runs",
+   "FAIL  the second volume write is kept",
+   "FAIL  and resumes after the restart (HTTP 500, 447 ms)",
+   "FAIL  with the same process",
+   "FAIL  and resumes (HTTP 500)",
+   "FAIL  with the files from before and after the failed pause",
+   "FAIL  resume it (HTTP 500)",
+   "FAIL  fork it (HTTP 404)",
+   "FAIL  the child forks again (HTTP 404)"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:07:50+08:00",
+   "2026-12-02T17:08:43+08:00"
+  ],
+  "loads": [
+   "17:07:50 up 67 days,  8:21,  0 users,  load average: 13.74, 31.71, 41.10",
+   "17:08:43 up 67 days,  8:22,  0 users,  load average: 16.89, 29.95, 40.02"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-pause-runc-r2.txt"
+ },
+ {
+  "path": "B/default/pause-runc/r3",
+  "mode": "default",
+  "suite": "pause-runc",
+  "trial": 3,
+  "rc": 1,
+  "pass": 49,
+  "fail": [
+   "FAIL  resume (HTTP 500, 414 ms)",
+   "FAIL  state is running",
+   "FAIL  the resume released its dump",
+   "FAIL  the same process runs on (pid 19 -> Error: 410 Gone: sandbox is not proxyable in its current state)",
+   "FAIL  it keeps counting from where it was (6, then Error: 410 Gone: sandbox is not proxyable in its current state -> Error: 410 Gone: sandbox is not proxyable in its current state)",
+   "FAIL  rootfs files are back",
+   "FAIL  volume files are back",
+   "FAIL  the volume is writable",
+   "FAIL  one runtime container",
+   "FAIL  connect resumes it (HTTP 500)",
+   "FAIL  and releases that dump too",
+   "FAIL  the same process still runs",
+   "FAIL  the second volume write is kept",
+   "FAIL  and resumes after the restart (HTTP 500, 402 ms)",
+   "FAIL  with the same process",
+   "FAIL  and resumes (HTTP 500)",
+   "FAIL  with the files from before and after the failed pause",
+   "FAIL  resume it (HTTP 500)",
+   "FAIL  fork it (HTTP 404)",
+   "FAIL  the child forks again (HTTP 404)"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:08:43+08:00",
+   "2026-12-02T17:09:17+08:00"
+  ],
+  "loads": [
+   "17:08:43 up 67 days,  8:22,  0 users,  load average: 16.89, 29.95, 40.02",
+   "17:09:17 up 67 days,  8:22,  0 users,  load average: 14.38, 27.87, 38.95"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-pause-runc-r3.txt"
+ },
+ {
+  "path": "B/default/pause-runc/r4",
+  "mode": "default",
+  "suite": "pause-runc",
+  "trial": 4,
+  "rc": 1,
+  "pass": 49,
+  "fail": [
+   "FAIL  resume (HTTP 500, 497 ms)",
+   "FAIL  state is running",
+   "FAIL  the resume released its dump",
+   "FAIL  the same process runs on (pid 17 -> Error: 410 Gone: sandbox is not proxyable in its current state)",
+   "FAIL  it keeps counting from where it was (6, then Error: 410 Gone: sandbox is not proxyable in its current state -> Error: 410 Gone: sandbox is not proxyable in its current state)",
+   "FAIL  rootfs files are back",
+   "FAIL  volume files are back",
+   "FAIL  the volume is writable",
+   "FAIL  one runtime container",
+   "FAIL  connect resumes it (HTTP 500)",
+   "FAIL  and releases that dump too",
+   "FAIL  the same process still runs",
+   "FAIL  the second volume write is kept",
+   "FAIL  and resumes after the restart (HTTP 500, 428 ms)",
+   "FAIL  with the same process",
+   "FAIL  and resumes (HTTP 500)",
+   "FAIL  with the files from before and after the failed pause",
+   "FAIL  resume it (HTTP 500)",
+   "FAIL  fork it (HTTP 404)",
+   "FAIL  the child forks again (HTTP 404)"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:09:17+08:00",
+   "2026-12-02T17:09:47+08:00"
+  ],
+  "loads": [
+   "17:09:17 up 67 days,  8:22,  0 users,  load average: 14.38, 27.87, 38.95",
+   "17:09:47 up 67 days,  8:23,  0 users,  load average: 21.81, 28.09, 38.66"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-pause-runc-r4.txt"
+ },
+ {
+  "path": "B/default/sharedpages-runc/r1",
+  "mode": "default",
+  "suite": "sharedpages-runc",
+  "trial": 1,
+  "rc": 1,
+  "pass": 5,
+  "fail": [
+   "FAIL  on: 8 launches succeed (0)",
+   "FAIL  on: every launch reports shared_pages=true (0)",
+   "FAIL  on: every launch verifies the whole pattern (0)",
+   "FAIL  on: a launch writes 10% of the pattern",
+   "FAIL  on: it now differs",
+   "FAIL  on: another launch is unaffected",
+   "FAIL  on: MADV_DONTNEED gives refused 22 ()"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:09:47+08:00",
+   "2026-12-02T17:10:09+08:00"
+  ],
+  "loads": [
+   "17:09:47 up 67 days,  8:23,  0 users,  load average: 21.81, 28.09, 38.66",
+   "17:10:09 up 67 days,  8:23,  0 users,  load average: 23.81, 28.04, 38.36"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-sharedpages-runc-r1.txt"
+ },
+ {
+  "path": "B/default/sharedpages-runc/r2",
+  "mode": "default",
+  "suite": "sharedpages-runc",
+  "trial": 2,
+  "rc": 1,
+  "pass": 5,
+  "fail": [
+   "FAIL  on: 8 launches succeed (0)",
+   "FAIL  on: every launch reports shared_pages=true (0)",
+   "FAIL  on: every launch verifies the whole pattern (0)",
+   "FAIL  on: a launch writes 10% of the pattern",
+   "FAIL  on: it now differs",
+   "FAIL  on: another launch is unaffected",
+   "FAIL  on: MADV_DONTNEED gives refused 22 ()"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:10:10+08:00",
+   "2026-12-02T17:10:36+08:00"
+  ],
+  "loads": [
+   "17:10:10 up 67 days,  8:23,  0 users,  load average: 23.81, 28.04, 38.36",
+   "17:10:36 up 67 days,  8:24,  0 users,  load average: 29.32, 29.01, 38.40"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-sharedpages-runc-r2.txt"
+ },
+ {
+  "path": "B/default/sharedpages-runc/r3",
+  "mode": "default",
+  "suite": "sharedpages-runc",
+  "trial": 3,
+  "rc": 1,
+  "pass": 5,
+  "fail": [
+   "FAIL  on: 8 launches succeed (0)",
+   "FAIL  on: every launch reports shared_pages=true (0)",
+   "FAIL  on: every launch verifies the whole pattern (0)",
+   "FAIL  on: a launch writes 10% of the pattern",
+   "FAIL  on: it now differs",
+   "FAIL  on: another launch is unaffected",
+   "FAIL  on: MADV_DONTNEED gives refused 22 ()"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:10:37+08:00",
+   "2026-12-02T17:11:07+08:00"
+  ],
+  "loads": [
+   "17:10:37 up 67 days,  8:24,  0 users,  load average: 29.32, 29.01, 38.40",
+   "17:11:07 up 67 days,  8:24,  0 users,  load average: 28.97, 29.16, 38.17"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-sharedpages-runc-r3.txt"
+ },
+ {
+  "path": "B/default/sharedpages-runc/r4",
+  "mode": "default",
+  "suite": "sharedpages-runc",
+  "trial": 4,
+  "rc": 1,
+  "pass": 5,
+  "fail": [
+   "FAIL  on: 8 launches succeed (0)",
+   "FAIL  on: every launch reports shared_pages=true (0)",
+   "FAIL  on: every launch verifies the whole pattern (0)",
+   "FAIL  on: a launch writes 10% of the pattern",
+   "FAIL  on: it now differs",
+   "FAIL  on: another launch is unaffected",
+   "FAIL  on: MADV_DONTNEED gives refused 22 ()"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:11:08+08:00",
+   "2026-12-02T17:11:33+08:00"
+  ],
+  "loads": [
+   "17:11:08 up 67 days,  8:24,  0 users,  load average: 28.97, 29.16, 38.17",
+   "17:11:33 up 67 days,  8:25,  0 users,  load average: 23.29, 27.81, 37.48"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-sharedpages-runc-r4.txt"
+ },
+ {
+  "path": "B/default/multinode-chain-runc/r1",
+  "mode": "default",
+  "suite": "multinode-chain-runc",
+  "trial": 1,
+  "rc": 1,
+  "pass": 23,
+  "fail": [
+   "FAIL  chain: launch L of S1 (HTTP 500)",
+   "FAIL  chain: L reads the pattern",
+   "FAIL  chain: L writes 1%",
+   "FAIL  chain: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: L writes 1% again",
+   "FAIL  chain: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: S3 stores one new layer (2)",
+   "FAIL  chain: S3 records L's hot set (none pages)",
+   "FAIL  chain: an unknown dumpLayout is refused (HTTP 404)",
+   "FAIL  chain: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node b's S3 reads L's writes",
+   "FAIL  chain: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node b's S2 reads L's writes",
+   "FAIL  chain: K writes 10%",
+   "FAIL  chain: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: S4 on node b stores one new layer (none)",
+   "FAIL  chain: pause node b's S2 launch (HTTP 404)",
+   "FAIL  chain: resume it after a restart (HTTP 404)",
+   "FAIL  chain: the resumed one reads L's writes",
+   "FAIL  chain: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  chain: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node a's S4 reads K's writes",
+   "FAIL  lazy: launch L of S1 (HTTP 500)",
+   "FAIL  lazy: L reads the pattern",
+   "FAIL  lazy: L writes 1%",
+   "FAIL  lazy: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: L writes 1% again",
+   "FAIL  lazy: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: S3 stores one new layer (2)",
+   "FAIL  lazy: S3 records L's hot set (none pages)",
+   "FAIL  lazy: an unknown dumpLayout is refused (HTTP 404)",
+   "FAIL  lazy: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node b's S3 reads L's writes",
+   "FAIL  lazy: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node b's S2 reads L's writes",
+   "FAIL  lazy: node b fetched levels lazily (0 levels whole)",
+   "FAIL  lazy: K writes 10%",
+   "FAIL  lazy: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: S4 on node b stores one new layer (none)",
+   "FAIL  lazy: pause node b's S2 launch (HTTP 404)",
+   "FAIL  lazy: resume it after a restart (HTTP 404)",
+   "FAIL  lazy: the resumed one reads L's writes",
+   "FAIL  lazy: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  lazy: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node a's S4 reads K's writes",
+   "FAIL  self-contained: launch L of S1 (HTTP 500)",
+   "FAIL  self-contained: L reads the pattern",
+   "FAIL  self-contained: L writes 1%",
+   "FAIL  self-contained: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: L writes 1% again",
+   "FAIL  self-contained: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node b's S3 reads L's writes",
+   "FAIL  self-contained: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node b's S2 reads L's writes",
+   "FAIL  self-contained: K writes 10%",
+   "FAIL  self-contained: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: pause node b's S2 launch (HTTP 404)",
+   "FAIL  self-contained: resume it after a restart (HTTP 404)",
+   "FAIL  self-contained: the resumed one reads L's writes",
+   "FAIL  self-contained: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  self-contained: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node a's S4 reads K's writes"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:11:34+08:00",
+   "2026-12-02T17:12:09+08:00"
+  ],
+  "loads": [
+   "17:11:34 up 67 days,  8:25,  0 users,  load average: 22.14, 27.50, 37.33",
+   "17:12:09 up 67 days,  8:25,  0 users,  load average: 31.12, 29.14, 37.56"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-multinode-chain-runc-r1.txt"
+ },
+ {
+  "path": "B/default/multinode-chain-runc/r2",
+  "mode": "default",
+  "suite": "multinode-chain-runc",
+  "trial": 2,
+  "rc": 1,
+  "pass": 23,
+  "fail": [
+   "FAIL  chain: launch L of S1 (HTTP 500)",
+   "FAIL  chain: L reads the pattern",
+   "FAIL  chain: L writes 1%",
+   "FAIL  chain: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: L writes 1% again",
+   "FAIL  chain: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: S3 stores one new layer (2)",
+   "FAIL  chain: S3 records L's hot set (none pages)",
+   "FAIL  chain: an unknown dumpLayout is refused (HTTP 404)",
+   "FAIL  chain: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node b's S3 reads L's writes",
+   "FAIL  chain: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node b's S2 reads L's writes",
+   "FAIL  chain: K writes 10%",
+   "FAIL  chain: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: S4 on node b stores one new layer (none)",
+   "FAIL  chain: pause node b's S2 launch (HTTP 404)",
+   "FAIL  chain: resume it after a restart (HTTP 404)",
+   "FAIL  chain: the resumed one reads L's writes",
+   "FAIL  chain: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  chain: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node a's S4 reads K's writes",
+   "FAIL  lazy: launch L of S1 (HTTP 500)",
+   "FAIL  lazy: L reads the pattern",
+   "FAIL  lazy: L writes 1%",
+   "FAIL  lazy: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: L writes 1% again",
+   "FAIL  lazy: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: S3 stores one new layer (2)",
+   "FAIL  lazy: S3 records L's hot set (none pages)",
+   "FAIL  lazy: an unknown dumpLayout is refused (HTTP 404)",
+   "FAIL  lazy: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node b's S3 reads L's writes",
+   "FAIL  lazy: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node b's S2 reads L's writes",
+   "FAIL  lazy: node b fetched levels lazily (0 levels whole)",
+   "FAIL  lazy: K writes 10%",
+   "FAIL  lazy: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: S4 on node b stores one new layer (none)",
+   "FAIL  lazy: pause node b's S2 launch (HTTP 404)",
+   "FAIL  lazy: resume it after a restart (HTTP 404)",
+   "FAIL  lazy: the resumed one reads L's writes",
+   "FAIL  lazy: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  lazy: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node a's S4 reads K's writes",
+   "FAIL  self-contained: launch L of S1 (HTTP 500)",
+   "FAIL  self-contained: L reads the pattern",
+   "FAIL  self-contained: L writes 1%",
+   "FAIL  self-contained: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: L writes 1% again",
+   "FAIL  self-contained: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node b's S3 reads L's writes",
+   "FAIL  self-contained: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node b's S2 reads L's writes",
+   "FAIL  self-contained: K writes 10%",
+   "FAIL  self-contained: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: pause node b's S2 launch (HTTP 404)",
+   "FAIL  self-contained: resume it after a restart (HTTP 404)",
+   "FAIL  self-contained: the resumed one reads L's writes",
+   "FAIL  self-contained: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  self-contained: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node a's S4 reads K's writes"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:12:10+08:00",
+   "2026-12-02T17:13:02+08:00"
+  ],
+  "loads": [
+   "17:12:10 up 67 days,  8:25,  0 users,  load average: 30.39, 29.02, 37.48",
+   "17:13:02 up 67 days,  8:26,  0 users,  load average: 53.79, 34.47, 38.82"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-multinode-chain-runc-r2.txt"
+ },
+ {
+  "path": "B/default/multinode-chain-runc/r3",
+  "mode": "default",
+  "suite": "multinode-chain-runc",
+  "trial": 3,
+  "rc": 1,
+  "pass": 23,
+  "fail": [
+   "FAIL  chain: launch L of S1 (HTTP 500)",
+   "FAIL  chain: L reads the pattern",
+   "FAIL  chain: L writes 1%",
+   "FAIL  chain: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: L writes 1% again",
+   "FAIL  chain: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: S3 stores one new layer (2)",
+   "FAIL  chain: S3 records L's hot set (none pages)",
+   "FAIL  chain: an unknown dumpLayout is refused (HTTP 404)",
+   "FAIL  chain: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node b's S3 reads L's writes",
+   "FAIL  chain: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node b's S2 reads L's writes",
+   "FAIL  chain: K writes 10%",
+   "FAIL  chain: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: S4 on node b stores one new layer (none)",
+   "FAIL  chain: pause node b's S2 launch (HTTP 404)",
+   "FAIL  chain: resume it after a restart (HTTP 404)",
+   "FAIL  chain: the resumed one reads L's writes",
+   "FAIL  chain: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  chain: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node a's S4 reads K's writes",
+   "FAIL  lazy: launch L of S1 (HTTP 500)",
+   "FAIL  lazy: L reads the pattern",
+   "FAIL  lazy: L writes 1%",
+   "FAIL  lazy: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: L writes 1% again",
+   "FAIL  lazy: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: S3 stores one new layer (2)",
+   "FAIL  lazy: S3 records L's hot set (none pages)",
+   "FAIL  lazy: an unknown dumpLayout is refused (HTTP 404)",
+   "FAIL  lazy: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node b's S3 reads L's writes",
+   "FAIL  lazy: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node b's S2 reads L's writes",
+   "FAIL  lazy: node b fetched levels lazily (0 levels whole)",
+   "FAIL  lazy: K writes 10%",
+   "FAIL  lazy: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: S4 on node b stores one new layer (none)",
+   "FAIL  lazy: pause node b's S2 launch (HTTP 404)",
+   "FAIL  lazy: resume it after a restart (HTTP 404)",
+   "FAIL  lazy: the resumed one reads L's writes",
+   "FAIL  lazy: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  lazy: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node a's S4 reads K's writes",
+   "FAIL  self-contained: launch L of S1 (HTTP 500)",
+   "FAIL  self-contained: L reads the pattern",
+   "FAIL  self-contained: L writes 1%",
+   "FAIL  self-contained: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: L writes 1% again",
+   "FAIL  self-contained: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node b's S3 reads L's writes",
+   "FAIL  self-contained: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node b's S2 reads L's writes",
+   "FAIL  self-contained: K writes 10%",
+   "FAIL  self-contained: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: pause node b's S2 launch (HTTP 404)",
+   "FAIL  self-contained: resume it after a restart (HTTP 404)",
+   "FAIL  self-contained: the resumed one reads L's writes",
+   "FAIL  self-contained: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  self-contained: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node a's S4 reads K's writes"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:13:03+08:00",
+   "2026-12-02T17:14:04+08:00"
+  ],
+  "loads": [
+   "17:13:03 up 67 days,  8:26,  0 users,  load average: 53.79, 34.47, 38.82",
+   "17:14:04 up 67 days,  8:27,  0 users,  load average: 32.51, 31.92, 37.67"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-multinode-chain-runc-r3.txt"
+ },
+ {
+  "path": "B/default/multinode-chain-runc/r4",
+  "mode": "default",
+  "suite": "multinode-chain-runc",
+  "trial": 4,
+  "rc": 1,
+  "pass": 23,
+  "fail": [
+   "FAIL  chain: launch L of S1 (HTTP 500)",
+   "FAIL  chain: L reads the pattern",
+   "FAIL  chain: L writes 1%",
+   "FAIL  chain: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: L writes 1% again",
+   "FAIL  chain: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: S3 stores one new layer (2)",
+   "FAIL  chain: S3 records L's hot set (none pages)",
+   "FAIL  chain: an unknown dumpLayout is refused (HTTP 404)",
+   "FAIL  chain: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node b's S3 reads L's writes",
+   "FAIL  chain: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node b's S2 reads L's writes",
+   "FAIL  chain: K writes 10%",
+   "FAIL  chain: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: S4 on node b stores one new layer (none)",
+   "FAIL  chain: pause node b's S2 launch (HTTP 404)",
+   "FAIL  chain: resume it after a restart (HTTP 404)",
+   "FAIL  chain: the resumed one reads L's writes",
+   "FAIL  chain: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  chain: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node a's S4 reads K's writes",
+   "FAIL  lazy: launch L of S1 (HTTP 500)",
+   "FAIL  lazy: L reads the pattern",
+   "FAIL  lazy: L writes 1%",
+   "FAIL  lazy: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: L writes 1% again",
+   "FAIL  lazy: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: S3 stores one new layer (2)",
+   "FAIL  lazy: S3 records L's hot set (none pages)",
+   "FAIL  lazy: an unknown dumpLayout is refused (HTTP 404)",
+   "FAIL  lazy: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node b's S3 reads L's writes",
+   "FAIL  lazy: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node b's S2 reads L's writes",
+   "FAIL  lazy: node b fetched levels lazily (0 levels whole)",
+   "FAIL  lazy: K writes 10%",
+   "FAIL  lazy: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: S4 on node b stores one new layer (none)",
+   "FAIL  lazy: pause node b's S2 launch (HTTP 404)",
+   "FAIL  lazy: resume it after a restart (HTTP 404)",
+   "FAIL  lazy: the resumed one reads L's writes",
+   "FAIL  lazy: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  lazy: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node a's S4 reads K's writes",
+   "FAIL  self-contained: launch L of S1 (HTTP 500)",
+   "FAIL  self-contained: L reads the pattern",
+   "FAIL  self-contained: L writes 1%",
+   "FAIL  self-contained: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: L writes 1% again",
+   "FAIL  self-contained: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node b's S3 reads L's writes",
+   "FAIL  self-contained: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node b's S2 reads L's writes",
+   "FAIL  self-contained: K writes 10%",
+   "FAIL  self-contained: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: pause node b's S2 launch (HTTP 404)",
+   "FAIL  self-contained: resume it after a restart (HTTP 404)",
+   "FAIL  self-contained: the resumed one reads L's writes",
+   "FAIL  self-contained: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  self-contained: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node a's S4 reads K's writes"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:14:05+08:00",
+   "2026-12-02T17:14:56+08:00"
+  ],
+  "loads": [
+   "17:14:05 up 67 days,  8:27,  0 users,  load average: 31.43, 31.71, 37.57",
+   "17:14:56 up 67 days,  8:28,  0 users,  load average: 65.06, 39.52, 39.85"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-multinode-chain-runc-r4.txt"
+ },
+ {
+  "path": "B/default/snapshot-crun/r1",
+  "mode": "default",
+  "suite": "snapshot-crun",
+  "trial": 1,
+  "rc": 1,
+  "pass": 19,
+  "fail": [
+   "FAIL  launch from the snapshot (HTTP 500, 426 ms)",
+   "FAIL  it is a container",
+   "FAIL  it runs the source's process (pid 14)",
+   "FAIL  it counts on from the snapshot (7, then  -> )",
+   "FAIL  its rootfs is as captured",
+   "FAIL  its volume is as captured",
+   "FAIL  its envd takes its own token",
+   "FAIL  and refuses the source's",
+   "FAIL  it restored from the captured dump",
+   "FAIL  launch without a token (HTTP 500)",
+   "FAIL  it runs the source's process",
+   "FAIL  its envd takes no token",
+   "FAIL  and its volume is its own copy as captured",
+   "FAIL  it reused the unpacked dump",
+   "FAIL  launch after the source is gone (HTTP 500)",
+   "FAIL  it runs the source's process",
+   "FAIL  12 concurrent launches all succeed (0)",
+   "FAIL  each runs the source's process (0)",
+   "FAIL  some waited their turn at the bound of 4 (longest 0 ms)",
+   "FAIL  launch after the restart (HTTP 500)",
+   "FAIL  it unpacked the stored dump",
+   "FAIL  it runs the source's process",
+   "FAIL  its rootfs is as captured"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:14:57+08:00",
+   "2026-12-02T17:15:15+08:00"
+  ],
+  "loads": [
+   "17:14:57 up 67 days,  8:28,  0 users,  load average: 65.06, 39.52, 39.85",
+   "17:15:15 up 67 days,  8:28,  0 users,  load average: 81.53, 44.97, 41.63"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-snapshot-crun-r1.txt"
+ },
+ {
+  "path": "B/default/snapshot-crun/r2",
+  "mode": "default",
+  "suite": "snapshot-crun",
+  "trial": 2,
+  "rc": 1,
+  "pass": 19,
+  "fail": [
+   "FAIL  launch from the snapshot (HTTP 500, 359 ms)",
+   "FAIL  it is a container",
+   "FAIL  it runs the source's process (pid 13)",
+   "FAIL  it counts on from the snapshot (6, then  -> )",
+   "FAIL  its rootfs is as captured",
+   "FAIL  its volume is as captured",
+   "FAIL  its envd takes its own token",
+   "FAIL  and refuses the source's",
+   "FAIL  it restored from the captured dump",
+   "FAIL  launch without a token (HTTP 500)",
+   "FAIL  it runs the source's process",
+   "FAIL  its envd takes no token",
+   "FAIL  and its volume is its own copy as captured",
+   "FAIL  it reused the unpacked dump",
+   "FAIL  launch after the source is gone (HTTP 500)",
+   "FAIL  it runs the source's process",
+   "FAIL  12 concurrent launches all succeed (0)",
+   "FAIL  each runs the source's process (0)",
+   "FAIL  some waited their turn at the bound of 4 (longest 0 ms)",
+   "FAIL  launch after the restart (HTTP 500)",
+   "FAIL  it unpacked the stored dump",
+   "FAIL  it runs the source's process",
+   "FAIL  its rootfs is as captured"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:15:15+08:00",
+   "2026-12-02T17:15:37+08:00"
+  ],
+  "loads": [
+   "17:15:15 up 67 days,  8:28,  0 users,  load average: 81.53, 44.97, 41.63",
+   "17:15:37 up 67 days,  8:29,  0 users,  load average: 80.02, 47.20, 42.45"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-snapshot-crun-r2.txt"
+ },
+ {
+  "path": "B/default/snapshot-crun/r3",
+  "mode": "default",
+  "suite": "snapshot-crun",
+  "trial": 3,
+  "rc": 1,
+  "pass": 19,
+  "fail": [
+   "FAIL  launch from the snapshot (HTTP 500, 377 ms)",
+   "FAIL  it is a container",
+   "FAIL  it runs the source's process (pid 14)",
+   "FAIL  it counts on from the snapshot (6, then  -> )",
+   "FAIL  its rootfs is as captured",
+   "FAIL  its volume is as captured",
+   "FAIL  its envd takes its own token",
+   "FAIL  and refuses the source's",
+   "FAIL  it restored from the captured dump",
+   "FAIL  launch without a token (HTTP 500)",
+   "FAIL  it runs the source's process",
+   "FAIL  its envd takes no token",
+   "FAIL  and its volume is its own copy as captured",
+   "FAIL  it reused the unpacked dump",
+   "FAIL  launch after the source is gone (HTTP 500)",
+   "FAIL  it runs the source's process",
+   "FAIL  12 concurrent launches all succeed (0)",
+   "FAIL  each runs the source's process (0)",
+   "FAIL  some waited their turn at the bound of 4 (longest 0 ms)",
+   "FAIL  launch after the restart (HTTP 500)",
+   "FAIL  it unpacked the stored dump",
+   "FAIL  it runs the source's process",
+   "FAIL  its rootfs is as captured"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:15:37+08:00",
+   "2026-12-02T17:15:57+08:00"
+  ],
+  "loads": [
+   "17:15:37 up 67 days,  8:29,  0 users,  load average: 80.02, 47.20, 42.45",
+   "17:15:57 up 67 days,  8:29,  0 users,  load average: 63.13, 45.46, 41.98"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-snapshot-crun-r3.txt"
+ },
+ {
+  "path": "B/default/snapshot-crun/r4",
+  "mode": "default",
+  "suite": "snapshot-crun",
+  "trial": 4,
+  "rc": 1,
+  "pass": 19,
+  "fail": [
+   "FAIL  launch from the snapshot (HTTP 500, 364 ms)",
+   "FAIL  it is a container",
+   "FAIL  it runs the source's process (pid 13)",
+   "FAIL  it counts on from the snapshot (6, then  -> )",
+   "FAIL  its rootfs is as captured",
+   "FAIL  its volume is as captured",
+   "FAIL  its envd takes its own token",
+   "FAIL  and refuses the source's",
+   "FAIL  it restored from the captured dump",
+   "FAIL  launch without a token (HTTP 500)",
+   "FAIL  it runs the source's process",
+   "FAIL  its envd takes no token",
+   "FAIL  and its volume is its own copy as captured",
+   "FAIL  it reused the unpacked dump",
+   "FAIL  launch after the source is gone (HTTP 500)",
+   "FAIL  it runs the source's process",
+   "FAIL  12 concurrent launches all succeed (0)",
+   "FAIL  each runs the source's process (0)",
+   "FAIL  some waited their turn at the bound of 4 (longest 0 ms)",
+   "FAIL  launch after the restart (HTTP 500)",
+   "FAIL  it unpacked the stored dump",
+   "FAIL  it runs the source's process",
+   "FAIL  its rootfs is as captured"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:15:57+08:00",
+   "2026-12-02T17:16:22+08:00"
+  ],
+  "loads": [
+   "17:15:57 up 67 days,  8:29,  0 users,  load average: 63.13, 45.46, 41.98",
+   "17:16:22 up 67 days,  8:30,  0 users,  load average: 54.37, 44.70, 41.81"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-snapshot-crun-r4.txt"
+ },
+ {
+  "path": "B/default/fork-crun/r1",
+  "mode": "default",
+  "suite": "fork-crun",
+  "trial": 1,
+  "rc": 1,
+  "pass": 18,
+  "fail": [
+   "FAIL  fork into three (HTTP 201, 872 ms)",
+   "FAIL  child 0 is running",
+   "FAIL  child 0 runs the source's process (pid 14)",
+   "FAIL  child 0 counts on from the fork (6, then  -> )",
+   "FAIL  child 0 has the rootfs as forked",
+   "FAIL  child 0 has the volume as forked",
+   "FAIL  child 0 has its own token",
+   "FAIL  child 0's envd takes its own token",
+   "FAIL  child 0's envd refuses the source's token",
+   "FAIL  child 0 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 0",
+   "FAIL  child 1 is running",
+   "FAIL  child 1 runs the source's process (pid 14)",
+   "FAIL  child 1 counts on from the fork (6, then  -> )",
+   "FAIL  child 1 has the rootfs as forked",
+   "FAIL  child 1 has the volume as forked",
+   "FAIL  child 1 has its own token",
+   "FAIL  child 1's envd takes its own token",
+   "FAIL  child 1's envd refuses the source's token",
+   "FAIL  child 1 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 1",
+   "FAIL  child 2 is running",
+   "FAIL  child 2 runs the source's process (pid 14)",
+   "FAIL  child 2 counts on from the fork (6, then  -> )",
+   "FAIL  child 2 has the rootfs as forked",
+   "FAIL  child 2 has the volume as forked",
+   "FAIL  child 2 has its own token",
+   "FAIL  child 2's envd takes its own token",
+   "FAIL  child 2's envd refuses the source's token",
+   "FAIL  child 2 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 2",
+   "FAIL  a child's envd refuses its sibling's token",
+   "FAIL  a child's rootfs write stays out of its sibling",
+   "FAIL  a child's volume write stays out of its sibling",
+   "FAIL  each child has its own volume copy (0 new)",
+   "FAIL  four runtime containers",
+   "FAIL  two children restored",
+   "FAIL  one child reports its restore error",
+   "FAIL  the failed child's volume copy is deleted (0 new)",
+   "FAIL  three runtime containers"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:16:22+08:00",
+   "2026-12-02T17:16:54+08:00"
+  ],
+  "loads": [
+   "17:16:22 up 67 days,  8:30,  0 users,  load average: 54.37, 44.70, 41.81",
+   "17:16:54 up 67 days,  8:30,  0 users,  load average: 41.78, 42.69, 41.24"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-fork-crun-r1.txt"
+ },
+ {
+  "path": "B/default/fork-crun/r2",
+  "mode": "default",
+  "suite": "fork-crun",
+  "trial": 2,
+  "rc": 1,
+  "pass": 18,
+  "fail": [
+   "FAIL  fork into three (HTTP 201, 1190 ms)",
+   "FAIL  child 0 is running",
+   "FAIL  child 0 runs the source's process (pid 13)",
+   "FAIL  child 0 counts on from the fork (6, then  -> )",
+   "FAIL  child 0 has the rootfs as forked",
+   "FAIL  child 0 has the volume as forked",
+   "FAIL  child 0 has its own token",
+   "FAIL  child 0's envd takes its own token",
+   "FAIL  child 0's envd refuses the source's token",
+   "FAIL  child 0 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 0",
+   "FAIL  child 1 is running",
+   "FAIL  child 1 runs the source's process (pid 13)",
+   "FAIL  child 1 counts on from the fork (6, then  -> )",
+   "FAIL  child 1 has the rootfs as forked",
+   "FAIL  child 1 has the volume as forked",
+   "FAIL  child 1 has its own token",
+   "FAIL  child 1's envd takes its own token",
+   "FAIL  child 1's envd refuses the source's token",
+   "FAIL  child 1 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 1",
+   "FAIL  child 2 is running",
+   "FAIL  child 2 runs the source's process (pid 13)",
+   "FAIL  child 2 counts on from the fork (6, then  -> )",
+   "FAIL  child 2 has the rootfs as forked",
+   "FAIL  child 2 has the volume as forked",
+   "FAIL  child 2 has its own token",
+   "FAIL  child 2's envd takes its own token",
+   "FAIL  child 2's envd refuses the source's token",
+   "FAIL  child 2 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 2",
+   "FAIL  a child's envd refuses its sibling's token",
+   "FAIL  a child's rootfs write stays out of its sibling",
+   "FAIL  a child's volume write stays out of its sibling",
+   "FAIL  each child has its own volume copy (0 new)",
+   "FAIL  four runtime containers",
+   "FAIL  two children restored",
+   "FAIL  one child reports its restore error",
+   "FAIL  the failed child's volume copy is deleted (0 new)",
+   "FAIL  three runtime containers"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:16:54+08:00",
+   "2026-12-02T17:17:36+08:00"
+  ],
+  "loads": [
+   "17:16:54 up 67 days,  8:30,  0 users,  load average: 39.48, 42.20, 41.09",
+   "17:17:36 up 67 days,  8:31,  0 users,  load average: 31.89, 40.00, 40.40"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-fork-crun-r2.txt"
+ },
+ {
+  "path": "B/default/fork-crun/r3",
+  "mode": "default",
+  "suite": "fork-crun",
+  "trial": 3,
+  "rc": 1,
+  "pass": 18,
+  "fail": [
+   "FAIL  fork into three (HTTP 201, 912 ms)",
+   "FAIL  child 0 is running",
+   "FAIL  child 0 runs the source's process (pid 13)",
+   "FAIL  child 0 counts on from the fork (6, then  -> )",
+   "FAIL  child 0 has the rootfs as forked",
+   "FAIL  child 0 has the volume as forked",
+   "FAIL  child 0 has its own token",
+   "FAIL  child 0's envd takes its own token",
+   "FAIL  child 0's envd refuses the source's token",
+   "FAIL  child 0 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 0",
+   "FAIL  child 1 is running",
+   "FAIL  child 1 runs the source's process (pid 13)",
+   "FAIL  child 1 counts on from the fork (6, then  -> )",
+   "FAIL  child 1 has the rootfs as forked",
+   "FAIL  child 1 has the volume as forked",
+   "FAIL  child 1 has its own token",
+   "FAIL  child 1's envd takes its own token",
+   "FAIL  child 1's envd refuses the source's token",
+   "FAIL  child 1 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 1",
+   "FAIL  child 2 is running",
+   "FAIL  child 2 runs the source's process (pid 13)",
+   "FAIL  child 2 counts on from the fork (6, then  -> )",
+   "FAIL  child 2 has the rootfs as forked",
+   "FAIL  child 2 has the volume as forked",
+   "FAIL  child 2 has its own token",
+   "FAIL  child 2's envd takes its own token",
+   "FAIL  child 2's envd refuses the source's token",
+   "FAIL  child 2 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 2",
+   "FAIL  a child's envd refuses its sibling's token",
+   "FAIL  a child's rootfs write stays out of its sibling",
+   "FAIL  a child's volume write stays out of its sibling",
+   "FAIL  each child has its own volume copy (0 new)",
+   "FAIL  four runtime containers",
+   "FAIL  two children restored",
+   "FAIL  one child reports its restore error",
+   "FAIL  the failed child's volume copy is deleted (0 new)",
+   "FAIL  three runtime containers"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:17:37+08:00",
+   "2026-12-02T17:17:55+08:00"
+  ],
+  "loads": [
+   "17:17:37 up 67 days,  8:31,  0 users,  load average: 31.89, 40.00, 40.40",
+   "17:17:55 up 67 days,  8:31,  0 users,  load average: 31.47, 39.48, 40.23"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-fork-crun-r3.txt"
+ },
+ {
+  "path": "B/default/fork-crun/r4",
+  "mode": "default",
+  "suite": "fork-crun",
+  "trial": 4,
+  "rc": 1,
+  "pass": 18,
+  "fail": [
+   "FAIL  fork into three (HTTP 201, 988 ms)",
+   "FAIL  child 0 is running",
+   "FAIL  child 0 runs the source's process (pid 13)",
+   "FAIL  child 0 counts on from the fork (6, then  -> )",
+   "FAIL  child 0 has the rootfs as forked",
+   "FAIL  child 0 has the volume as forked",
+   "FAIL  child 0 has its own token",
+   "FAIL  child 0's envd takes its own token",
+   "FAIL  child 0's envd refuses the source's token",
+   "FAIL  child 0 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 0",
+   "FAIL  child 1 is running",
+   "FAIL  child 1 runs the source's process (pid 13)",
+   "FAIL  child 1 counts on from the fork (6, then  -> )",
+   "FAIL  child 1 has the rootfs as forked",
+   "FAIL  child 1 has the volume as forked",
+   "FAIL  child 1 has its own token",
+   "FAIL  child 1's envd takes its own token",
+   "FAIL  child 1's envd refuses the source's token",
+   "FAIL  child 1 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 1",
+   "FAIL  child 2 is running",
+   "FAIL  child 2 runs the source's process (pid 13)",
+   "FAIL  child 2 counts on from the fork (6, then  -> )",
+   "FAIL  child 2 has the rootfs as forked",
+   "FAIL  child 2 has the volume as forked",
+   "FAIL  child 2 has its own token",
+   "FAIL  child 2's envd takes its own token",
+   "FAIL  child 2's envd refuses the source's token",
+   "FAIL  child 2 is reachable through the proxy with its own token",
+   "FAIL  the proxy refuses the source's token for child 2",
+   "FAIL  a child's envd refuses its sibling's token",
+   "FAIL  a child's rootfs write stays out of its sibling",
+   "FAIL  a child's volume write stays out of its sibling",
+   "FAIL  each child has its own volume copy (0 new)",
+   "FAIL  four runtime containers",
+   "FAIL  two children restored",
+   "FAIL  one child reports its restore error",
+   "FAIL  the failed child's volume copy is deleted (0 new)",
+   "FAIL  three runtime containers"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:17:56+08:00",
+   "2026-12-02T17:18:13+08:00"
+  ],
+  "loads": [
+   "17:17:56 up 67 days,  8:31,  0 users,  load average: 31.47, 39.48, 40.23",
+   "17:18:13 up 67 days,  8:31,  0 users,  load average: 26.58, 38.00, 39.73"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-fork-crun-r4.txt"
+ },
+ {
+  "path": "B/default/pause-crun/r1",
+  "mode": "default",
+  "suite": "pause-crun",
+  "trial": 1,
+  "rc": 1,
+  "pass": 49,
+  "fail": [
+   "FAIL  resume (HTTP 500, 438 ms)",
+   "FAIL  state is running",
+   "FAIL  the resume released its dump",
+   "FAIL  the same process runs on (pid 14 -> Error: 410 Gone: sandbox is not proxyable in its current state)",
+   "FAIL  it keeps counting from where it was (6, then Error: 410 Gone: sandbox is not proxyable in its current state -> Error: 410 Gone: sandbox is not proxyable in its current state)",
+   "FAIL  rootfs files are back",
+   "FAIL  volume files are back",
+   "FAIL  the volume is writable",
+   "FAIL  one runtime container",
+   "FAIL  connect resumes it (HTTP 500)",
+   "FAIL  and releases that dump too",
+   "FAIL  the same process still runs",
+   "FAIL  the second volume write is kept",
+   "FAIL  and resumes after the restart (HTTP 500, 346 ms)",
+   "FAIL  with the same process",
+   "FAIL  and resumes (HTTP 500)",
+   "FAIL  with the files from before and after the failed pause",
+   "FAIL  resume it (HTTP 500)",
+   "FAIL  fork it (HTTP 404)",
+   "FAIL  the child forks again (HTTP 404)"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:18:14+08:00",
+   "2026-12-02T17:19:16+08:00"
+  ],
+  "loads": [
+   "17:18:14 up 67 days,  8:31,  0 users,  load average: 26.58, 38.00, 39.73",
+   "17:19:16 up 67 days,  8:32,  0 users,  load average: 24.60, 35.83, 38.91"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-pause-crun-r1.txt"
+ },
+ {
+  "path": "B/default/pause-crun/r2",
+  "mode": "default",
+  "suite": "pause-crun",
+  "trial": 2,
+  "rc": 1,
+  "pass": 49,
+  "fail": [
+   "FAIL  resume (HTTP 500, 476 ms)",
+   "FAIL  state is running",
+   "FAIL  the resume released its dump",
+   "FAIL  the same process runs on (pid 13 -> Error: 410 Gone: sandbox is not proxyable in its current state)",
+   "FAIL  it keeps counting from where it was (6, then Error: 410 Gone: sandbox is not proxyable in its current state -> Error: 410 Gone: sandbox is not proxyable in its current state)",
+   "FAIL  rootfs files are back",
+   "FAIL  volume files are back",
+   "FAIL  the volume is writable",
+   "FAIL  one runtime container",
+   "FAIL  connect resumes it (HTTP 500)",
+   "FAIL  and releases that dump too",
+   "FAIL  the same process still runs",
+   "FAIL  the second volume write is kept",
+   "FAIL  and resumes after the restart (HTTP 500, 382 ms)",
+   "FAIL  with the same process",
+   "FAIL  and resumes (HTTP 500)",
+   "FAIL  with the files from before and after the failed pause",
+   "FAIL  resume it (HTTP 500)",
+   "FAIL  fork it (HTTP 404)",
+   "FAIL  the child forks again (HTTP 404)"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:19:16+08:00",
+   "2026-12-02T17:19:58+08:00"
+  ],
+  "loads": [
+   "17:19:16 up 67 days,  8:32,  0 users,  load average: 24.60, 35.83, 38.91",
+   "17:19:58 up 67 days,  8:33,  0 users,  load average: 30.01, 35.44, 38.62"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-pause-crun-r2.txt"
+ },
+ {
+  "path": "B/default/pause-crun/r3",
+  "mode": "default",
+  "suite": "pause-crun",
+  "trial": 3,
+  "rc": 1,
+  "pass": 49,
+  "fail": [
+   "FAIL  resume (HTTP 500, 457 ms)",
+   "FAIL  state is running",
+   "FAIL  the resume released its dump",
+   "FAIL  the same process runs on (pid 14 -> Error: 410 Gone: sandbox is not proxyable in its current state)",
+   "FAIL  it keeps counting from where it was (6, then Error: 410 Gone: sandbox is not proxyable in its current state -> Error: 410 Gone: sandbox is not proxyable in its current state)",
+   "FAIL  rootfs files are back",
+   "FAIL  volume files are back",
+   "FAIL  the volume is writable",
+   "FAIL  one runtime container",
+   "FAIL  connect resumes it (HTTP 500)",
+   "FAIL  and releases that dump too",
+   "FAIL  the same process still runs",
+   "FAIL  the second volume write is kept",
+   "FAIL  and resumes after the restart (HTTP 500, 380 ms)",
+   "FAIL  with the same process",
+   "FAIL  and resumes (HTTP 500)",
+   "FAIL  with the files from before and after the failed pause",
+   "FAIL  resume it (HTTP 500)",
+   "FAIL  fork it (HTTP 404)",
+   "FAIL  the child forks again (HTTP 404)"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:19:59+08:00",
+   "2026-12-02T17:20:27+08:00"
+  ],
+  "loads": [
+   "17:19:59 up 67 days,  8:33,  0 users,  load average: 30.01, 35.44, 38.62",
+   "17:20:27 up 67 days,  8:34,  0 users,  load average: 25.19, 33.81, 37.98"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-pause-crun-r3.txt"
+ },
+ {
+  "path": "B/default/pause-crun/r4",
+  "mode": "default",
+  "suite": "pause-crun",
+  "trial": 4,
+  "rc": 1,
+  "pass": 49,
+  "fail": [
+   "FAIL  resume (HTTP 500, 446 ms)",
+   "FAIL  state is running",
+   "FAIL  the resume released its dump",
+   "FAIL  the same process runs on (pid 13 -> Error: 410 Gone: sandbox is not proxyable in its current state)",
+   "FAIL  it keeps counting from where it was (6, then Error: 410 Gone: sandbox is not proxyable in its current state -> Error: 410 Gone: sandbox is not proxyable in its current state)",
+   "FAIL  rootfs files are back",
+   "FAIL  volume files are back",
+   "FAIL  the volume is writable",
+   "FAIL  one runtime container",
+   "FAIL  connect resumes it (HTTP 500)",
+   "FAIL  and releases that dump too",
+   "FAIL  the same process still runs",
+   "FAIL  the second volume write is kept",
+   "FAIL  and resumes after the restart (HTTP 500, 392 ms)",
+   "FAIL  with the same process",
+   "FAIL  and resumes (HTTP 500)",
+   "FAIL  with the files from before and after the failed pause",
+   "FAIL  resume it (HTTP 500)",
+   "FAIL  fork it (HTTP 404)",
+   "FAIL  the child forks again (HTTP 404)"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:20:27+08:00",
+   "2026-12-02T17:20:56+08:00"
+  ],
+  "loads": [
+   "17:20:27 up 67 days,  8:34,  0 users,  load average: 25.19, 33.81, 37.98",
+   "17:20:56 up 67 days,  8:34,  0 users,  load average: 56.00, 39.76, 39.79"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-pause-crun-r4.txt"
+ },
+ {
+  "path": "B/default/sharedpages-crun/r1",
+  "mode": "default",
+  "suite": "sharedpages-crun",
+  "trial": 1,
+  "rc": 1,
+  "pass": 5,
+  "fail": [
+   "FAIL  on: 8 launches succeed (0)",
+   "FAIL  on: every launch reports shared_pages=true (0)",
+   "FAIL  on: every launch verifies the whole pattern (0)",
+   "FAIL  on: a launch writes 10% of the pattern",
+   "FAIL  on: it now differs",
+   "FAIL  on: another launch is unaffected",
+   "FAIL  on: MADV_DONTNEED gives refused 22 ()"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:20:56+08:00",
+   "2026-12-02T17:21:20+08:00"
+  ],
+  "loads": [
+   "17:20:56 up 67 days,  8:34,  0 users,  load average: 56.00, 39.76, 39.79",
+   "17:21:20 up 67 days,  8:35,  0 users,  load average: 78.40, 46.41, 41.99"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-sharedpages-crun-r1.txt"
+ },
+ {
+  "path": "B/default/sharedpages-crun/r2",
+  "mode": "default",
+  "suite": "sharedpages-crun",
+  "trial": 2,
+  "rc": 1,
+  "pass": 5,
+  "fail": [
+   "FAIL  on: 8 launches succeed (0)",
+   "FAIL  on: every launch reports shared_pages=true (0)",
+   "FAIL  on: every launch verifies the whole pattern (0)",
+   "FAIL  on: a launch writes 10% of the pattern",
+   "FAIL  on: it now differs",
+   "FAIL  on: another launch is unaffected",
+   "FAIL  on: MADV_DONTNEED gives refused 22 ()"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:21:21+08:00",
+   "2026-12-02T17:21:45+08:00"
+  ],
+  "loads": [
+   "17:21:21 up 67 days,  8:35,  0 users,  load average: 78.40, 46.41, 41.99",
+   "17:21:45 up 67 days,  8:35,  0 users,  load average: 66.76, 46.03, 41.97"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-sharedpages-crun-r2.txt"
+ },
+ {
+  "path": "B/default/sharedpages-crun/r3",
+  "mode": "default",
+  "suite": "sharedpages-crun",
+  "trial": 3,
+  "rc": 1,
+  "pass": 5,
+  "fail": [
+   "FAIL  on: 8 launches succeed (0)",
+   "FAIL  on: every launch reports shared_pages=true (0)",
+   "FAIL  on: every launch verifies the whole pattern (0)",
+   "FAIL  on: a launch writes 10% of the pattern",
+   "FAIL  on: it now differs",
+   "FAIL  on: another launch is unaffected",
+   "FAIL  on: MADV_DONTNEED gives refused 22 ()"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:21:46+08:00",
+   "2026-12-02T17:22:08+08:00"
+  ],
+  "loads": [
+   "17:21:46 up 67 days,  8:35,  0 users,  load average: 66.76, 46.03, 41.97",
+   "17:22:08 up 67 days,  8:35,  0 users,  load average: 53.00, 44.28, 41.49"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-sharedpages-crun-r3.txt"
+ },
+ {
+  "path": "B/default/sharedpages-crun/r4",
+  "mode": "default",
+  "suite": "sharedpages-crun",
+  "trial": 4,
+  "rc": 1,
+  "pass": 5,
+  "fail": [
+   "FAIL  on: 8 launches succeed (0)",
+   "FAIL  on: every launch reports shared_pages=true (0)",
+   "FAIL  on: every launch verifies the whole pattern (0)",
+   "FAIL  on: a launch writes 10% of the pattern",
+   "FAIL  on: it now differs",
+   "FAIL  on: another launch is unaffected",
+   "FAIL  on: MADV_DONTNEED gives refused 22 ()"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:22:09+08:00",
+   "2026-12-02T17:22:31+08:00"
+  ],
+  "loads": [
+   "17:22:09 up 67 days,  8:35,  0 users,  load average: 53.00, 44.28, 41.49",
+   "17:22:31 up 67 days,  8:36,  0 users,  load average: 39.89, 41.88, 40.77"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-sharedpages-crun-r4.txt"
+ },
+ {
+  "path": "B/default/multinode-chain-crun/r1",
+  "mode": "default",
+  "suite": "multinode-chain-crun",
+  "trial": 1,
+  "rc": 1,
+  "pass": 23,
+  "fail": [
+   "FAIL  chain: launch L of S1 (HTTP 500)",
+   "FAIL  chain: L reads the pattern",
+   "FAIL  chain: L writes 1%",
+   "FAIL  chain: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: L writes 1% again",
+   "FAIL  chain: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: S3 stores one new layer (2)",
+   "FAIL  chain: S3 records L's hot set (none pages)",
+   "FAIL  chain: an unknown dumpLayout is refused (HTTP 404)",
+   "FAIL  chain: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node b's S3 reads L's writes",
+   "FAIL  chain: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node b's S2 reads L's writes",
+   "FAIL  chain: K writes 10%",
+   "FAIL  chain: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: S4 on node b stores one new layer (none)",
+   "FAIL  chain: pause node b's S2 launch (HTTP 404)",
+   "FAIL  chain: resume it after a restart (HTTP 404)",
+   "FAIL  chain: the resumed one reads L's writes",
+   "FAIL  chain: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  chain: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node a's S4 reads K's writes",
+   "FAIL  lazy: launch L of S1 (HTTP 500)",
+   "FAIL  lazy: L reads the pattern",
+   "FAIL  lazy: L writes 1%",
+   "FAIL  lazy: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: L writes 1% again",
+   "FAIL  lazy: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: S3 stores one new layer (2)",
+   "FAIL  lazy: S3 records L's hot set (none pages)",
+   "FAIL  lazy: an unknown dumpLayout is refused (HTTP 404)",
+   "FAIL  lazy: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node b's S3 reads L's writes",
+   "FAIL  lazy: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node b's S2 reads L's writes",
+   "FAIL  lazy: node b fetched levels lazily (0 levels whole)",
+   "FAIL  lazy: K writes 10%",
+   "FAIL  lazy: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: S4 on node b stores one new layer (none)",
+   "FAIL  lazy: pause node b's S2 launch (HTTP 404)",
+   "FAIL  lazy: resume it after a restart (HTTP 404)",
+   "FAIL  lazy: the resumed one reads L's writes",
+   "FAIL  lazy: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  lazy: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node a's S4 reads K's writes",
+   "FAIL  self-contained: launch L of S1 (HTTP 500)",
+   "FAIL  self-contained: L reads the pattern",
+   "FAIL  self-contained: L writes 1%",
+   "FAIL  self-contained: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: L writes 1% again",
+   "FAIL  self-contained: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node b's S3 reads L's writes",
+   "FAIL  self-contained: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node b's S2 reads L's writes",
+   "FAIL  self-contained: K writes 10%",
+   "FAIL  self-contained: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: pause node b's S2 launch (HTTP 404)",
+   "FAIL  self-contained: resume it after a restart (HTTP 404)",
+   "FAIL  self-contained: the resumed one reads L's writes",
+   "FAIL  self-contained: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  self-contained: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node a's S4 reads K's writes"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:22:32+08:00",
+   "2026-12-02T17:22:59+08:00"
+  ],
+  "loads": [
+   "17:22:32 up 67 days,  8:36,  0 users,  load average: 39.89, 41.88, 40.77",
+   "17:22:59 up 67 days,  8:36,  0 users,  load average: 33.95, 40.46, 40.33"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-multinode-chain-crun-r1.txt"
+ },
+ {
+  "path": "B/default/multinode-chain-crun/r2",
+  "mode": "default",
+  "suite": "multinode-chain-crun",
+  "trial": 2,
+  "rc": 1,
+  "pass": 23,
+  "fail": [
+   "FAIL  chain: launch L of S1 (HTTP 500)",
+   "FAIL  chain: L reads the pattern",
+   "FAIL  chain: L writes 1%",
+   "FAIL  chain: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: L writes 1% again",
+   "FAIL  chain: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: S3 stores one new layer (2)",
+   "FAIL  chain: S3 records L's hot set (none pages)",
+   "FAIL  chain: an unknown dumpLayout is refused (HTTP 404)",
+   "FAIL  chain: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node b's S3 reads L's writes",
+   "FAIL  chain: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node b's S2 reads L's writes",
+   "FAIL  chain: K writes 10%",
+   "FAIL  chain: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: S4 on node b stores one new layer (none)",
+   "FAIL  chain: pause node b's S2 launch (HTTP 404)",
+   "FAIL  chain: resume it after a restart (HTTP 404)",
+   "FAIL  chain: the resumed one reads L's writes",
+   "FAIL  chain: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  chain: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node a's S4 reads K's writes",
+   "FAIL  lazy: launch L of S1 (HTTP 500)",
+   "FAIL  lazy: L reads the pattern",
+   "FAIL  lazy: L writes 1%",
+   "FAIL  lazy: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: L writes 1% again",
+   "FAIL  lazy: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: S3 stores one new layer (2)",
+   "FAIL  lazy: S3 records L's hot set (none pages)",
+   "FAIL  lazy: an unknown dumpLayout is refused (HTTP 404)",
+   "FAIL  lazy: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node b's S3 reads L's writes",
+   "FAIL  lazy: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node b's S2 reads L's writes",
+   "FAIL  lazy: node b fetched levels lazily (0 levels whole)",
+   "FAIL  lazy: K writes 10%",
+   "FAIL  lazy: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: S4 on node b stores one new layer (none)",
+   "FAIL  lazy: pause node b's S2 launch (HTTP 404)",
+   "FAIL  lazy: resume it after a restart (HTTP 404)",
+   "FAIL  lazy: the resumed one reads L's writes",
+   "FAIL  lazy: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  lazy: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node a's S4 reads K's writes",
+   "FAIL  self-contained: launch L of S1 (HTTP 500)",
+   "FAIL  self-contained: L reads the pattern",
+   "FAIL  self-contained: L writes 1%",
+   "FAIL  self-contained: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: L writes 1% again",
+   "FAIL  self-contained: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node b's S3 reads L's writes",
+   "FAIL  self-contained: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node b's S2 reads L's writes",
+   "FAIL  self-contained: K writes 10%",
+   "FAIL  self-contained: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: pause node b's S2 launch (HTTP 404)",
+   "FAIL  self-contained: resume it after a restart (HTTP 404)",
+   "FAIL  self-contained: the resumed one reads L's writes",
+   "FAIL  self-contained: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  self-contained: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node a's S4 reads K's writes"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:23:00+08:00",
+   "2026-12-02T17:23:42+08:00"
+  ],
+  "loads": [
+   "17:23:00 up 67 days,  8:36,  0 users,  load average: 32.19, 39.98, 40.18",
+   "17:23:42 up 67 days,  8:37,  0 users,  load average: 21.84, 36.34, 38.94"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-multinode-chain-crun-r2.txt"
+ },
+ {
+  "path": "B/default/multinode-chain-crun/r3",
+  "mode": "default",
+  "suite": "multinode-chain-crun",
+  "trial": 3,
+  "rc": 1,
+  "pass": 23,
+  "fail": [
+   "FAIL  chain: launch L of S1 (HTTP 500)",
+   "FAIL  chain: L reads the pattern",
+   "FAIL  chain: L writes 1%",
+   "FAIL  chain: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: L writes 1% again",
+   "FAIL  chain: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: S3 stores one new layer (2)",
+   "FAIL  chain: S3 records L's hot set (none pages)",
+   "FAIL  chain: an unknown dumpLayout is refused (HTTP 404)",
+   "FAIL  chain: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node b's S3 reads L's writes",
+   "FAIL  chain: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node b's S2 reads L's writes",
+   "FAIL  chain: K writes 10%",
+   "FAIL  chain: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: S4 on node b stores one new layer (none)",
+   "FAIL  chain: pause node b's S2 launch (HTTP 404)",
+   "FAIL  chain: resume it after a restart (HTTP 404)",
+   "FAIL  chain: the resumed one reads L's writes",
+   "FAIL  chain: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  chain: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node a's S4 reads K's writes",
+   "FAIL  lazy: launch L of S1 (HTTP 500)",
+   "FAIL  lazy: L reads the pattern",
+   "FAIL  lazy: L writes 1%",
+   "FAIL  lazy: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: L writes 1% again",
+   "FAIL  lazy: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: S3 stores one new layer (2)",
+   "FAIL  lazy: S3 records L's hot set (none pages)",
+   "FAIL  lazy: an unknown dumpLayout is refused (HTTP 404)",
+   "FAIL  lazy: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node b's S3 reads L's writes",
+   "FAIL  lazy: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node b's S2 reads L's writes",
+   "FAIL  lazy: node b fetched levels lazily (0 levels whole)",
+   "FAIL  lazy: K writes 10%",
+   "FAIL  lazy: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: S4 on node b stores one new layer (none)",
+   "FAIL  lazy: pause node b's S2 launch (HTTP 404)",
+   "FAIL  lazy: resume it after a restart (HTTP 404)",
+   "FAIL  lazy: the resumed one reads L's writes",
+   "FAIL  lazy: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  lazy: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node a's S4 reads K's writes",
+   "FAIL  self-contained: launch L of S1 (HTTP 500)",
+   "FAIL  self-contained: L reads the pattern",
+   "FAIL  self-contained: L writes 1%",
+   "FAIL  self-contained: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: L writes 1% again",
+   "FAIL  self-contained: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node b's S3 reads L's writes",
+   "FAIL  self-contained: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node b's S2 reads L's writes",
+   "FAIL  self-contained: K writes 10%",
+   "FAIL  self-contained: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: pause node b's S2 launch (HTTP 404)",
+   "FAIL  self-contained: resume it after a restart (HTTP 404)",
+   "FAIL  self-contained: the resumed one reads L's writes",
+   "FAIL  self-contained: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  self-contained: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node a's S4 reads K's writes"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:23:43+08:00",
+   "2026-12-02T17:24:22+08:00"
+  ],
+  "loads": [
+   "17:23:43 up 67 days,  8:37,  0 users,  load average: 21.84, 36.34, 38.94",
+   "17:24:22 up 67 days,  8:38,  0 users,  load average: 20.79, 34.28, 38.14"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-multinode-chain-crun-r3.txt"
+ },
+ {
+  "path": "B/default/multinode-chain-crun/r4",
+  "mode": "default",
+  "suite": "multinode-chain-crun",
+  "trial": 4,
+  "rc": 1,
+  "pass": 23,
+  "fail": [
+   "FAIL  chain: launch L of S1 (HTTP 500)",
+   "FAIL  chain: L reads the pattern",
+   "FAIL  chain: L writes 1%",
+   "FAIL  chain: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: L writes 1% again",
+   "FAIL  chain: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: S3 stores one new layer (2)",
+   "FAIL  chain: S3 records L's hot set (none pages)",
+   "FAIL  chain: an unknown dumpLayout is refused (HTTP 404)",
+   "FAIL  chain: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node b's S3 reads L's writes",
+   "FAIL  chain: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node b's S2 reads L's writes",
+   "FAIL  chain: K writes 10%",
+   "FAIL  chain: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  chain: S4 on node b stores one new layer (none)",
+   "FAIL  chain: pause node b's S2 launch (HTTP 404)",
+   "FAIL  chain: resume it after a restart (HTTP 404)",
+   "FAIL  chain: the resumed one reads L's writes",
+   "FAIL  chain: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  chain: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  chain: node a's S4 reads K's writes",
+   "FAIL  lazy: launch L of S1 (HTTP 500)",
+   "FAIL  lazy: L reads the pattern",
+   "FAIL  lazy: L writes 1%",
+   "FAIL  lazy: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: L writes 1% again",
+   "FAIL  lazy: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: S3 stores one new layer (2)",
+   "FAIL  lazy: S3 records L's hot set (none pages)",
+   "FAIL  lazy: an unknown dumpLayout is refused (HTTP 404)",
+   "FAIL  lazy: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node b's S3 reads L's writes",
+   "FAIL  lazy: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node b's S2 reads L's writes",
+   "FAIL  lazy: node b fetched levels lazily (0 levels whole)",
+   "FAIL  lazy: K writes 10%",
+   "FAIL  lazy: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  lazy: S4 on node b stores one new layer (none)",
+   "FAIL  lazy: pause node b's S2 launch (HTTP 404)",
+   "FAIL  lazy: resume it after a restart (HTTP 404)",
+   "FAIL  lazy: the resumed one reads L's writes",
+   "FAIL  lazy: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  lazy: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  lazy: node a's S4 reads K's writes",
+   "FAIL  self-contained: launch L of S1 (HTTP 500)",
+   "FAIL  self-contained: L reads the pattern",
+   "FAIL  self-contained: L writes 1%",
+   "FAIL  self-contained: snapshot S2 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: L writes 1% again",
+   "FAIL  self-contained: snapshot S3 on node a (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: node b launches S3 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node b's S3 reads L's writes",
+   "FAIL  self-contained: node b launches S2 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node b's S2 reads L's writes",
+   "FAIL  self-contained: K writes 10%",
+   "FAIL  self-contained: snapshot S4 on node b (HTTP 404, repository +0 MiB)",
+   "FAIL  self-contained: pause node b's S2 launch (HTTP 404)",
+   "FAIL  self-contained: resume it after a restart (HTTP 404)",
+   "FAIL  self-contained: the resumed one reads L's writes",
+   "FAIL  self-contained: MADV_DONTNEED on node b's mapped memory is refused (HTTP 404:)",
+   "FAIL  self-contained: node a launches S4 (HTTP 500, unpacked 0 MiB, fetched 0 MiB by ready)",
+   "FAIL  self-contained: node a's S4 reads K's writes"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:24:23+08:00",
+   "2026-12-02T17:25:08+08:00"
+  ],
+  "loads": [
+   "17:24:23 up 67 days,  8:38,  0 users,  load average: 20.79, 34.28, 38.14",
+   "17:25:08 up 67 days,  8:38,  0 users,  load average: 35.15, 35.18, 38.21"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-multinode-chain-crun-r4.txt"
+ },
+ {
+  "path": "B/default/criu/r1",
+  "mode": "default",
+  "suite": "criu",
+  "trial": 1,
+  "rc": 1,
+  "pass": 1,
+  "fail": [
+   "FAIL  tree/plain: restore ((00.072573)     26: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  rwx/plain: restore ((00.047919)    484: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  adjacent/plain: restore ((00.054295)    937: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  holes/plain: restore ((00.049391)   1390: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  tree/predump: restore ((00.049577)   1843: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  rwx/predump: restore ((00.045963)   2314: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  adjacent/predump: restore ((00.038851)   2780: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  holes/predump: restore ((00.044368)   3246: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  chain: restore 0 ((00.051767)      1: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  gaps: restore 0 ((00.058794)      1: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  only 11 of 20 checks reported"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:25:09+08:00",
+   "2026-12-02T17:26:42+08:00"
+  ],
+  "loads": [
+   "17:25:09 up 67 days,  8:38,  0 users,  load average: 43.38, 36.89, 38.74",
+   "17:26:42 up 67 days,  8:40,  0 users,  load average: 16.70, 29.72, 36.03"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-criu-r1.txt"
+ },
+ {
+  "path": "B/default/criu/r2",
+  "mode": "default",
+  "suite": "criu",
+  "trial": 2,
+  "rc": 1,
+  "pass": 1,
+  "fail": [
+   "FAIL  tree/plain: restore ((00.056157)     26: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  rwx/plain: restore ((00.050400)    484: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  adjacent/plain: restore ((00.051691)    937: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  holes/plain: restore ((00.041847)   1390: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  tree/predump: restore ((00.050761)   1843: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  rwx/predump: restore ((00.050849)   2314: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  adjacent/predump: restore ((00.051099)   2780: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  holes/predump: restore ((00.049897)   3246: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  chain: restore 0 ((00.052190)      1: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  gaps: restore 0 ((00.051463)      1: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  only 11 of 20 checks reported"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:26:42+08:00",
+   "2026-12-02T17:28:14+08:00"
+  ],
+  "loads": [
+   "17:26:42 up 67 days,  8:40,  0 users,  load average: 16.70, 29.72, 36.03",
+   "17:28:14 up 67 days,  8:41,  0 users,  load average: 21.17, 26.94, 34.40"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-criu-r2.txt"
+ },
+ {
+  "path": "B/default/criu/r3",
+  "mode": "default",
+  "suite": "criu",
+  "trial": 3,
+  "rc": 1,
+  "pass": 1,
+  "fail": [
+   "FAIL  tree/plain: restore ((00.059243)     26: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  rwx/plain: restore ((00.054351)    484: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  adjacent/plain: restore ((00.052440)    937: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  holes/plain: restore ((00.050957)   1390: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  tree/predump: restore ((00.050008)   1843: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  rwx/predump: restore ((00.053344)   2314: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  adjacent/predump: restore ((00.055997)   2780: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  holes/predump: restore ((00.054106)   3246: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  chain: restore 0 ((00.040066)      1: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  gaps: restore 0 ((00.056221)      1: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  only 11 of 20 checks reported"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:28:14+08:00",
+   "2026-12-02T17:29:46+08:00"
+  ],
+  "loads": [
+   "17:28:14 up 67 days,  8:41,  0 users,  load average: 21.17, 26.94, 34.40",
+   "17:29:46 up 67 days,  8:43,  0 users,  load average: 11.64, 22.19, 31.98"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-criu-r3.txt"
+ },
+ {
+  "path": "B/default/criu/r4",
+  "mode": "default",
+  "suite": "criu",
+  "trial": 4,
+  "rc": 1,
+  "pass": 1,
+  "fail": [
+   "FAIL  tree/plain: restore ((00.050412)     26: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  rwx/plain: restore ((00.058317)    484: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  adjacent/plain: restore ((00.055121)    937: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  holes/plain: restore ((00.054580)   1390: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  tree/predump: restore ((00.068414)   1843: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  rwx/predump: restore ((00.056312)   2314: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  adjacent/predump: restore ((00.047218)   2784: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  holes/predump: restore ((00.057046)   3250: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  chain: restore 0 ((00.047635)      1: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  gaps: restore 0 ((00.042076)      1: Error (criu/timens.c:101): Unable to set a monotonic clock offset: Operation not permitted)",
+   "FAIL  only 11 of 20 checks reported"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:29:46+08:00",
+   "2026-12-02T17:31:18+08:00"
+  ],
+  "loads": [
+   "17:29:46 up 67 days,  8:43,  0 users,  load average: 11.64, 22.19, 31.98",
+   "17:31:18 up 67 days,  8:45,  0 users,  load average: 37.22, 27.74, 33.01"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-criu-r4.txt"
+ },
+ {
+  "path": "B/default/consistency/r1",
+  "mode": "default",
+  "suite": "consistency",
+  "trial": 1,
+  "rc": 1,
+  "pass": 12,
+  "fail": [
+   "FAIL  container round 1: fork (HTTP 201, 0 children)",
+   "FAIL  container round 2: fork (HTTP 201, 0 children)",
+   "FAIL  container round 3: fork (HTTP 201, 0 children)",
+   "FAIL  container round 4: fork (HTTP 201, 0 children)",
+   "FAIL  container round 5: fork (HTTP 201, 0 children)",
+   "FAIL  container: no child of 0 has a gap (0 found)"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:31:18+08:00",
+   "2026-12-02T17:32:08+08:00"
+  ],
+  "loads": [
+   "17:31:18 up 67 days,  8:45,  0 users,  load average: 37.22, 27.74, 33.01",
+   "17:32:08 up 67 days,  8:45,  0 users,  load average: 23.70, 25.47, 31.95"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-consistency-r1.txt"
+ },
+ {
+  "path": "B/default/consistency/r2",
+  "mode": "default",
+  "suite": "consistency",
+  "trial": 2,
+  "rc": 1,
+  "pass": 12,
+  "fail": [
+   "FAIL  container round 1: fork (HTTP 201, 0 children)",
+   "FAIL  container round 2: fork (HTTP 201, 0 children)",
+   "FAIL  container round 3: fork (HTTP 201, 0 children)",
+   "FAIL  container round 4: fork (HTTP 201, 0 children)",
+   "FAIL  container round 5: fork (HTTP 201, 0 children)",
+   "FAIL  container: no child of 0 has a gap (0 found)"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:32:09+08:00",
+   "2026-12-02T17:32:58+08:00"
+  ],
+  "loads": [
+   "17:32:09 up 67 days,  8:45,  0 users,  load average: 23.70, 25.47, 31.95",
+   "17:32:58 up 67 days,  8:46,  0 users,  load average: 60.64, 34.89, 34.79"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-consistency-r2.txt"
+ },
+ {
+  "path": "B/default/consistency/r3",
+  "mode": "default",
+  "suite": "consistency",
+  "trial": 3,
+  "rc": 1,
+  "pass": 12,
+  "fail": [
+   "FAIL  container round 1: fork (HTTP 201, 0 children)",
+   "FAIL  container round 2: fork (HTTP 201, 0 children)",
+   "FAIL  container round 3: fork (HTTP 201, 0 children)",
+   "FAIL  container round 4: fork (HTTP 201, 0 children)",
+   "FAIL  container round 5: fork (HTTP 201, 0 children)",
+   "FAIL  container: no child of 0 has a gap (0 found)"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:32:58+08:00",
+   "2026-12-02T17:33:37+08:00"
+  ],
+  "loads": [
+   "17:32:58 up 67 days,  8:46,  0 users,  load average: 60.64, 34.89, 34.79",
+   "17:33:37 up 67 days,  8:47,  0 users,  load average: 36.61, 31.94, 33.80"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-consistency-r3.txt"
+ },
+ {
+  "path": "B/default/consistency/r4",
+  "mode": "default",
+  "suite": "consistency",
+  "trial": 4,
+  "rc": 1,
+  "pass": 12,
+  "fail": [
+   "FAIL  container round 1: fork (HTTP 201, 0 children)",
+   "FAIL  container round 2: fork (HTTP 201, 0 children)",
+   "FAIL  container round 3: fork (HTTP 201, 0 children)",
+   "FAIL  container round 4: fork (HTTP 201, 0 children)",
+   "FAIL  container round 5: fork (HTTP 201, 0 children)",
+   "FAIL  container: no child of 0 has a gap (0 found)"
+  ],
+  "skip": [],
+  "times": [
+   "2026-12-02T17:33:38+08:00",
+   "2026-12-02T17:34:16+08:00"
+  ],
+  "loads": [
+   "17:33:38 up 67 days,  8:47,  0 users,  load average: 36.61, 31.94, 33.80",
+   "17:34:16 up 67 days,  8:47,  0 users,  load average: 64.45, 38.74, 35.95"
+  ],
+  "baselines": [
+   "outside before: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0",
+   "outside after: mounts=0 runc=[] crun=[] servers=[] ublk=[] fuse=0 iptables=0"
+  ],
+  "excerpt": "H/default-consistency-r4.txt"
+ }
+]

@@ -90,6 +90,11 @@ static void run(char *cmd) {
         long bad = 0;
         for (size_t p = 0; p < pages; p++) bad += !page_ok(p);
         if (bad) answer(seq, "bad %ld", bad); else answer(seq, "ok %zu", pages);
+    } else if (!strcmp(op, "fingerprint")) {
+        uint64_t digest = 0;
+        for (size_t p = 0; p < pages; p++)
+            digest = hash(digest ^ mem[p * WORDS] ^ hash(p));
+        answer(seq, "fingerprint %016llx", (unsigned long long)digest);
     } else if (!strcmp(op, "touch")) {
         volatile uint64_t s = 0;
         for (size_t p = 0; p < pages; p++) s += mem[p * WORDS];

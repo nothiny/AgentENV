@@ -91,7 +91,8 @@ def main(argv=None):
 
             def sample():
                 heavy_every[0] += 1
-                return probe.node_sample(server, heavy=heavy_every[0] % 12 == 0)
+                heavy = args.exp == "E14" or heavy_every[0] % 12 == 0
+                return probe.node_sample(server, heavy=heavy)
 
             sampler = Sampler(rec, sample, args.sample_period)
             sampler.start()

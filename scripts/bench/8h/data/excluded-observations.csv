@@ -1,0 +1,35 @@
+workload,profile,round,metric,reason,rows
+C10-current-two,CT-share-u,r1,pre_dump_ms,negative-duration,24
+C10-current-two,CT-share-u,r2,pre_dump_ms,negative-duration,24
+C10-current-two,CT-share-u,r3,pre_dump_ms,negative-duration,24
+C10-old-two,CT-share-u,r1,pre_dump_ms,negative-duration,23
+C10-old-two,CT-share-u,r2,pre_dump_ms,negative-duration,23
+C10-old-two,CT-share-u,r3,pre_dump_ms,negative-duration,23
+E11,CT-runc-u,r1,round_wall_s,raw ok=false,1
+E11,CT-share-u,r1,round_wall_s,raw ok=false,1
+E11,FC,r1,round_wall_s,raw ok=false,1
+E13,CT-runc-u,r1,round_wall_s,raw ok=false,1
+E13,CT-share-u,r1,round_wall_s,raw ok=false,1
+E13,FC,r1,round_wall_s,raw ok=false,1
+E4,CT-share-u,r1,fork_pre_dump_ms,negative-duration,3
+E4,CT-share-u,r2,fork_pre_dump_ms,negative-duration,3
+E4,CT-share-u,r3,fork_pre_dump_ms,negative-duration,3
+E4,FC,r1,anon_mib,zero-PSS,21
+E4,FC,r1,private_mib,zero-PSS,21
+E4,FC,r1,pss_mib,zero-PSS,21
+E4,FC,r1,rss_mib,zero-PSS,21
+E4,FC,r2,anon_mib,zero-PSS,21
+E4,FC,r2,private_mib,zero-PSS,21
+E4,FC,r2,pss_mib,zero-PSS,21
+E4,FC,r2,rss_mib,zero-PSS,21
+E4,FC,r3,anon_mib,zero-PSS,21
+E4,FC,r3,private_mib,zero-PSS,21
+E4,FC,r3,pss_mib,zero-PSS,21
+E4,FC,r3,rss_mib,zero-PSS,21
+E5-fc,FC,r1,pause_dump_mib,CRIU page images apply only to container profiles,50
+E6,CT-share-u,r1,pre_dump_ms,negative-duration,60
+E6,CT-share-u,r2,pre_dump_ms,negative-duration,60
+E6,CT-share-u,r3,pre_dump_ms,negative-duration,60
+E6,FC,r1,dump_top_mib,CRIU page images apply only to container profiles,20
+E6,FC,r2,dump_top_mib,CRIU page images apply only to container profiles,20
+E6,FC,r3,dump_top_mib,CRIU page images apply only to container profiles,20

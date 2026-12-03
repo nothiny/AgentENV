@@ -1,0 +1,16 @@
+raw,size,delay,build,trace,criu,depth,s1_repo_mib,fetched_mib,before_ready_s,pct,budget_ok,rc
+F/lazy,256,20,debug,True,new,4,414,57,7.283414,13.768115942028986,True,0
+F/lazy-small,64,20,debug,True,new,4,221,62,6.356071,28.054298642533936,False,1
+F/lazy-old,256,20,debug,False,old,4,414,59,1.002396,14.251207729468598,True,0
+X/lazy-b1-d0,256,20,release,False,new,0,414,57,1.012417,13.768115942028986,True,0
+X/lazy-b1-d4,256,20,release,False,new,4,414,55,0.903302,13.285024154589372,True,0
+X/lazy-b2-d0,256,20,release,False,new,0,414,56,0.914445,13.526570048309178,True,0
+X/lazy-b2-d4,256,20,release,False,new,4,414,56,0.92118,13.526570048309178,True,0
+X/lazy-b3-d0,256,20,release,False,new,0,414,54,0.885887,13.043478260869565,True,0
+X/lazy-b3-d4,256,20,release,False,new,4,414,56,0.919513,13.526570048309178,True,0
+X/lazy-b4-d0,256,20,release,False,new,0,414,59,0.934765,14.251207729468598,True,0
+X/lazy-b4-d4,256,20,release,False,new,4,414,56,0.897824,13.526570048309178,True,0
+X/small-lazy-b1-d4,64,20,release,False,new,4,221,44,0.772956,19.90950226244344,True,0
+X/small-lazy-b2-d4,64,20,release,False,new,4,221,44,0.782081,19.90950226244344,True,0
+X/small-lazy-b3-d4,64,20,release,False,new,4,221,44,0.785703,19.90950226244344,True,0
+X/small-lazy-b4-d4,64,20,release,False,new,4,221,43,0.758371,19.457013574660632,True,0

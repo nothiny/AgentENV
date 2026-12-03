@@ -14,7 +14,8 @@
 #     full read, after writing 10%, after writing everything;
 #   - launch latency;
 #   - MADV_DONTNEED: zero on a copy; refused with EINVAL on a shared
-#     mapping (container.shared_pages_discard = "fail");
+#     mapping (container.shared_pages_discard = "fail"), also when the
+#     call starts on a page before it;
 #   - with shared pages on, branching from a launch L that wrote 10%:
 #       pause L (the dump holds about what L wrote), resume it (shared);
 #       write 1% more and pause again (the dump holds about that 1%), and
@@ -218,6 +219,8 @@ run_mode() { # on|off
     n=$(ask "${KIDS[1]}" "$mode-dontneed" ALRM | cut -d' ' -f2-3)
     check "$mode: MADV_DONTNEED gives $expect ($n)" test "$n" = "$expect"
     [ "$n" = "$expect" ] || in_box "${KIDS[1]}" "cat /proc/\$(awk '/^src ready/{print \$3; exit}' /root/pat/log)/maps" > "$WORK/../dontneed-maps-$mode.txt"
+    n=$(ask "${KIDS[1]}" "$mode-straddle" URG | cut -d' ' -f2-3)
+    check "$mode: MADV_DONTNEED starting before the pattern gives $expect ($n)" test "$n" = "$expect"
 }
 
 ARTIFACTS=$AENV_HOME_PATH/persisted-sandboxes/artifacts

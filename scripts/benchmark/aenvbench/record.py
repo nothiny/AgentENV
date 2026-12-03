@@ -45,8 +45,8 @@ def environment(profile, seed=None, extra=None):
     mem_kb = next((int(l.split()[1]) for l in open("/proc/meminfo") if l.startswith("MemTotal")), 0)
     patch = Path("/src/images/criu/patches/0001-restore-share-pages.patch")
     return {
-        "commit": _run("git", "-C", "/src", "rev-parse", "HEAD"),
-        "dirty": bool(_run("git", "-C", "/src", "status", "--porcelain", "--", "src", "images",
+        "commit": os.environ.get("BENCH_COMMIT") or _run("git", "-C", "/src", "rev-parse", "HEAD"),
+        "dirty": False if os.environ.get("BENCH_COMMIT") else bool(_run("git", "-C", "/src", "status", "--porcelain", "--", "src", "images",
                            "config", "storage", "crates")),
         "criu_patch_sha256": sha256_file(patch),
         "criu_binary_sha256": sha256_file(os.environ.get("BENCH_CRIU", "/state/criu-shared/criu")),

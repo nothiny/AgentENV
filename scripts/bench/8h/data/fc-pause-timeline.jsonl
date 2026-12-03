@@ -1,0 +1,39 @@
+{"utc": "2026-12-02T10:42:43.506185Z", "event": "linked tools drive into Firecracker work directory", "sandbox_id": "01a23659-7ab1-70f0-8be7-c3ad9866c61f"}
+{"utc": "2026-12-02T10:43:26.630696Z", "event": "forking sandboxes", "source_sandbox_id": "01a23659-7ab1-70f0-8be7-c3ad9866c61f", "count": 2}
+{"utc": "2026-12-02T10:43:26.631051Z", "event": "pausing sandbox", "source_sandbox_id": "01a23659-7ab1-70f0-8be7-c3ad9866c61f"}
+{"utc": "2026-12-02T10:43:26.797246Z", "event": "persistent snapshot created", "source_sandbox_id": "01a23659-7ab1-70f0-8be7-c3ad9866c61f", "mem_image_config_path": "/state/home/firecracker-work/managed-snapshots/01a23659-7ab1-70f0-8be7-c3ad9866c61f/01a2365a-2327-7002-a8ad-530ba5bfdc8b/mem_image.json"}
+{"utc": "2026-12-02T10:43:26.798309Z", "event": "linked tools drive into Firecracker work directory", "sandbox_id": "01a2365a-2326-7b93-a501-f9bcb291d61e", "source_sandbox_id": "01a23659-7ab1-70f0-8be7-c3ad9866c61f"}
+{"utc": "2026-12-02T10:43:26.798446Z", "event": "linked tools drive into Firecracker work directory", "sandbox_id": "01a2365a-2326-7b93-a501-f9deaac5ce9d", "source_sandbox_id": "01a23659-7ab1-70f0-8be7-c3ad9866c61f"}
+{"utc": "2026-12-02T10:43:30.194713Z", "event": "pausing sandbox", "sandbox_id": "01a23659-7ab1-70f0-8be7-c3ad9866c61f"}
+{"utc": "2026-12-02T10:43:30.195414Z", "event": "pausing sandbox", "sandbox_id": "01a23659-7ab1-70f0-8be7-c3ad9866c61f"}
+{"utc": "2026-12-02T10:43:30.354437Z", "event": "persistent snapshot created", "sandbox_id": "01a23659-7ab1-70f0-8be7-c3ad9866c61f", "mem_image_config_path": "/state/home/persisted-sandboxes/artifacts/01a23659-7ab1-70f0-8be7-c3ad9866c61f/01a2365a-3113-7f51-98b1-e3578610d1af/mem_image.json"}
+{"utc": "2026-12-02T10:43:30.459427Z", "event": "sandbox paused", "sandbox_id": "01a23659-7ab1-70f0-8be7-c3ad9866c61f"}
+{"utc": "2026-12-02T10:43:30.461279Z", "event": "resuming sandbox", "sandbox_id": "01a23659-7ab1-70f0-8be7-c3ad9866c61f"}
+{"utc": "2026-12-02T10:43:30.464306Z", "event": "linked tools drive into Firecracker work directory", "sandbox_id": "01a23659-7ab1-70f0-8be7-c3ad9866c61f"}
+{"utc": "2026-12-02T10:43:34.875892Z", "event": "forking sandboxes", "source_sandbox_id": "01a23659-7ab1-70f0-8be7-c3ad9866c61f", "count": 2}
+{"utc": "2026-12-02T10:43:34.876215Z", "event": "pausing sandbox", "source_sandbox_id": "01a23659-7ab1-70f0-8be7-c3ad9866c61f"}
+{"utc": "2026-12-02T10:43:34.927512Z", "event": "persistent snapshot created", "source_sandbox_id": "01a23659-7ab1-70f0-8be7-c3ad9866c61f", "mem_image_config_path": "/state/home/firecracker-work/managed-snapshots/01a23659-7ab1-70f0-8be7-c3ad9866c61f/01a2365a-435c-74d3-8d38-5ccadee8cb43/mem_image.json"}
+{"utc": "2026-12-02T10:43:34.928417Z", "event": "linked tools drive into Firecracker work directory", "sandbox_id": "01a2365a-435b-7c20-85a6-b27ce6dc51da", "source_sandbox_id": "01a23659-7ab1-70f0-8be7-c3ad9866c61f"}
+{"utc": "2026-12-02T10:43:34.928548Z", "event": "linked tools drive into Firecracker work directory", "sandbox_id": "01a2365a-435b-7c20-85a6-b29de6fa1a8d", "source_sandbox_id": "01a23659-7ab1-70f0-8be7-c3ad9866c61f"}
+{"utc": "2026-12-02T10:43:37.235785Z", "event": "pausing sandbox", "sandbox_id": "01a23659-7ab1-70f0-8be7-c3ad9866c61f"}
+{"utc": "2026-12-02T10:43:37.236371Z", "event": "pausing sandbox", "sandbox_id": "01a23659-7ab1-70f0-8be7-c3ad9866c61f"}
+{"utc": "2026-12-02T10:43:37.290899Z", "event": "persistent snapshot created", "sandbox_id": "01a23659-7ab1-70f0-8be7-c3ad9866c61f", "mem_image_config_path": "/state/home/persisted-sandboxes/artifacts/01a23659-7ab1-70f0-8be7-c3ad9866c61f/01a2365a-4c94-7052-b351-978b4a8c27b9/mem_image.json"}
+{"utc": "2026-12-02T10:43:37.464197Z", "event": "sandbox paused", "sandbox_id": "01a23659-7ab1-70f0-8be7-c3ad9866c61f"}
+{"utc": "2026-12-02T10:43:37.466973Z", "event": "resuming sandbox", "sandbox_id": "01a23659-7ab1-70f0-8be7-c3ad9866c61f"}
+{"utc": "2026-12-02T10:43:37.469888Z", "event": "linked tools drive into Firecracker work directory", "sandbox_id": "01a23659-7ab1-70f0-8be7-c3ad9866c61f"}
+{"utc": "2026-12-02T10:43:45.057238Z", "event": "capturing sandbox snapshot", "sandbox_id": "01a23659-7ab1-70f0-8be7-c3ad9866c61f"}
+{"utc": "2026-12-02T10:43:45.057579Z", "event": "pausing sandbox", "sandbox_id": "01a23659-7ab1-70f0-8be7-c3ad9866c61f"}
+{"utc": "2026-12-02T10:43:45.248422Z", "event": "persistent snapshot created", "sandbox_id": "01a23659-7ab1-70f0-8be7-c3ad9866c61f", "mem_image_config_path": "/state/home/firecracker-work/managed-snapshots/01a23659-7ab1-70f0-8be7-c3ad9866c61f/01a2365a-6b21-7ca2-9e17-f47e858aacb6/mem_image.json"}
+{"utc": "2026-12-02T10:43:45.249227Z", "event": "snapshot captured", "sandbox_id": "01a23659-7ab1-70f0-8be7-c3ad9866c61f"}
+{"utc": "2026-12-02T10:43:47.442832Z", "event": "pausing sandbox", "sandbox_id": "01a2365a-435b-7c20-85a6-b29de6fa1a8d"}
+{"utc": "2026-12-02T10:43:47.443851Z", "event": "pausing sandbox", "sandbox_id": "01a2365a-435b-7c20-85a6-b29de6fa1a8d"}
+{"utc": "2026-12-02T10:43:47.501676Z", "event": "failed to pause sandbox", "sandbox_id": "01a2365a-435b-7c20-85a6-b29de6fa1a8d", "error": "Recoverable(load memory snapshot image config /state/home/firecracker-work/managed-snapshots/01a23659-7ab1-70f0-8be7-c3ad9866c61f/01a2365a-435c-74d3-8d38-5ccadee8cb43/mem_image.json\n\nCaused by:\n    0: reading image config file\n    1: No such file or directory (os error 2))"}
+{"utc": "2026-12-02T10:43:47.798835Z", "event": "deleting sandbox", "sandbox_id": "01a23659-7ab1-70f0-8be7-c3ad9866c61f"}
+{"utc": "2026-12-02T10:43:47.994369Z", "event": "sandbox deleted", "sandbox_id": "01a23659-7ab1-70f0-8be7-c3ad9866c61f"}
+{"utc": "2026-12-02T10:43:49.000425Z", "event": "pausing sandbox", "sandbox_id": "01a2365a-435b-7c20-85a6-b27ce6dc51da"}
+{"utc": "2026-12-02T10:43:49.001290Z", "event": "pausing sandbox", "sandbox_id": "01a2365a-435b-7c20-85a6-b27ce6dc51da"}
+{"utc": "2026-12-02T10:43:49.107904Z", "event": "failed to pause sandbox", "sandbox_id": "01a2365a-435b-7c20-85a6-b27ce6dc51da", "error": "Recoverable(load memory snapshot image config /state/home/firecracker-work/managed-snapshots/01a23659-7ab1-70f0-8be7-c3ad9866c61f/01a2365a-435c-74d3-8d38-5ccadee8cb43/mem_image.json\n\nCaused by:\n    0: reading image config file\n    1: No such file or directory (os error 2))"}
+{"utc": "2026-12-02T10:43:50.402190Z", "event": "deleting sandbox", "sandbox_id": "01a2365a-435b-7c20-85a6-b27ce6dc51da"}
+{"utc": "2026-12-02T10:43:50.692121Z", "event": "sandbox deleted", "sandbox_id": "01a2365a-435b-7c20-85a6-b27ce6dc51da"}
+{"utc": "2026-12-02T10:43:51.099570Z", "event": "deleting sandbox", "sandbox_id": "01a2365a-435b-7c20-85a6-b29de6fa1a8d"}
+{"utc": "2026-12-02T10:43:51.304532Z", "event": "sandbox deleted", "sandbox_id": "01a2365a-435b-7c20-85a6-b29de6fa1a8d"}

@@ -56,6 +56,10 @@ def key(row):
     return row["exp"], row["config"], row["metric"], params
 
 
+def without_runtime(params):
+    return tuple(p for p in params if p[0] != "runtime")
+
+
 def bootstrap_ratio(a, b, iterations=1000, seed=7):
     rng = random.Random(seed)
     ratios = []
@@ -102,7 +106,12 @@ def main():
                     "n", "n_baseline"])
         for k, v in sorted(groups.items(), key=lambda kv: str(kv[0])):
             exp, config, metric, params = k
-            base = groups.get((exp, args.baseline, metric, params))
+            # The runtime names a profile's own runtime (firecracker, runc):
+            # match the baseline on the workload's parameters only.
+            base = groups.get((exp, args.baseline, metric, params)) or next(
+                (v2 for (e2, c2, m2, p2), v2 in groups.items()
+                 if (e2, c2, m2) == (exp, args.baseline, metric)
+                 and without_runtime(p2) == without_runtime(params)), None)
             if config == args.baseline or not base:
                 continue
             mb = statistics.median(base)
