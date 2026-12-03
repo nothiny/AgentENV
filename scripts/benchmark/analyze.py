@@ -22,7 +22,7 @@ from pathlib import Path
 
 PARAMS = ("n", "G", "concurrency", "permille", "kind", "state", "mode", "where", "stride",
           "level", "image", "task", "budget_mib", "write_permille", "op", "cache", "runtime",
-          "lang", "phase", "cycle")
+          "lang", "phase", "cycle", "mode", "K", "park_tau", "think_scale", "start")
 SKIP_PARAMS = {"task"}  # summarized across tasks
 
 
