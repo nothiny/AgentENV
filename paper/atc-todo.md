@@ -41,9 +41,11 @@
   - 不带标志的 userfaultfd 返回 EPERM，只有 user-mode-only 能用，而 CRIU lazy-pages 不能用 user-mode-only
   - [-] 新机器把 sysctl 设为 1 的那项：不做，论文里定性论证
   - 结果：[results/V5-uffd.md](results/V5-uffd.md)
-- [ ] **V6 真实 trace 中的空闲比例**（拿到 trace 后做）
+- [~] **V6 真实 trace 中的空闲比例**（先验已测；自采 trace 后定稿）
   - 判定：空闲比例低于约 50%，就把 Exp-1 里的停放部分降级
-  - 结果：[results/V6-idle.md](results/V6-idle.md)
+  - [x] 先验：公开 R2E-Gym 样本 39 条（DeepSWE-32B、GLM-4.7、Qwen3-Coder-480B），空闲比例都在 0.95 以上
+  - [ ] 自采 trace 重算
+  - 结果：[results/V6-idle.md](results/V6-idle.md)：先验支持停放主线（think p50 4–14 s，exec p50 约 0.3 s）
 
 ---
 
@@ -53,7 +55,9 @@
 - [x] D2 热集开关：`container.dump_lazy_hotset`（nohot）；stale 由 hotset.sh 的工作负载构造，不需要开关
 - [x] D3 `--no-share-root-map`（patch 0004）+ `container.shared_pages_root_map`；profile `CT-share-u-naive`、`CT-share-u-rootmap`。naive 需要装新版 CRIU
 - [x] D4 `memory_samples` 统一记录 `share_mapped_ratio` 和 `share_coverage`（覆盖率能暴露 Bug 4）
-- [ ] D5 trace 格式（加入 think time 和组结构）、转换器、开环回放器 E15（约 3 天）
+- [~] D5 trace 格式（加入 think time 和组结构）、转换器、开环回放器 E15（约 3 天）
+  - [x] 格式 [trace-format.md](trace-format.md)；`traces` 分支 `scripts/trace/`：采集器、转换器、Exp-0 脚本（dry-run 通过）
+  - [ ] E15 设计文档　[ ] E15 实现（等主 session 的修复合入）
 - [~] D6 负载：E18 已有 Python（glibc）、Python + jemalloc、Go；还缺 Jupyter 和 DBVol
 - [ ] D7 跨节点 E16：MinIO 加两节点，`tc netem`（约 1.5 天）
 - [-] D8 CT-uffd：不做，V5 已证明在 userns 下不可用，改为定性对比
@@ -65,10 +69,12 @@
 
 ## 3. Trace
 
-- [ ] 确定来源：A 训练日志 / B 自己采集 / C 公开轨迹
-- [ ] 采集或导出（B：vLLM + SWE-agent 或 OpenHands，任务数 ___，G = 8）
+- [x] 确定来源：**B 自采**（rLLM v0.2.1 + R2E-Gym，DeepSWE 配方），公开 R2E-Gym 计时样本作先验，C 只补动作
+  - 结果：[results/Exp0-trace.md](results/Exp0-trace.md) 第 1 节
+- [ ] 采集（换服务器，8×H100/H200：DeepSWE-Preview 和 Qwen3-32B，同步 100 个任务 × G=8，加异步一组；步骤见 `traces` 分支 `scripts/trace/README.md`）
+  - [-] yzd_106 GPU 2、3 上的 smoke 测试：要拉 R2E 镜像，按要求不跑，改为在采集服务器上跑 pilot
 - [ ] 转换为新格式并校验（oracle 回放 100% 一致）
-- [ ] Exp-0 刻画：think time 分布、空闲比例、每步脏页、组内公共前缀
+- [~] Exp-0 刻画：think time 分布、空闲比例、每步脏页、组内公共前缀（脚本已就绪，先验已测；组和脏页等自采 trace）
   - 结果：[results/Exp0-trace.md](results/Exp0-trace.md)
 
 ---
