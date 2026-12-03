@@ -109,6 +109,18 @@ Bring back `runs/*.raw.jsonl`, `*.meta.json` and `*.samples.csv`.
   barrier timing of a normal step; leave such steps out of group-spread analysis (their `t_submit`
   is later than the rest of the group's).
 
+## Memory and replay fields
+
+- Memory comes from each sandbox's cgroup v2 (`memory.stat` anon and file, `memory.current`,
+  `memory.peak`), read right before and right after every action and every `--mem-every` second.
+  anon is what parking frees; file (page cache, writable layer) is reclaimable. `memory.peak` is a
+  high-water mark since the container started (kernel 6.8 cannot reset it per step).
+- Every step records `out_sha` (sha256 of the observation) for step-by-step replay checks, and
+  `r2e2trace.py` flags network-dependent actions (`net`: pip/conda/apt install, git fetch/clone,
+  curl, wget). The image digest is recorded per episode (`image_digests`).
+- vLLM's time-to-first-token is only available as a histogram (rLLM does not stream), sampled
+  in `samples.csv` as `ttft_sum`/`ttft_count`.
+
 ## Tests
 
 ```bash

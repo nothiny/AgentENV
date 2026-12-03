@@ -184,6 +184,16 @@ def analyze(label, eps, taus, cap, out):
                           "lcp_all_median": st.median([g["lcp_all"] for g in grows]),
                           "lcp_pair_mean_median": st.median([g["lcp_pair_mean"] for g in grows])}
     summ["concurrency"] = concurrency_profile(eps)
+    MB = 1 / 2 ** 20
+    anon_idle = [s["mem_anon_idle"] * MB for _, s in steps if s.get("mem_anon_idle") is not None]
+    file_idle = [s["mem_file_idle"] * MB for _, s in steps if s.get("mem_file_idle") is not None]
+    peaks = [ep["container_mem_peak"] * MB for ep in eps if ep.get("container_mem_peak")]
+    summ["mem_mib"] = None if not anon_idle else {
+        "anon_idle": {p: q(anon_idle, p) for p in (0.1, 0.5, 0.9, 0.99)},
+        "file_idle": {p: q(file_idle, p) for p in (0.5, 0.9)},
+        "episode_peak": {p: q(peaks, p) for p in (0.5, 0.9, 1.0)},
+        "note": "anon_idle/file_idle: sandbox cgroup at the end of each think gap; peak: memory.peak per episode"}
+    summ["net_steps"] = sum(1 for _, s in steps if s.get("net"))
 
     out.mkdir(parents=True, exist_ok=True)
     with open(out / f"{label}.steps.csv", "w", newline="") as f:
@@ -277,6 +287,12 @@ def main():
               f"{f(s['idle_per_episode'][0.1],3)} | "
               + " | ".join(f(s['park'][f'{t:g}']['parkable_time_weighted'], 3) for t in taus) + " | "
               + " | ".join(f(s['park'][f'{t:g}']['N_max_at_cap'], 0) for t in taus) + " |")
+    for label, (s, *_) in results.items():
+        if s.get("mem_mib"):
+            m = s["mem_mib"]
+            print(f"{label}: idle anon p50/p90 = {m['anon_idle'][0.5]:.1f}/{m['anon_idle'][0.9]:.1f} MiB, "
+                  f"idle file p50 = {m['file_idle'][0.5]:.1f} MiB, episode peak p50/max = "
+                  f"{m['episode_peak'][0.5] or 0:.0f}/{m['episode_peak'][1.0] or 0:.0f} MiB")
     print(f"\nwrote {out}/summary.json, per-trace CSVs" + (", PNGs" if drew else " (no matplotlib: no PNGs)"))
 
 

@@ -60,6 +60,7 @@ python scripts/trace/exp0.py runs/R0-pilot.tasks.jsonl --outdir runs/R0-pilot-ex
 ```
 检查以下几项，有任何一项不满足就停下来排查，并在报告里写明：
 - 8 条 episode 都有步骤；
+- **内存采样有效**：raw 记录里每步都有 `mem_before` 和 `mem_after`（来自沙箱 cgroup 的 anon、file、peak），`samples.csv` 里有 `mem_anon` 行，`collect` 块里有 `cgroup` 和 `image_digests`。如果是 null，先检查 cgroup v2 是否可读：`cat /proc/<容器 pid>/cgroup`，再看 `/sys/fs/cgroup/...` 下的 `memory.stat`；
 - `end` 大多是 `finish` 或 `max_steps`，不能大量是 `error`；
 - `samples.csv` 里有 vLLM 指标和容器内存；
 - 每步 think time 是秒级（DeepSWE 预期中位数约 5–20 s），exec 是亚秒级；
@@ -67,15 +68,22 @@ python scripts/trace/exp0.py runs/R0-pilot.tasks.jsonl --outdir runs/R0-pilot-ex
 
 然后用 pilot 的 episode 时长估算下面各轮要多久。同步模式下，每个训练步的时长约等于组内最长 rollout 的时长。
 
-### 5. 正式采集（按顺序跑；每轮可以用 `--resume` 续跑）
-| 轮 | 命令要点 | 用途 |
-|---|---|---|
-| **R1** | DeepSWE-Preview，`--mode sync --tasks 64 --task-seed 0` | 主 trace：同步 GRPO、组结构、think time |
-| **R2** | DeepSWE-Preview，`--mode async --tasks 32 --task-seed 1`（并发仍是 B×G=8） | 异步到达模式 |
-| **R3** | 重启 vLLM 换成 `Qwen/Qwen3-32B`，`--mode sync --tasks 32 --task-seed 0` | 训练早期的策略；和 R1 的前 32 个任务相同，可以直接对比 |
-| R4（可选） | DeepSWE-Preview，`--mode sync --B 2 --tasks 16 --task-seed 2`（每副本 16 并发） | think time 随负载怎么变，给"think time 缩放"实验做依据 |
+**pilot 后先停下来报告（决策点）：** `exp0.py` 会打印一行 `idle anon p50/p90`。把它和耗时估算一起报告给用户，等用户确认后再开始 R1。
 
-**时间预算：** R1 + R2 + R3 一共不超过约 4 天。如果按 pilot 估算超出，就按比例减少 R1 和 R3 的 `--tasks`（R1 不少于 32），并在报告里写明。R4 只在有余量时跑。每轮结束都执行一次 `r2e2trace.py` 和 `exp0.py`。
+R2E 的沙箱里没有常驻进程，命令都是用 `docker exec` 跑的，所以空闲时的 anon 可能只有几十 MB。如果真是这样，用户可能会决定另采一小批带常驻进程的 trace（例如常驻 IPython kernel 的 scaffold）。那需要另写采集器，不在本 prompt 的范围内，你不要自己去做。
+
+### 5. 正式采集（每轮可以用 `--resume` 续跑）
+| 轮 | 命令要点 | 用途 | 机器 |
+|---|---|---|---|
+| **R1**（最先） | DeepSWE-Preview，`--mode sync --tasks 50 --task-seed 0` | 主 trace：同步 GRPO、组结构、think time、内存。约 1–1.5 天，完成后尽快交付，Exp-0 和 E15 要用 | 本机 |
+| **R2** | DeepSWE-Preview，`--mode async --tasks 32 --task-seed 1`（并发仍是 B×G=8） | 异步到达模式 | 有第二台 8 卡机就并行，否则排在 R1 之后 |
+| **R3** | `Qwen/Qwen3-32B`，`--mode sync --tasks 32 --task-seed 0` | 训练早期的策略；和 R1 的前 32 个任务相同，可以直接对比 | 有第三台就并行，否则排在 R2 之后 |
+| R4（可选） | DeepSWE-Preview，`--mode sync --B 2 --tasks 16 --task-seed 2`（每副本 16 并发） | think time 随负载怎么变，给"think time 缩放"实验做依据 | 有余量时 |
+
+- 每台机器只起一个 vLLM 副本（TP=8），不同轮靠 `--task-seed` 区分任务集。
+- 多台机器时，报告里写明每轮在哪台机器上跑、用的什么 GPU：think time 和硬件有关。
+- 时间预算一共不超过约 4 天。按 pilot 估算会超出的话，按比例减少 R2 和 R3 的 `--tasks`，R1 不少于 32，并在报告里写明。
+- 每轮结束都执行一次 `r2e2trace.py` 和 `exp0.py`。R1 结束后先单独打包交付，不用等其余几轮。
 
 ### 6. 报告和交付
 - 原始数据：`runs/` 下每一轮的 `*.raw.jsonl`、`*.meta.json`、`*.samples.csv`、`*.tasks.jsonl`，打包成 `wtrace-<日期>.tar.zst`，在报告里写明路径、大小和 sha256。**不要上传到任何外部服务**，等用户自己来取。

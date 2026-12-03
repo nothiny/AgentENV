@@ -33,6 +33,9 @@ R2E_TOOLS = ["agenthub/tools/r2egym/file_editor.py", "agenthub/tools/search.py",
              "agenthub/tools/r2egym/execute_bash.py", "agenthub/tools/finish.py"]
 STEP_TIMEOUT = 90
 READ_ONLY = {"file_editor:view", "search", "finish", "submit"}
+# actions whose result depends on the network (package indexes, remotes): replay may differ
+NET = re.compile(r"\b(pip3?|uv pip|conda|mamba|npm|yarn|apt(-get)?)\s+(install|download|update)\b"
+                 r"|\bgit\s+(fetch|pull|clone|ls-remote)\b|\b(curl|wget)\b")
 
 
 # ---- R2E Action, mirrored from r2egym/agenthub/action/action.py ----------
@@ -132,8 +135,14 @@ def convert(rec, file_tag, line_no):
               "tok_in": s.get("token_usage_prompt", s.get("tok_in")),
               "tok_out": s.get("token_usage_completion", s.get("tok_out")),
               "out_len": s.get("observation_len", len(s.get("observation") or "")),
-              "exit": s.get("exit_code"),
-              "mutates": tool not in READ_ONLY}
+              "exit": s.get("exit_code"), "out_sha": s.get("out_sha"),
+              "mutates": tool not in READ_ONLY, "net": bool(NET.search(cmd or ""))}
+        mb, ma = s.get("mem_before") or {}, s.get("mem_after") or {}
+        if mb or ma:
+            # anon/file in bytes from the sandbox cgroup: before = end of the think gap (idle),
+            # after = right after the action; peak = cgroup high-water mark so far
+            st.update(mem_anon_idle=mb.get("anon"), mem_file_idle=mb.get("file"),
+                      mem_anon_after=ma.get("anon"), mem_file_after=ma.get("file"), mem_peak=ma.get("peak"))
         if collected:
             st["t_think_ms"] = s["t_llm0"] - rec["collect"]["t_reset0"]
             st["t_exec_ms"] = s["t_env0"] - rec["collect"]["t_reset0"]
@@ -147,7 +156,8 @@ def convert(rec, file_tag, line_no):
                   arrive_ms=a - c.get("t0_epoch_ms", 0), ready_ms=c["t_reset1"] - a,
                   reward_ms=(c["t_reward1"] - c["t_reward0"]) if c.get("t_reward0") else None,
                   end_ms=c["t_close1"] - a, timing="abs",
-                  container_mem_peak=c.get("mem_peak"))
+                  container_mem_peak=c.get("mem_peak") or max([x.get("mem_peak") or 0 for x in steps] or [0]) or None,
+                  mem_ready=c.get("mem_ready"), image_digests=c.get("image_digests"))
         ep["end"] = RLLM_END.get(c.get("end"), c.get("end")) or ep["end"]
     else:
         ep.update(episode_id=f"{file_tag}:{line_no}", group_id=f"{file_tag}:{repo}:{commit}",

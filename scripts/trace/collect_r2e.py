@@ -21,7 +21,8 @@ Writes, appending as episodes finish (safe to Ctrl-C and resume with --resume):
   OUT.raw.jsonl     one record per episode (R2E-Gym rollout schema plus a
                     "collect" block with epoch-ms timestamps)
   OUT.meta.json     configuration (see paper/trace-format.md, section 3)
-  OUT.samples.csv   vLLM load every second, container memory every --mem-every s
+  OUT.samples.csv   vLLM load and TTFT/queue histograms every second; sandbox cgroup
+                    memory (anon, file, current) every --mem-every s
 
 Then: r2e2trace.py OUT.raw.jsonl --out OUT --meta OUT.meta.json --r2e-src R2E-Gym/
 """
@@ -29,6 +30,7 @@ Then: r2e2trace.py OUT.raw.jsonl --out OUT --meta OUT.meta.json --r2e-src R2E-Gy
 import argparse
 import asyncio
 import csv
+import hashlib
 import json
 import os
 import platform
@@ -66,6 +68,57 @@ class Log:
 
 LOG = Log()
 OPTS = {}  # env construction options, set in main()
+
+
+# --------------------------------------------------------------------------
+# Sandbox memory from the container's cgroup (v2). anon and file are kept
+# apart: page cache is reclaimable, anonymous memory is what parking frees.
+# --------------------------------------------------------------------------
+def cgroup_dir(pid):
+    try:
+        for line in Path(f"/proc/{pid}/cgroup").read_text().splitlines():
+            if line.startswith("0::"):
+                d = "/sys/fs/cgroup" + line[3:]
+                return d if os.path.exists(d + "/memory.stat") else None
+    except OSError:
+        return None
+    return None
+
+
+def cg_mem(d):
+    """{anon, file, shmem, cur, peak} in bytes, or None. peak (memory.peak) is the
+    high-water mark since the container started (kernel >= 5.19; not reset per step)."""
+    if not d:
+        return None
+    try:
+        st = dict(l.split() for l in Path(d, "memory.stat").read_text().splitlines())
+        m = {"anon": int(st.get("anon", 0)), "file": int(st.get("file", 0)), "shmem": int(st.get("shmem", 0)),
+             "cur": int(Path(d, "memory.current").read_text())}
+        try:
+            m["peak"] = int(Path(d, "memory.peak").read_text())
+        except (OSError, ValueError):
+            m["peak"] = None
+        return m
+    except (OSError, ValueError):
+        return None
+
+
+def container_info(rt):
+    """Container id, cgroup dir and image digest of an R2E DockerRuntime (best effort)."""
+    info = {}
+    ctr = getattr(rt, "container", None)
+    if ctr is None:
+        return info
+    try:
+        ctr.reload()
+        info["container_id"] = ctr.id
+        info["cgroup"] = cgroup_dir(ctr.attrs["State"]["Pid"])
+        info["image_id"] = ctr.attrs.get("Image")
+        img = rt.client.images.get(ctr.attrs.get("Image"))
+        info["image_digests"] = img.attrs.get("RepoDigests") or []
+    except Exception as e:  # noqa: BLE001
+        info["info_error"] = repr(e)[:200]
+    return info
 
 
 def wrap_rollout_engine(eng):
@@ -149,19 +202,26 @@ def make_classes(dry):
                 c["t_reset1"] = now_ms()
                 rt = getattr(self.env, "runtime", None)
                 c["container"] = getattr(rt, "container_name", None) or getattr(getattr(rt, "container", None), "name", None)
+                c.update(container_info(rt))
+                c["mem_ready"] = cg_mem(c.get("cgroup"))
 
         def step(self, action):
+            cg = self._rec()["collect"].get("cgroup")
+            mem0 = cg_mem(cg)  # end of the think gap: what an idle (parkable) sandbox holds
             t0 = now_ms()
             a = action if not isinstance(action, str) else Action.from_string(action)
             cmd = a.to_bashcmd() if a.function_name else ""
             out = super().step(action)
             t1 = now_ms()
+            mem1 = cg_mem(cg)  # right after the action; peak = high-water mark so far
             obs = out[0]
             # RepoEnv keeps the last Observation; its error_code is "0", "Error: Exit code N" or "-1"
             code = str(getattr(getattr(self.env, "observation", None), "error_code", "")) if cmd else ""
             m = re.search(r"(-?\d+)\s*$", code)
             self._rec()["env"].append({"t0": t0, "t1": t1, "bash_cmd": cmd, "action": a.to_xml_string() if a.function_name else "",
                                        "obs_len": len(obs or ""), "obs_head": (obs or "")[:2000],
+                                       "out_sha": hashlib.sha256((obs or "").encode("utf-8", "surrogateescape")).hexdigest()[:16],
+                                       "mem0": mem0, "mem1": mem1,
                                        "exit": int(m.group(1)) if m else None, "done": bool(out[2])})
             return out
 
@@ -251,7 +311,8 @@ def record_of(key, task, traj, model, max_steps):
         e = env[i] if i < len(env) else None
         steps.append({"step_idx": i, "action": e["action"] if e else "", "bash_cmd": e["bash_cmd"] if e else "",
                       "observation_len": e["obs_len"] if e else 0, "observation": e["obs_head"] if e else "",
-                      "exit_code": e["exit"] if e else None,
+                      "exit_code": e["exit"] if e else None, "out_sha": e.get("out_sha") if e else None,
+                      "mem_before": e.get("mem0") if e else None, "mem_after": e.get("mem1") if e else None,
                       "llm_exec_time": (call["t1"] - call["t0"]) / 1000, "env_exec_time": ((e["t1"] - e["t0"]) / 1000) if e else 0.0,
                       "t_llm0": call["t0"], "t_llm1": call["t1"], "t_env0": e["t0"] if e else None, "t_env1": e["t1"] if e else None,
                       "token_usage_prompt": call.get("tok_in"), "token_usage_completion": call.get("tok_out"),
@@ -276,18 +337,14 @@ def record_of(key, task, traj, model, max_steps):
 # Background samplers
 # --------------------------------------------------------------------------
 MEM_PEAK = {}
-_UNITS = {"b": 1, "kib": 1024, "kb": 1000, "mib": 1024 ** 2, "mb": 1000 ** 2, "gib": 1024 ** 3, "gb": 1000 ** 3}
-
-
-def _bytes(s):
-    m = re.match(r"([\d.]+)\s*([A-Za-z]+)", s.strip())
-    return int(float(m.group(1)) * _UNITS.get(m.group(2).lower(), 1)) if m else None
-
-
 def sampler(args, t0, stop, path):
     metrics_url = args.base_url.rstrip("/").removesuffix("/v1") + "/metrics"
     want = {"vllm:num_requests_running": "num_requests_running", "vllm:num_requests_waiting": "num_requests_waiting",
-            "vllm:gpu_cache_usage_perc": "kv_cache_usage", "vllm:kv_cache_usage_perc": "kv_cache_usage"}
+            "vllm:gpu_cache_usage_perc": "kv_cache_usage", "vllm:kv_cache_usage_perc": "kv_cache_usage",
+            # cumulative histograms: per-window mean = d(sum)/d(count)
+            "vllm:time_to_first_token_seconds_sum": "ttft_sum", "vllm:time_to_first_token_seconds_count": "ttft_count",
+            "vllm:request_queue_time_seconds_sum": "queue_sum", "vllm:request_queue_time_seconds_count": "queue_count",
+            "vllm:e2e_request_latency_seconds_sum": "e2e_sum", "vllm:e2e_request_latency_seconds_count": "e2e_count"}
     last_mem = 0.0
     with open(path, "a", newline="") as f:
         w = csv.writer(f)
@@ -309,21 +366,16 @@ def sampler(args, t0, stop, path):
                     pass
                 if t - last_mem >= args.mem_every * 1000:
                     last_mem = t
-                    try:
-                        # only this run's live sandboxes, never other containers on the host
-                        with LOG.lock:
-                            names = [r["collect"]["container"] for r in LOG.recs.values()
-                                     if r["collect"].get("container") and "t_close0" not in r["collect"]]
-                        out = subprocess.run(["docker", "stats", "--no-stream", "--format", "{{.Name}},{{.MemUsage}}", *names],
-                                             capture_output=True, text=True, timeout=30).stdout if names else ""
-                        for line in out.splitlines():
-                            name, _, usage = line.partition(",")
-                            b = _bytes(usage.split("/")[0])
-                            if b is not None:
-                                MEM_PEAK[name] = max(MEM_PEAK.get(name, 0), b)
-                                w.writerow([round(t, 1), "mem", name, b])
-                    except Exception:  # noqa: BLE001
-                        pass
+                    # only this run's live sandboxes, never other containers on the host
+                    with LOG.lock:
+                        live = [(k, r["collect"]) for k, r in LOG.recs.items()
+                                if r["collect"].get("container") and "t_close0" not in r["collect"]]
+                    for key, c in live:
+                        m = cg_mem(c.get("cgroup"))
+                        if m:
+                            for field in ("anon", "file", "cur"):
+                                w.writerow([round(t, 1), "mem_" + field, key, m[field]])
+                            MEM_PEAK[c["container"]] = max(MEM_PEAK.get(c["container"], 0), m["peak"] or m["cur"])
             f.flush()
             stop.wait(1.0)
 
@@ -558,7 +610,7 @@ def main():
     ap.add_argument("--replicas", type=int, default=1)
     ap.add_argument("--gpus", default="8xH100-80G")
     ap.add_argument("--serving-notes", default="")
-    ap.add_argument("--mem-every", type=float, default=5.0)
+    ap.add_argument("--mem-every", type=float, default=1.0, help="seconds between cgroup memory samples")
     ap.add_argument("--out", required=True)
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
