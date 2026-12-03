@@ -131,8 +131,26 @@
 | D5 | **带 think time 的 trace 格式**、转换器、开环回放器 E15（组结构、同步或异步到达、停放策略、内存预算） | `rl.py` 或新建 `trace.py` | 3 天 |
 | D6 | 运行时负载 3 种：Python/Jupyter、Go（gopls）、jemalloc 或 JVM；外加 DBVol | `workloads/` | 2 天 |
 | D7 | 跨节点脚本 E16：MinIO 加两个 server，`tc netem` 控制延迟和带宽 | `multinode.py` | 1.5 天 |
-| D8 | CT-uffd 对照组，**限 2 天**：非特权 userns 下 userfaultfd 可能不可用，做不通就改为定性对比 | `runtime.rs` | ≤2 天 |
+| D8 | CT-uffd 对照组，**限 2 天**，见下方说明 | `runtime.rs` | ≤2 天 |
 | D9 | `setup.sh`、每个结果目录的 `manifest.json`、自动出图 `plots/` | `scripts/benchmark` | 1 天 |
+
+**D8 说明（CT-uffd）：**
+
+- **现状（12/03 在 yzd_106 上查过）：**
+  - 在 dev 容器里以 root 运行时，CRIU 的 `uffd` 和 `uffd-noncoop` 都可用。
+  - 但宿主机 `vm.unprivileged_userfaultfd = 0`，我们的 CRIU 也没有用 `UFFD_USER_MODE_ONLY`。
+  - userns 沙箱里的 userfaultfd 是被恢复的进程自己创建的，它们在初始 user namespace 里没有 `CAP_SYS_PTRACE`，预计会得到 EPERM。
+  - 结论：**在我们的部署约束（非特权 + userns）下，CT-uffd 大概率跑不通。**
+- **对论文的影响：** 不大。
+  - CT-uffd 只出现在 A1 的动机对比里，主图不依赖它。
+  - "`UFFDIO_COPY` 拷进各自的匿名页，无法跨沙箱共享"是由语义决定的。
+  - "需要特权或修改 sysctl"本身就是支持我们主线的论据。
+- **测量方案（只在新机器上做；yzd_106 不用 `--privileged`，也不碰特权容器）：**
+  1. **首选：** 特权容器，加不开 userns 的 profile。恢复进程以真正的 root 运行，uffd 可用。同样条件下也要测一组 Ours 的 CT-share（不开 userns），保证两边可比。
+  2. **或者：** 把宿主机 sysctl 设为 `vm.unprivileged_userfaultfd=1`，再开 userns 测，这样和 CT-share-u 的条件更接近。这是全局设置，要在新机器上明确决定后再改。
+  3. **都做不通时：** 不经过 server，直接用 CRIU 的 `lazy-pages` 把同一个 1 GiB 进程恢复 N 次，测总 PSS，证明内存随 N 线性增长。约半天。
+  4. **最差情况：** 只做定性论证，引用 REAP 和 FaaSnap 报告的内存行为。
+- **论文写法：** "在我们的部署约束（非特权、userns）下，CRIU lazy-pages 不可用；为了对比，我们在放宽约束（特权、无 userns）的条件下测量它。"
 
 **暂不做：** Bug 4（有子进程时不共享）。先用 D4 在真实负载上统计覆盖率。大内存进程通常是叶子进程（例如 ipykernel），可能根本不受影响。真受影响时再改，而且必须处理三件事：子进程从父进程继承来的 VMA（`vma_inherited`）、守卫要覆盖子进程（TSYNC），以及"边界完全相同的继承不会被裁剪"这一点要验证。
 
