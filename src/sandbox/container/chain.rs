@@ -212,8 +212,48 @@ fn link_tree_in(root: &Path, src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Re-aims the relative links in the tree `tree` that lead out of it (to
+/// lazily fetched page images) for the tree to be moved to `new_root`:
+/// they would otherwise climb from a different depth and dangle. Links
+/// within the tree move with it and are left alone. `new_root` is absolute
+/// and need not exist yet.
+pub(super) fn reaim_links(tree: &Path, new_root: &Path) -> Result<()> {
+    let root =
+        std::fs::canonicalize(tree).with_context(|| format!("resolve {}", tree.display()))?;
+    reaim_links_in(&root, &root, new_root)
+}
+
+fn reaim_links_in(root: &Path, dir: &Path, new_dir: &Path) -> Result<()> {
+    for entry in std::fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
+        let entry = entry?;
+        let path = entry.path();
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            reaim_links_in(root, &path, &new_dir.join(entry.file_name()))?;
+            continue;
+        }
+        if !kind.is_symlink() {
+            continue;
+        }
+        let target =
+            std::fs::read_link(&path).with_context(|| format!("read link {}", path.display()))?;
+        if !target.is_relative() {
+            continue;
+        }
+        let points = lexical(&dir.join(&target));
+        if points.starts_with(root) {
+            continue;
+        }
+        let aimed = relative(new_dir, &points)?;
+        std::fs::remove_file(&path).with_context(|| format!("remove {}", path.display()))?;
+        std::os::unix::fs::symlink(&aimed, &path)
+            .with_context(|| format!("link {}", path.display()))?;
+    }
+    Ok(())
+}
+
 /// `path` with `.` and `..` taken out, without the file system.
-fn lexical(path: &Path) -> PathBuf {
+pub(super) fn lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {
@@ -433,6 +473,36 @@ mod tests {
             Path::new(".parent")
         );
         assert!(std::fs::read_link(deep.join("pages-1.img"))?.is_relative());
+        Ok(())
+    }
+
+    #[test]
+    fn reaimed_links_lead_to_the_same_file_after_a_move_to_another_depth() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = std::fs::canonicalize(temp.path())?;
+        let outside = root.join("cache/lazy/abc");
+        std::fs::create_dir_all(&outside)?;
+        std::fs::write(outside.join("pages-1.img"), b"pages")?;
+        let tree = root.join("sandboxes/x/capture/criu");
+        let level = tree.join(".parent");
+        std::fs::create_dir_all(&level)?;
+        std::os::unix::fs::symlink(
+            relative(&level, &outside.join("pages-1.img"))?,
+            level.join("pages-1.img"),
+        )?;
+        std::os::unix::fs::symlink(".parent", tree.join("parent"))?;
+        std::fs::write(tree.join("core-1.img"), b"core")?;
+
+        let moved = root.join("cache/kept");
+        reaim_links(&tree, &moved)?;
+        std::fs::rename(&tree, &moved)?;
+        assert_eq!(std::fs::read(moved.join(".parent/pages-1.img"))?, b"pages");
+        assert!(std::fs::read_link(moved.join(".parent/pages-1.img"))?.is_relative());
+        assert_eq!(
+            std::fs::read_link(moved.join("parent"))?,
+            Path::new(".parent")
+        );
+        assert_eq!(std::fs::read(moved.join("core-1.img"))?, b"core");
         Ok(())
     }
 

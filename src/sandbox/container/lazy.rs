@@ -441,6 +441,63 @@ impl LazyStore {
         }
         Ok(replaced)
     }
+
+    /// The levels whose page images links under `dir` lead to, each once:
+    /// a cached dump holding such links keeps them served while it exists.
+    /// Reads the links only, not the files they lead to.
+    pub(super) fn linked_levels(&self, dir: &Path) -> Result<Vec<Arc<LazyLevel>>> {
+        let mount = std::fs::canonicalize(&self.mount).unwrap_or_else(|_| self.mount.clone());
+        let dir =
+            std::fs::canonicalize(dir).with_context(|| format!("resolve {}", dir.display()))?;
+        let mut hexes = std::collections::BTreeSet::new();
+        linked_hexes(&dir, &mount, &mut hexes)?;
+        let tree = self.shared.tree.lock().unwrap();
+        hexes
+            .into_iter()
+            .map(|hex| {
+                tree.levels
+                    .get(&hex)
+                    .and_then(Weak::upgrade)
+                    .with_context(|| format!("lazy dump level {hex} is gone"))
+            })
+            .collect()
+    }
+}
+
+/// Adds to `hexes` the level of each link under `dir` (a resolved path)
+/// that leads into `mount`.
+fn linked_hexes(
+    dir: &Path,
+    mount: &Path,
+    hexes: &mut std::collections::BTreeSet<String>,
+) -> Result<()> {
+    for entry in std::fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
+        let entry = entry?;
+        let path = entry.path();
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            linked_hexes(&path, mount, hexes)?;
+            continue;
+        }
+        if !kind.is_symlink() {
+            continue;
+        }
+        let target =
+            std::fs::read_link(&path).with_context(|| format!("read link {}", path.display()))?;
+        let points = if target.is_relative() {
+            super::chain::lexical(&dir.join(&target))
+        } else {
+            target
+        };
+        if let Some(hex) = points
+            .strip_prefix(mount)
+            .ok()
+            .and_then(|rest| rest.iter().next())
+        {
+            hexes.insert(hex.to_string_lossy().into_owned());
+        }
+    }
+    Ok(())
 }
 
 impl Drop for LazyStore {

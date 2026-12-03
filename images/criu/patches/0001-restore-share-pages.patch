@@ -875,7 +875,7 @@ index 85bb922..c0235e9 100644
  {
  	int fd;
 diff --git a/criu/pie/restorer.c b/criu/pie/restorer.c
-index 348ce66..d0353ef 100644
+index 348ce66..e814f78 100644
 --- a/criu/pie/restorer.c
 +++ b/criu/pie/restorer.c
 @@ -43,6 +43,7 @@
@@ -886,7 +886,7 @@ index 348ce66..d0353ef 100644
  
  #include "images/creds.pb-c.h"
  #include "images/mm.pb-c.h"
-@@ -1503,6 +1504,313 @@ static int fd_poll(int inotify_fd)
+@@ -1503,6 +1504,353 @@ static int fd_poll(int inotify_fd)
  	return sys_ppoll(&pfd, 1, &tmo, NULL, sizeof(sigset_t));
  }
  
@@ -901,10 +901,11 @@ index 348ce66..d0353ef 100644
 + * closest merge too, covering the private pages between them (refused
 + * advice keeps memory, which is the safe side; the log counts them). The
 + * scan is linear, and only madvise(MADV_DONTNEED) calls reach it. A call
-+ * starting before a range is not caught.
++ * is refused if any page of [addr, addr + len) is in a range, wherever it
++ * starts.
 + */
 +#define SHARE_GUARD_MAX 360
-+#define SHARE_GUARD_HEAD 16
++#define SHARE_GUARD_HEAD 35
 +#define SHARE_GUARD_RANGE 11
 +
 +static struct {
@@ -983,21 +984,46 @@ index 348ce66..d0353ef 100644
 +	f[n++] = GUARD_STMT(BPF_ST, 0);
 +	f[n++] = GUARD_STMT(BPF_LD | BPF_W | BPF_ABS, 16); /* addr, low half */
 +	f[n++] = GUARD_STMT(BPF_ST, 1);
++	/*
++	 * The call's end, addr + len, into M[2] (high half) and M[3] (low).
++	 * A len of 4 GiB or more reaches past every range; a len of 0 is a
++	 * no-op. User addresses are below 2^47, so the sum cannot wrap.
++	 */
++	f[n++] = GUARD_STMT(BPF_LD | BPF_W | BPF_ABS, 28); /* len, high half */
++	f[n++] = GUARD_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0, 4, 0);
++	f[n++] = GUARD_STMT(BPF_LD | BPF_IMM, 0xffffffff);
++	f[n++] = GUARD_STMT(BPF_ST, 2);
++	f[n++] = GUARD_STMT(BPF_ST, 3);
++	f[n++] = GUARD_STMT(BPF_JMP | BPF_JA, 13);
++	f[n++] = GUARD_STMT(BPF_LD | BPF_W | BPF_ABS, 24); /* len, low half */
++	f[n++] = GUARD_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0, 0, 1);
++	f[n++] = GUARD_STMT(BPF_RET | BPF_K, GUARD_ALLOW);
++	f[n++] = GUARD_STMT(BPF_MISC | BPF_TAX, 0);
++	f[n++] = GUARD_STMT(BPF_LD | BPF_MEM, 1);
++	f[n++] = GUARD_STMT(BPF_ALU | BPF_ADD | BPF_X, 0);
++	f[n++] = GUARD_STMT(BPF_ST, 3);
++	f[n++] = GUARD_JUMP(BPF_JMP | BPF_JGE | BPF_X, 0, 3, 0); /* no carry */
++	f[n++] = GUARD_STMT(BPF_LD | BPF_MEM, 0);
++	f[n++] = GUARD_STMT(BPF_ALU | BPF_ADD | BPF_K, 1);
++	f[n++] = GUARD_STMT(BPF_JMP | BPF_JA, 1);
++	f[n++] = GUARD_STMT(BPF_LD | BPF_MEM, 0);
++	f[n++] = GUARD_STMT(BPF_ST, 2);
++	/* Refused if [addr, addr + len) meets a range: addr < e && end > s. */
 +	for (i = 0; i < guard_n; i++) {
 +		unsigned long s = guard_ranges[i].start, e = guard_ranges[i].end;
 +
-+		/* start <= addr */
++		/* addr < e */
 +		f[n++] = GUARD_STMT(BPF_LD | BPF_MEM, 0);
-+		f[n++] = GUARD_JUMP(BPF_JMP | BPF_JGT | BPF_K, s >> 32, 3, 0);
-+		f[n++] = GUARD_JUMP(BPF_JMP | BPF_JEQ | BPF_K, s >> 32, 0, 8);
-+		f[n++] = GUARD_STMT(BPF_LD | BPF_MEM, 1);
-+		f[n++] = GUARD_JUMP(BPF_JMP | BPF_JGE | BPF_K, (u32)s, 0, 6);
-+		/* addr < end */
-+		f[n++] = GUARD_STMT(BPF_LD | BPF_MEM, 0);
-+		f[n++] = GUARD_JUMP(BPF_JMP | BPF_JGT | BPF_K, e >> 32, 4, 0);
++		f[n++] = GUARD_JUMP(BPF_JMP | BPF_JGT | BPF_K, e >> 32, 9, 0);
 +		f[n++] = GUARD_JUMP(BPF_JMP | BPF_JEQ | BPF_K, e >> 32, 0, 2);
 +		f[n++] = GUARD_STMT(BPF_LD | BPF_MEM, 1);
-+		f[n++] = GUARD_JUMP(BPF_JMP | BPF_JGE | BPF_K, (u32)e, 1, 0);
++		f[n++] = GUARD_JUMP(BPF_JMP | BPF_JGE | BPF_K, (u32)e, 6, 0);
++		/* end > s */
++		f[n++] = GUARD_STMT(BPF_LD | BPF_MEM, 2);
++		f[n++] = GUARD_JUMP(BPF_JMP | BPF_JGT | BPF_K, s >> 32, 3, 0);
++		f[n++] = GUARD_JUMP(BPF_JMP | BPF_JEQ | BPF_K, s >> 32, 0, 3);
++		f[n++] = GUARD_STMT(BPF_LD | BPF_MEM, 3);
++		f[n++] = GUARD_JUMP(BPF_JMP | BPF_JGT | BPF_K, (u32)s, 0, 1);
 +		f[n++] = GUARD_STMT(BPF_RET | BPF_K, GUARD_FAIL);
 +	}
 +	f[n++] = GUARD_STMT(BPF_RET | BPF_K, GUARD_ALLOW);
@@ -1115,7 +1141,7 @@ index 348ce66..d0353ef 100644
 +static int move_split_pieces(struct task_restore_args *args, unsigned long start, unsigned long len,
 +			     unsigned long from, unsigned long to)
 +{
-+	unsigned long o = 0;
++	unsigned long o = 0, ret = 0;
 +	int i;
 +
 +	for (i = 0; i <= args->share_runs_n && o < len; i++) {
@@ -1129,7 +1155,8 @@ index 348ce66..d0353ef 100644
 +			/* The anonymous gap before the run, then the run. */
 +			if (run->start > start + o) {
 +				piece_len = run->start - (start + o);
-+				if (sys_mremap(from + o, piece_len, piece_len, MREMAP_MAYMOVE | MREMAP_FIXED, to + o) != to + o)
++				ret = sys_mremap(from + o, piece_len, piece_len, MREMAP_MAYMOVE | MREMAP_FIXED, to + o);
++				if (ret != to + o)
 +					goto err;
 +				o += piece_len;
 +			}
@@ -1139,14 +1166,16 @@ index 348ce66..d0353ef 100644
 +			piece_start = o;
 +			piece_len = len - o;
 +		}
-+		if (sys_mremap(from + piece_start, piece_len, piece_len, MREMAP_MAYMOVE | MREMAP_FIXED, to + piece_start) !=
-+		    to + piece_start)
++		ret = sys_mremap(from + piece_start, piece_len, piece_len, MREMAP_MAYMOVE | MREMAP_FIXED,
++				 to + piece_start);
++		if (ret != to + piece_start)
 +			goto err;
 +		o = piece_start + piece_len;
 +	}
 +	return 0;
 +err:
-+	pr_err("share-pages: can't move a piece of %lx at offset %lx\n", start, o);
++	pr_err("share-pages: can't move a piece of %lx at offset %lx from %lx to %lx (%ld)\n", start, o, from, to,
++	       (long)ret);
 +	return -1;
 +}
 +
@@ -1179,17 +1208,28 @@ index 348ce66..d0353ef 100644
 +		guard = dst;
 +	else if (dst - src < len)
 +		guard = dst + len - PAGE_SIZE;
-+	/* Keeps the temporary area off the target, as vma_remap() does. */
-+	if (guard) {
-+		tmp = sys_mmap((void *)guard, PAGE_SIZE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, 0, 0);
-+		if (tmp != guard) {
-+			pr_err("Unable to map a guard page %lx (%lx)\n", guard, tmp);
-+			return -1;
-+		}
++	else
++		/*
++		 * Apart: straight to the target, as vma_remap() moves it. A
++		 * temporary area could land on the target, which is unmapped.
++		 */
++		return move_split_pieces(args, dst, len, src, dst);
++	/*
++	 * Overlapping: the guard keeps the temporary area off the target, as
++	 * vma_remap() does. The source holds the rest of it.
++	 */
++	tmp = sys_mmap((void *)guard, PAGE_SIZE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, 0, 0);
++	if (tmp != guard) {
++		pr_err("Unable to map a guard page %lx (%lx)\n", guard, tmp);
++		return -1;
 +	}
 +	tmp = sys_mmap(NULL, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, 0, 0);
 +	if (IS_ERR((void *)tmp)) {
 +		pr_err("Unable to reserve memory (%lx)\n", tmp);
++		return -1;
++	}
++	if (tmp < dst + len && dst < tmp + len) {
++		pr_err("share-pages: temporary area %lx overlaps the target %lx (len %lx)\n", tmp, dst, len);
 +		return -1;
 +	}
 +	if (move_split_pieces(args, dst, len, src, tmp))
@@ -1200,7 +1240,7 @@ index 348ce66..d0353ef 100644
  /*
   * Call preadv() but limit size of the read. Zero `max_to_read` skips the limit.
   */
-@@ -1749,7 +2057,8 @@ __visible long __export_restore_task(struct task_restore_args *args)
+@@ -1749,7 +2097,8 @@ __visible long __export_restore_task(struct task_restore_args *args)
  		if (vma_entry_is(vma_entry, VMA_AREA_SHSTK))
  			continue;
  
@@ -1210,7 +1250,7 @@ index 348ce66..d0353ef 100644
  			goto core_restore_end;
  	}
  
-@@ -1773,7 +2082,8 @@ __visible long __export_restore_task(struct task_restore_args *args)
+@@ -1773,7 +2122,8 @@ __visible long __export_restore_task(struct task_restore_args *args)
  		if (vma_entry_is(vma_entry, VMA_AREA_SHSTK))
  			continue;
  
@@ -1220,7 +1260,7 @@ index 348ce66..d0353ef 100644
  			goto core_restore_end;
  	}
  
-@@ -1824,6 +2134,14 @@ __visible long __export_restore_task(struct task_restore_args *args)
+@@ -1824,6 +2174,14 @@ __visible long __export_restore_task(struct task_restore_args *args)
  		ssize_t r;
  
  		while (nr) {
@@ -1235,7 +1275,7 @@ index 348ce66..d0353ef 100644
  			pr_debug("Preadv %lx:%d... (%d iovs)\n", (unsigned long)iovs->iov_base, (int)iovs->iov_len, nr);
  			/*
  			 * If we're requested to punch holes in the file after reading we do
-@@ -1866,6 +2184,11 @@ __visible long __export_restore_task(struct task_restore_args *args)
+@@ -1866,6 +2224,11 @@ __visible long __export_restore_task(struct task_restore_args *args)
  		rio = ((void *)rio) + RIO_SIZE(rio->nr_iovs);
  	}
  
@@ -1247,7 +1287,7 @@ index 348ce66..d0353ef 100644
  	if (args->vma_ios_fd != -1)
  		sys_close(args->vma_ios_fd);
  
-@@ -2176,6 +2499,10 @@ __visible long __export_restore_task(struct task_restore_args *args)
+@@ -2176,6 +2539,10 @@ __visible long __export_restore_task(struct task_restore_args *args)
  	if (ret)
  		goto core_restore_end;
  

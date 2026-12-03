@@ -277,6 +277,15 @@ impl DumpCache {
         Ok(store)
     }
 
+    /// The lazily fetched levels links in the dump at `dir` lead to; none
+    /// if this node fetches nothing lazily.
+    fn linked_levels(&self, dir: &Path) -> Result<Vec<Arc<super::lazy::LazyLevel>>> {
+        match self.lazy.lock().unwrap().clone() {
+            Some(store) => store.linked_levels(dir),
+            None => Ok(Vec::new()),
+        }
+    }
+
     /// Makes the dump at `dir` stand without this node's lazily fetched
     /// levels: links to their page images become the files, once fetched.
     pub(super) async fn materialize_lazy(&self, dir: &Path) -> Result<()> {
@@ -604,6 +613,12 @@ impl DumpCache {
         let target = self.root.join(key);
         remove_dir(&target)?;
         ensure_share_id(dir)?;
+        // Its links to lazily fetched pages: kept served, and re-aimed for
+        // the depth it moves to.
+        let pins = self.linked_levels(dir)?;
+        let root = std::fs::canonicalize(&self.root)
+            .with_context(|| format!("resolve {}", self.root.display()))?;
+        super::chain::reaim_links(dir, &root.join(key))?;
         std::fs::rename(dir, &target)
             .with_context(|| format!("move {} to {}", dir.display(), target.display()))?;
         let bytes = super::snapshot::dir_bytes(&target)?;
@@ -614,7 +629,7 @@ impl DumpCache {
                 last_used: Instant::now(),
             }),
             linked: false,
-            pins: std::sync::OnceLock::new(),
+            pins: std::sync::OnceLock::from(pins),
         });
         self.entries.lock().unwrap().insert(key.to_owned(), entry);
         info!(snapshot = key, bytes, "snapshot dump kept from its capture");
@@ -666,13 +681,21 @@ impl DumpCache {
             .and_then(|()| {
                 std::fs::rename(&staging, &target)
                     .with_context(|| format!("move {} to {}", staging.display(), target.display()))
-            });
-        if let Err(err) = linked {
-            if let Err(cleanup) = remove_dir(&staging) {
-                warn!(dump = %staging.display(), error = %format_args!("{cleanup:#}"), "failed to remove a partly linked dump");
+            })
+            // Its links to lazily fetched pages, re-aimed from the staging
+            // directory beside it, stay served while it exists.
+            .and_then(|()| self.linked_levels(&target));
+        let pins = match linked {
+            Ok(pins) => pins,
+            Err(err) => {
+                for dir in [&staging, &target] {
+                    if let Err(cleanup) = remove_dir(dir) {
+                        warn!(dump = %dir.display(), error = %format_args!("{cleanup:#}"), "failed to remove a partly linked dump");
+                    }
+                }
+                return Err(err);
             }
-            return Err(err);
-        }
+        };
         // Its bytes are the linked dump's: it takes no room from others.
         let entry = Arc::new(Entry {
             dump: OnceCell::new_with(Some((target.clone(), 0))),
@@ -681,7 +704,7 @@ impl DumpCache {
                 last_used: Instant::now(),
             }),
             linked: true,
-            pins: std::sync::OnceLock::new(),
+            pins: std::sync::OnceLock::from(pins),
         });
         self.entries
             .lock()
@@ -1183,6 +1206,34 @@ mod tests {
         assert_eq!(cache.cached(), ["b"]);
         drop(lease_b);
         assert!(cache.cached().is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_kept_dump_still_reaches_the_pages_its_links_lead_out_to() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = std::fs::canonicalize(temp.path())?;
+        // As lazily fetched pages are served beside the cache's entries.
+        let served = root.join("cache/lazy/abc");
+        std::fs::create_dir_all(&served)?;
+        std::fs::write(served.join("pages-1.img"), b"pages")?;
+        // A capture deeper than the cache's entries, its parent's pages
+        // linked relatively, as `chain::materialize_parent` leaves them.
+        let captured = root.join("sandboxes/x/captures/c/criu");
+        let parent = captured.join(".parent");
+        std::fs::create_dir_all(&parent)?;
+        std::os::unix::fs::symlink(
+            super::super::chain::relative(&parent, &served.join("pages-1.img"))?,
+            parent.join("pages-1.img"),
+        )?;
+        std::os::unix::fs::symlink(".parent", captured.join("parent"))?;
+        let cache = cache(&root, 1 << 30);
+        cache.adopt("kept", &captured)?;
+        let lease = cache.existing("kept").context("the kept dump is cached")?;
+        assert_eq!(
+            std::fs::read(lease.path().join("parent/pages-1.img"))?,
+            b"pages"
+        );
         Ok(())
     }
 

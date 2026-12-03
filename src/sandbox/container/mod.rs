@@ -2912,7 +2912,12 @@ impl SandboxBackend for ContainerSandbox {
                 std::fs::remove_dir_all(&criu_dir)
                     .with_context(|| format!("remove {}", criu_dir.display()))?;
             } else if self.shared_pages {
-                match self.restores.dumps.acquire(&dump_id, &archive).await {
+                // The entry just kept, under the scoped key it was kept by.
+                let kept_lease = match self.restores.dumps.existing(&kept) {
+                    Some(lease) => Ok(lease),
+                    None => self.restores.dumps.acquire(&kept, &archive).await,
+                };
+                match kept_lease {
                     Ok(lease) => self.rebase(lease),
                     Err(err) => {
                         warn!(container = %self.container_id, error = %format_args!("{err:#}"), "cannot build later dumps on the snapshot's; they write copied memory whole")

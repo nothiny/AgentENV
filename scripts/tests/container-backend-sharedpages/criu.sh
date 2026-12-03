@@ -360,8 +360,9 @@ run_gaps() {
     : > "$d/log"
     kill -ALRM "$INIT"
     wait_line "$d" 'run-'
-    if grep -q '^gaps gap-zero 0$' "$d/log" && grep -q '^gaps run-intact 22$' "$d/log"; then
-        pass "gaps: MADV_DONTNEED zeroes a page read between runs and is refused on a mapped run"
+    if grep -q '^gaps gap-zero 0$' "$d/log" && grep -q '^gaps run-intact 22$' "$d/log" &&
+        grep -q '^gaps straddle-intact 22$' "$d/log"; then
+        pass "gaps: MADV_DONTNEED zeroes a page read between runs and is refused on a mapped run, also from before it"
     else
         fail "gaps: $(tr '\n' ';' < "$d/log")"
     fi
