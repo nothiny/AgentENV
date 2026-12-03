@@ -44,6 +44,9 @@ ublk() { find /dev -maxdepth 1 -name 'ublk*' -printf '%f\n' | sort; }
 mkdir -p "$out"
 exec 9>"$out/.lock"
 flock -n 9 || { echo "another run uses $out" >&2; exit 2; }
+# The machine and binaries this run measures (aenvbench/record.py).
+python3 -B "$HERE/aenvbench/record.py" "$out" "$0" "$exp" "$profiles" "$rounds" "$@" ||
+    echo "warning: no manifest written" >&2
 
 IFS=, read -ra list <<<"$profiles"
 

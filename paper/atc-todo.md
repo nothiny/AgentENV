@@ -17,6 +17,8 @@
 
 ## 1. 第一周验证点（任何一项不成立都要调整叙事）
 
+测试 prompt 在 [prompts/](prompts/README.md)：每项一份，整段复制给 Codex。
+
 - [ ] **V1 mapped_ratio**（yzd_106 可跑）
   - [ ] 合成负载：E5，读取 `nr_mapped`、`nr_overlaid`、`nr_share_read`
   - [ ] 真实负载：Jupyter/pandas 1 GB → snapshot → launch 4 个 → 5 轮 pause/resume
@@ -54,15 +56,15 @@
 ## 2. 开发
 
 - [x] D1 提交 12/03 的修复
-- [ ] D2 热集开关：nohot 与 stale 模式（`cfg.rs`、`dumps.rs:396`，约 0.5 天）
-- [ ] D3 `--no-share-root-map`（patch 0004 + `bundle.rs`，约 1 天）
-- [ ] D4 在所有实验里统计 `mapped_ratio`，目前只有 E5 收集（约 0.5 天）
+- [x] D2 热集开关：`container.dump_lazy_hotset`（nohot）；stale 由 hotset.sh 的工作负载构造，不需要开关
+- [x] D3 `--no-share-root-map`（patch 0004）+ `container.shared_pages_root_map`；profile `CT-share-u-naive`、`CT-share-u-rootmap`。naive 需要装新版 CRIU
+- [x] D4 `memory_samples` 统一记录 `share_mapped_ratio` 和 `share_coverage`（覆盖率能暴露 Bug 4）
 - [ ] D5 trace 格式（加入 think time 和组结构）、转换器、开环回放器 E15（约 3 天）
-- [ ] D6 负载：Python/Jupyter、Go、jemalloc 或 JVM，外加 DBVol（约 2 天）
+- [~] D6 负载：E18 已有 Python（glibc）、Python + jemalloc、Go；还缺 Jupyter 和 DBVol
 - [ ] D7 跨节点 E16：MinIO 加两节点，`tc netem`（约 1.5 天）
 - [ ] D8 CT-uffd，限 2 天，见 atc-plan.md 的 D8 说明
-- [ ] D9 `setup.sh`、`manifest.json`、`plots/`（约 1 天）
-- [ ] （可选）`BENCH_RESTORE_CONC` 环境变量，用于 V3
+- [x] D9 `scripts/bench/setup/setup.sh`、每次运行的 `manifest.json`、`scripts/benchmark/plots/`（4 张图）
+- [-] （可选）`BENCH_RESTORE_CONC` 环境变量：不需要，`--set restore_concurrency=N` 已经可以
 - [ ] （视 V1 结果）Bug 4：有子进程时的 VMA 共享
 
 ---

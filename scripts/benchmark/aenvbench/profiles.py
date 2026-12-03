@@ -73,6 +73,15 @@ PROFILES = {
                 note="hardened: shared pages + per-sandbox user namespace"),
         Profile("CT-nopre", "container", "runc", {"pre_dump_min_mb": 1 << 40},
                 note="ablation: no pre-dump"),
+        # A2, the evolution ablation: CT-share-u without background merges, and
+        # also without mapping from the chain root (needs the D3 CRIU).
+        Profile("CT-share-u-rootmap", "container", "runc",
+                {**SHARED, "user_namespace": True, "dump_flatten_depth": 0},
+                note="ablation: root mapping, no merge"),
+        Profile("CT-share-u-naive", "container", "runc",
+                {**SHARED, "user_namespace": True, "dump_flatten_depth": 0,
+                 "shared_pages_root_map": False},
+                note="ablation: neither root mapping nor merge"),
     ]
 }
 
