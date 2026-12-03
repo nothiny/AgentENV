@@ -1,0 +1,126 @@
+share-pages: dump small holes as zeros in dumps without a parent
+
+An allocator that rounds blocks up to a size class leaves a few pages of
+each block untouched: jemalloc's 80 KiB class holds 17 written pages and 3
+never touched. The image then holds runs of 17 pages, too short to map
+(SHARE_RUN_MIN_PAGES), and a --share-pages restore reads all of them.
+
+With --share-images-root, a dump without a parent writes a hole of up to
+--share-fill-holes pages (default 8; 0 turns it off) between dumped pages
+of a private anonymous VMA as the zeros the parasite reads there (the zero
+page: no memory is allocated), so the runs join. Never as a parent hole:
+the parent may hold other data there.
+
+diff --git a/criu/config.c b/criu/config.c
+--- a/criu/config.c
++++ b/criu/config.c
+@@ -414,6 +414,7 @@ void init_opts(void)
+ 	opts.final_state = TASK_DEAD;
+ 	opts.userns_base = -1;
+ 	opts.share_root_map = true;
++	opts.share_fill_holes = 8;
+ 	INIT_LIST_HEAD(&opts.ext_mounts);
+ 	INIT_LIST_HEAD(&opts.inherit_fds);
+ 	INIT_LIST_HEAD(&opts.external);
+@@ -704,6 +705,7 @@ int parse_options(int argc, char **argv, bool *usage_error, bool *has_exec_cmd,
+ 		{ "network-lock", required_argument, 0, 1100 },
+ 		{ "share-images-root", required_argument, 0, 1110 },
+ 		{ "share-pages-min-vma", required_argument, 0, 1111 },
++		{ "share-fill-holes", required_argument, 0, 1130 },
+ 		{ "share-stamp", required_argument, 0, 1112 },
+ 		{ "userns-base", required_argument, 0, 1113 },
+ 		{ "keep-root", no_argument, 0, 1120 },
+@@ -1049,6 +1051,9 @@ int parse_options(int argc, char **argv, bool *usage_error, bool *has_exec_cmd,
+ 		case 1111:
+ 			opts.share_pages_min_vma = atol(optarg);
+ 			break;
++		case 1130:
++			opts.share_fill_holes = atol(optarg);
++			break;
+ 		case 1112:
+ 			SET_CHAR_OPTS(share_stamp, optarg);
+ 			break;
+diff --git a/criu/include/cr_options.h b/criu/include/cr_options.h
+--- a/criu/include/cr_options.h
++++ b/criu/include/cr_options.h
+@@ -187,6 +187,8 @@ struct cr_options {
+ 	int share_pages_guard;
+ 	/* --no-share-root-map: map only ranges one image holds (an ablation) */
+ 	int share_root_map;
++	/* --share-fill-holes: holes of up to this many pages are dumped as zeros */
++	long share_fill_holes;
+ 	/* --share-pages maps only VMAs of at least this many pages */
+ 	long share_pages_min_vma;
+ 	/* Dump: private mappings of page images under this directory are anonymous memory */
+diff --git a/criu/mem.c b/criu/mem.c
+--- a/criu/mem.c
++++ b/criu/mem.c
+@@ -188,11 +188,30 @@ static bool is_stack(struct pstree_item *item, unsigned long vaddr)
+  * the memory contents is present in the parent image set.
+  */
+ 
++/*
++ * --share-fill-holes: with --share-images-root (dumps a --share-pages restore
++ * will map), a dump without a parent writes a hole of up to this many pages
++ * between dumped pages of a private anonymous VMA as the zeros it reads.
++ * An allocator that leaves a few pages of each block untouched (size-class
++ * rounding: 17 of 20 pages) otherwise splits the image into runs too short
++ * to map, and a restore reads all of them. Never a parent hole: the parent
++ * may hold other data there.
++ */
++static unsigned long share_fill_bytes(struct vma_area *vma, bool has_parent)
++{
++	if (!opts.share_images_root || has_parent || opts.share_fill_holes <= 0 ||
++	    !vma_area_is(vma, VMA_ANON_PRIVATE))
++		return 0;
++	return opts.share_fill_holes * PAGE_SIZE;
++}
++
+ static int generate_iovs(struct pstree_item *item, struct vma_area *vma, struct page_pipe *pp, pmc_t *pmc, u64 *pvaddr,
+ 			 bool has_parent)
+ {
+ 	unsigned long nr_scanned;
+ 	unsigned long pages[3] = {};
++	unsigned long fill = share_fill_bytes(vma, has_parent), nr_filled = 0;
++	bool dumped = false;
+ 	unsigned long vaddr;
+ 	bool dump_all_pages;
+ 	int ret = 0;
+@@ -209,6 +228,16 @@ static int generate_iovs(struct pstree_item *item, struct vma_area *vma, struct
+ 		/* If dump_all_pages is true, should_dump_page is called to get pme. */
+ 		next = should_dump_page(pmc, vma->e, vaddr, &softdirty);
+ 		if (!dump_all_pages && next != vaddr) {
++			/* A small hole after a dumped page, before another: dump it as zeros. */
++			if (fill && dumped && next > vaddr && next < vma->e->end && next - vaddr <= fill) {
++				for (; vaddr < next; vaddr += PAGE_SIZE, nr_scanned++) {
++					ret = page_pipe_add_page(pp, vaddr, 0);
++					if (ret)
++						goto out;
++					pages[2]++;
++					nr_filled++;
++				}
++			}
+ 			vaddr = next - PAGE_SIZE;
+ 			continue;
+ 		}
+@@ -241,8 +270,10 @@ static int generate_iovs(struct pstree_item *item, struct vma_area *vma, struct
+ 		}
+ 
+ 		pages[st]++;
++		dumped = true;
+ 	}
+ 
++out:
+ 	*pvaddr = vaddr;
+ 	cnt_add(CNT_PAGES_SCANNED, nr_scanned);
+ 	cnt_add(CNT_PAGES_SKIPPED_PARENT, pages[0]);
+@@ -250,6 +281,9 @@ static int generate_iovs(struct pstree_item *item, struct vma_area *vma, struct
+ 	cnt_add(CNT_PAGES_WRITTEN, pages[2]);
+ 
+ 	pr_info("Pagemap generated: %lu pages (%lu lazy) %lu holes\n", pages[2] + pages[1], pages[1], pages[0]);
++	if (nr_filled)
++		pr_info("share-pages: %lx-%lx: %lu pages of small holes dumped as zeros\n",
++			(unsigned long)vma->e->start, (unsigned long)vma->e->end, nr_filled);
+ 	return ret;
+ }
+ 

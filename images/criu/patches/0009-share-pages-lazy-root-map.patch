@@ -1,0 +1,179 @@
+share-pages: map a lazily fetched chain root, punch for later pages
+
+A chain root on FUSE (fetched as it is read) was not mapped from: writing a
+later dump's page over a page mapped from it first reads, so fetches, the
+page it replaces. Short runs were read instead, and with scattered writes
+across the chain nearly the whole root was fetched before the restore
+finished.
+
+Such a root is now mapped like any other (--no-share-lazy-root-map turns
+this off), and each run of pages a later dump holds is read into anonymous
+memory mapped over the root's (a punch), which cuts the recorded run in two
+for the restorer. A restore then fetches none of the root, and a sandbox
+only what it touches. Past SHARE_PUNCH_MAX punches in a task, pages are
+written over the root's mapping as before. The log counts the punches.
+
+diff --git a/criu/config.c b/criu/config.c
+--- a/criu/config.c
++++ b/criu/config.c
+@@ -415,6 +415,7 @@ void init_opts(void)
+ 	opts.userns_base = -1;
+ 	opts.share_root_map = true;
+ 	opts.share_fill_holes = 8;
++	opts.share_lazy_root_map = true;
+ 	INIT_LIST_HEAD(&opts.ext_mounts);
+ 	INIT_LIST_HEAD(&opts.inherit_fds);
+ 	INIT_LIST_HEAD(&opts.external);
+@@ -715,6 +716,7 @@ int parse_options(int argc, char **argv, bool *usage_error, bool *has_exec_cmd,
+ 		BOOL_OPT("share-pages", &opts.share_pages),
+ 		BOOL_OPT("share-pages-guard", &opts.share_pages_guard),
+ 		BOOL_OPT("share-root-map", &opts.share_root_map),
++		BOOL_OPT("share-lazy-root-map", &opts.share_lazy_root_map),
+ 		{},
+ 	};
+ 
+diff --git a/criu/include/cr_options.h b/criu/include/cr_options.h
+--- a/criu/include/cr_options.h
++++ b/criu/include/cr_options.h
+@@ -189,6 +189,8 @@ struct cr_options {
+ 	int share_root_map;
+ 	/* --share-fill-holes: holes of up to this many pages are dumped as zeros */
+ 	long share_fill_holes;
++	/* --no-share-lazy-root-map: do not map a lazily fetched chain root */
++	int share_lazy_root_map;
+ 	/* --share-pages maps only VMAs of at least this many pages */
+ 	long share_pages_min_vma;
+ 	/* Dump: private mappings of page images under this directory are anonymous memory */
+diff --git a/criu/mem.c b/criu/mem.c
+--- a/criu/mem.c
++++ b/criu/mem.c
+@@ -1581,8 +1581,20 @@ struct share_base {
+ 	struct vma_area *vma;
+ 	unsigned long *start, *end;
+ 	int nr, size, cur;
++	/* The root is lazily fetched: later pages go into punched anonymous memory. */
++	bool lazy;
++	/* Ranges punched in this task, up to SHARE_PUNCH_MAX. */
++	unsigned int punched;
+ };
+ 
++/*
++ * Punches over a lazily fetched root keep its pages out of reach of the
++ * writes over them, at the cost of two more VMAs each; past this many in a
++ * task, the rest are written over the root's pages (copied on write, which
++ * fetches them).
++ */
++#define SHARE_PUNCH_MAX 16384
++
+ static int share_base_add(struct share_base *b, unsigned long start, unsigned long end)
+ {
+ 	if (b->nr == b->size) {
+@@ -1607,8 +1619,10 @@ static int share_base_add(struct share_base *b, unsigned long start, unsigned lo
+ /*
+  * Whether the root's pages image is a lazily fetched file (the server's FUSE
+  * mount): writing a page over one mapped from it first reads the page it
+- * replaces, which fetches it, one page at a time. There only ranges one image
+- * holds are mapped, as without a root mapping.
++ * replaces, which fetches it. Such a root is mapped all the same (unless
++ * --no-share-lazy-root-map), and the pages later dumps hold are read into
++ * anonymous memory punched over it (share_punch()), so a restore fetches
++ * none of the root, and a sandbox only what it touches.
+  */
+ static bool share_root_lazy(struct page_read *root)
+ {
+@@ -1639,8 +1653,14 @@ static int share_map_root(struct pstree_item *t, struct vma_area *vma, struct pa
+ 
+ 	b->vma = vma;
+ 	b->nr = b->cur = 0;
+-	if (!opts.share_root_map || root == pr || share_root_lazy(root))
++	b->lazy = false;
++	if (!opts.share_root_map || root == pr)
+ 		return 0;
++	if (share_root_lazy(root)) {
++		if (!opts.share_lazy_root_map)
++			return 0;
++		b->lazy = true;
++	}
+ 
+ 	page_read_save(root, &pos);
+ 	for (i = pr->curr_pme; i < pr->nr_pmes;) {
+@@ -1687,6 +1707,61 @@ out:
+ 	return ret;
+ }
+ 
++/*
++ * Cuts [s, e) out of the recorded run that holds it (the restorer moves runs
++ * as single VMAs, and a punch splits one).
++ */
++static int share_run_cut(struct pstree_item *t, unsigned long s, unsigned long e)
++{
++	struct share_run_item *item, *rest;
++
++	list_for_each_entry_reverse(item, &rsti(t)->share_runs, l) {
++		unsigned long rs = item->run.start, re = rs + item->run.len;
++
++		if (s < rs || e > re)
++			continue;
++		if (e < re) {
++			rest = xmalloc(sizeof(*rest));
++			if (!rest)
++				return -1;
++			rest->run.start = e;
++			rest->run.len = re - e;
++			list_add(&rest->l, &item->l);
++		}
++		item->run.len = s - rs;
++		if (!item->run.len) {
++			list_del(&item->l);
++			xfree(item);
++		}
++		return 0;
++	}
++	return 0;
++}
++
++/*
++ * Replaces the nr pages at va (at p) mapped from a lazily fetched root with
++ * anonymous memory, for a later dump's copy to be read into: writing over
++ * the root's mapping would fetch the page it replaces. Returns 1 if it did,
++ * 0 past SHARE_PUNCH_MAX (the caller writes over the mapping), -1 on error.
++ */
++static int share_punch(struct pstree_item *t, struct share_base *b, unsigned long va, unsigned long nr, void *p)
++{
++	void *m;
++
++	if (b->punched >= SHARE_PUNCH_MAX)
++		return 0;
++	m = mmap(p, nr * PAGE_SIZE, b->vma->e->prot | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
++	if (m != p) {
++		pr_perror("share-pages: can't punch %lu pages at %lx", nr, va);
++		return -1;
++	}
++	if (share_run_cut(t, va, va + nr * PAGE_SIZE))
++		return -1;
++	if (++b->punched == SHARE_PUNCH_MAX)
++		pr_warn("share-pages: %u punches over a lazy root; writing the rest over it\n", b->punched);
++	return 1;
++}
++
+ /*
+  * Restores the nr pages at va, at p in the premapped VMA, all of them in the
+  * current pagemap entry of pr, around the ranges share_map_root() mapped
+@@ -1723,6 +1798,8 @@ static int share_premapped_pages(struct pstree_item *t, struct vma_area *vma, st
+ 		} else {
+ 			if (!n)
+ 				n = lim;
++			if (in_base && b->lazy && share_punch(t, b, va, n, p) < 0)
++				return -1;
+ 			ret = pr->read_pages(pr, va, n, p, PR_ASYNC);
+ 			if (ret < 0)
+ 				return ret;
+@@ -1949,6 +2026,8 @@ err_read:
+ 	pr_info("nr_mapped:         %u\n", share.mapped);
+ 	pr_info("nr_overlaid:       %u\n", share.overlaid);
+ 	pr_info("nr_share_read:     %u\n", share.read);
++	if (base.punched)
++		pr_info("nr_share_punched:  %u\n", base.punched);
+ 
+ 	return 0;
+ 

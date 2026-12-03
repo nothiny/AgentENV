@@ -194,6 +194,15 @@ def launch_batch(ctx, template, n):
     return ids
 
 
+def settle(ctx):
+    """--settle-s: a pause between levels, so the warm pool refills (each
+    network slot takes about a second to build) and a level does not pay
+    for the one before it."""
+    seconds = float(getattr(ctx.args, "settle_s", None) or 0)
+    if seconds > 0:
+        time.sleep(seconds)
+
+
 def memory_samples(ctx, ids, state, **fields):
     share_samples(ctx, ids, state=state, **fields)
     rows = probe.sandbox_memory(ctx.server, ids, shared=ctx.shared)
@@ -215,6 +224,7 @@ def e3(ctx):
         ids = launch_batch(ctx, template, n)
         memory_samples(ctx, ids, "after-verify", n=n)
         delete_all(ctx.server, ids)
+        settle(ctx)
 
 
 # -- E4: fork fan-out ----------------------------------------------------------------
@@ -241,6 +251,7 @@ def e4(ctx):
                 ctx.rec.sample(f"fork_{key}", number(cap, key), n=count)
         memory_samples(ctx, kids, "after-verify", n=count)
         delete_all(ctx.server, kids)
+        settle(ctx)
 
 
 # -- E5: pause / resume --------------------------------------------------------------
@@ -269,8 +280,7 @@ def e5(ctx):
         ready = first_exec_ms(ctx.server, sid, start)
         ctx.rec.sample("resume_ms", r["ms"], ok=r["status"] // 100 == 2, **cycle)
         ctx.rec.sample("resume_ready_ms", ready, ok=ready is not None, **cycle)
-        for metric, value in restore_log_samples(ctx.rec.dir, sid, i).items():
-            ctx.rec.sample(metric, value, **cycle)
+        record_restore(ctx, sid, i, **cycle)
         ctx.rec.check("resumed verifies", ctx.ws.verify(sid)[0], iteration=i)
 
 
@@ -348,6 +358,20 @@ def restore_log_samples(directory, sid, iteration):
     except OSError:
         return {}
     return {k: v for k, v in share_counts(data.decode(errors="replace")).items() if v is not None}
+
+
+def record_restore(ctx, sid, tag, **fields):
+    """Keeps the sandbox's last restore log in the round (criu-logs/restore-TAG.log)
+    and records its share-pages counts, once: memory_samples skips a restore
+    recorded here."""
+    counts = restore_log_samples(ctx.rec.dir, sid, tag)
+    try:
+        ctx.extra.setdefault("share_logs", set()).add((sid, restore_log(sid).stat().st_mtime_ns))
+    except OSError:
+        pass
+    for metric, value in counts.items():
+        ctx.rec.sample(metric, value, sandbox=sid, **fields)
+    return counts
 
 
 def share_samples(ctx, ids, **fields):

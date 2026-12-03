@@ -13,30 +13,52 @@ DONTNEED guard keeps), and checks that every sandbox ends each cycle in the
 same heap state.
 """
 
+import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from .experiments import delete_all, launch_batch_plain, memory_samples, mib, restore_log_samples
+from .experiments import delete_all, launch_batch_plain, memory_samples, mib, record_restore
 
 D = "/root/bench"
 
 PY = r'''
 import gc, hashlib, os, random, sys, time
 MIB = int(sys.argv[1]); D = "/root/bench"; CHUNK = 64 * 1024
+# full: hash every object at every step (iterating them writes their reference
+# counts, which dirties their pages, as a program that reads its objects does);
+# incremental (default): keep a sum of per-entry hashes, touching only what changes.
+FULL = os.environ.get("BENCH_ZOO_DIGEST", "incremental") == "full"
+M = (1 << 64) - 1
 base = random.Random(1).randbytes(CHUNK)
+def h(b):
+    return int.from_bytes(hashlib.blake2b(b, digest_size=8).digest(), "little")
 def chunk(i):
     b = bytearray(base); b[0:8] = i.to_bytes(8, "little"); return b
 big = [chunk(i) for i in range(MIB * 2**20 * 6 // 10 // CHUNK)]
 small = [{"k": i, "v": str(i) * 4} for i in range(MIB * 2**20 * 4 // 10 // 250)]
+hb = [h(b) for b in big]
+hs = [h(repr(d).encode()) for d in small]
+total = (sum(hb) + sum(hs)) & M
 def digest():
-    h = hashlib.sha256()
-    for b in big: h.update(b)
-    for d in small[::31]: h.update(repr(d).encode())
-    h.update(str((len(big), len(small))).encode())
-    return h.hexdigest()
+    if FULL:
+        d = hashlib.sha256()
+        for b in big: d.update(b)
+        for x in small[::31]: d.update(repr(x).encode())
+        d.update(str((len(big), len(small))).encode())
+        return d.hexdigest()
+    return f"{total:016x}-{len(big)}-{len(small)}"
 def put(name, text):
     with open(f"{D}/{name}.tmp", "w") as f: f.write(text)
     os.replace(f"{D}/{name}.tmp", f"{D}/{name}")
+def trim():
+    # Give freed memory back: glibc keeps it unless asked (malloc_trim
+    # madvises the free pages); under jemalloc the symbol is glibc's, a no-op
+    # there, and MALLOC_CONF's decay 0 purges on free.
+    try:
+        import ctypes
+        ctypes.CDLL(None).malloc_trim(0)
+    except (OSError, AttributeError):
+        pass
 put("ready", digest())
 last = ""
 while True:
@@ -47,13 +69,23 @@ while True:
     last = cmd
     num, op = cmd.split()[:2]; num = int(num); r = random.Random(1000 + num)
     if op == "step":
-        for k in r.sample(range(len(big)), len(big) // 50): big[k][8:16] = num.to_bytes(8, "little")
-        for k in r.sample(range(len(big)), len(big) // 20): big[k] = chunk(k)
-        for k in r.sample(range(len(small)), len(small) // 50): small[k] = {"k": k, "v": str(num) * 4}
+        for k in r.sample(range(len(big)), len(big) // 50):
+            big[k][8:16] = num.to_bytes(8, "little")
+            nh = h(big[k]); total = (total - hb[k] + nh) & M; hb[k] = nh
+        for k in r.sample(range(len(big)), len(big) // 20):
+            big[k] = chunk(k)
+            nh = h(big[k]); total = (total - hb[k] + nh) & M; hb[k] = nh
+        for k in r.sample(range(len(small)), len(small) // 50):
+            small[k] = {"k": k, "v": str(num) * 4}
+            nh = h(repr(small[k]).encode()); total = (total - hs[k] + nh) & M; hs[k] = nh
     elif op == "shrink":
-        del big[len(big) // 2:]; del small[len(small) // 2:]
+        total = (total - sum(hb[len(big) // 2:]) - sum(hs[len(small) // 2:])) & M
+        del big[len(big) // 2:]; del hb[len(hb) // 2:]
+        del small[len(small) // 2:]; del hs[len(hs) // 2:]
     gc.collect()
-    if op == "shrink": time.sleep(3)  # allocator decay (jemalloc dirty_decay_ms=1000)
+    if op == "shrink":
+        trim()
+        time.sleep(3)
     put("done", f"{num} {digest()}\n")
 '''
 
@@ -142,12 +174,12 @@ func main() {
 
 RUNTIMES = {
     "py": {"image": "docker.io/library/python:3.12", "file": "zoo.py", "source": PY,
-           "start": "python3 /root/bench/zoo.py {mib}"},
+           "start": "env BENCH_ZOO_DIGEST={digest} python3 /root/bench/zoo.py {mib}"},
     "pyjemalloc": {"image": "docker.io/library/python:3.12", "file": "zoo.py", "source": PY,
                    "setup": "apt-get update -qq >/dev/null && apt-get install -y -qq libjemalloc2 >/dev/null"
                             " && ls /usr/lib/x86_64-linux-gnu/libjemalloc.so.2",
-                   "start": "env LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2"
-                            " MALLOC_CONF=dirty_decay_ms:1000,muzzy_decay_ms:0"
+                   "start": "env BENCH_ZOO_DIGEST={digest} LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2"
+                            " MALLOC_CONF=background_thread:true,dirty_decay_ms:0,muzzy_decay_ms:0"
                             " python3 /root/bench/zoo.py {mib}"},
     "go": {"image": "docker.io/library/golang:1.22", "file": "main.go", "source": GO,
            "setup": "cd /root/bench && export PATH=/usr/local/go/bin:$PATH GOCACHE=/root/.cache/go"
@@ -175,7 +207,8 @@ def runtime(ctx, name, rt, size, n, cycles):
         if s["code"] != 0:
             server.delete(src)
             return
-    start = rt["start"].format(mib=size)
+    # BENCH_ZOO_DIGEST (incremental, full): see PY; recorded in env.json.
+    start = rt["start"].format(mib=size, digest=os.environ.get("BENCH_ZOO_DIGEST", "incremental"))
     server.exec(src, f"cd {D} && nohup {start} > {D}/out 2>&1 &", user="root")
     want = ""
     deadline = time.monotonic() + 1200
@@ -194,8 +227,7 @@ def runtime(ctx, name, rt, size, n, cycles):
     ids = launch_batch_plain(ctx, snap, n)
     ctx.rec.check(f"{name} launches", len(ids) == n, n=len(ids))
     for j, sid in enumerate(ids):
-        for metric, value in restore_log_samples(ctx.rec.dir, sid, f"{name}-launch-{j}").items():
-            ctx.rec.sample(metric, value, lang=name, phase="launch", sandbox=sid)
+        record_restore(ctx, sid, f"{name}-launch-{j}", lang=name, phase="launch")
     same = [server.exec(i, f"pgrep -f '/root/bench/[z]oo' >/dev/null && cat {D}/ready", user="root")["stdout"].strip()
             for i in ids]
     ctx.rec.check(f"{name} launches keep the heap", all(s == want for s in same))
@@ -215,8 +247,7 @@ def runtime(ctx, name, rt, size, n, cycles):
             ctx.rec.sample("pause_ms", p["ms"], ok=p["status"] // 100 == 2, lang=name, cycle=c)
             q = server.resume(ids[0], check=False)
             ctx.rec.sample("resume_ms", q["ms"], ok=q["status"] // 100 == 2, lang=name, cycle=c)
-            for metric, value in restore_log_samples(ctx.rec.dir, ids[0], f"{name}-resume-{c}").items():
-                ctx.rec.sample(metric, value, lang=name, phase="resume", cycle=c)
+            record_restore(ctx, ids[0], f"{name}-resume-{c}", lang=name, phase="resume", cycle=c)
     delete_all(server, ids)
     server.delete_snapshot(snap)
 
