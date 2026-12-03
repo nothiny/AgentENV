@@ -195,6 +195,7 @@ def launch_batch(ctx, template, n):
 
 
 def memory_samples(ctx, ids, state, **fields):
+    share_samples(ctx, ids, state=state, **fields)
     rows = probe.sandbox_memory(ctx.server, ids, shared=ctx.shared)
     for sid, row in rows.items():
         for key in ("pss_kb", "private_kb", "rss_kb", "anon_kb", "image_mapped_kb"):
@@ -302,8 +303,43 @@ def pause_chain_samples(sid):
     return samples
 
 
+SHARE_COUNTS = {"mapped": "share_mapped_pages", "overlaid": "share_overlaid_pages",
+                "share_read": "share_read_pages", "restored_pages": "restored_pages"}
+
+
+def share_counts(text):
+    """The page counts a patched CRIU's restore log reports, summed over its
+    processes, and two shares of them:
+
+      share_mapped_ratio  mapped / (mapped + overlaid + read): of the memory
+                          that could be mapped from the dump, what was
+      share_coverage      mapped / (mapped + restored): of all the private
+                          memory restored, what was mapped (memory CRIU does
+                          not map at all, e.g. of a process with children,
+                          counts as restored)
+
+    Empty for a log without share-pages counts (a copy restore, a cold
+    create)."""
+    counts = {}
+    for field, value in re.findall(
+            r"\bnr_(mapped|overlaid|share_read|restored_pages):\s*(\d+)\b", text):
+        counts[SHARE_COUNTS[field]] = counts.get(SHARE_COUNTS[field], 0) + int(value)
+    if "share_mapped_pages" not in counts:
+        return {}
+    mapped = counts["share_mapped_pages"]
+    shareable = mapped + counts.get("share_overlaid_pages", 0) + counts.get("share_read_pages", 0)
+    counts["share_mapped_ratio"] = mapped / shareable if shareable else None
+    total = mapped + counts.get("restored_pages", 0)
+    counts["share_coverage"] = mapped / total if total else None
+    return counts
+
+
+def restore_log(sid):
+    return HOME / "container/sandboxes" / sid / "criu/restore.log"
+
+
 def restore_log_samples(directory, sid, iteration):
-    source = HOME / "container/sandboxes" / sid / "criu/restore.log"
+    source = restore_log(sid)
     target = directory / "criu-logs" / f"restore-{iteration}.log"
     try:
         data = source.read_bytes()
@@ -311,13 +347,28 @@ def restore_log_samples(directory, sid, iteration):
         target.write_bytes(data)
     except OSError:
         return {}
-    names = {"mapped": "mapped", "overlaid": "overlaid", "share_read": "read"}
-    samples = {}
-    for field, value in re.findall(r"\bnr_(mapped|overlaid|share_read):\s*(\d+)\b",
-                                   data.decode(errors="replace")):
-        metric = f"share_{names[field]}_pages"
-        samples[metric] = samples.get(metric, 0) + int(value)
-    return samples
+    return {k: v for k, v in share_counts(data.decode(errors="replace")).items() if v is not None}
+
+
+def share_samples(ctx, ids, **fields):
+    """Records the share-pages counts of each sandbox's last restore, once
+    per restore (a restore log seen before, unchanged, is skipped)."""
+    if ctx.server.profile.backend != "container" or not ctx.shared:
+        return
+    seen = ctx.extra.setdefault("share_logs", set())
+    for sid in ids:
+        log = restore_log(sid)
+        try:
+            key = (sid, log.stat().st_mtime_ns)
+            if key in seen:
+                continue
+            text = log.read_text(errors="replace")
+        except OSError:
+            continue
+        seen.add(key)
+        for metric, value in share_counts(text).items():
+            if value is not None:
+                ctx.rec.sample(metric, value, sandbox=sid, **fields)
 
 
 def pause_dump_mib(sandbox_id):

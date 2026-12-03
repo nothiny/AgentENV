@@ -18,14 +18,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from aenvbench import experiments, guest, probe, profiles, rl  # noqa: E402
+from aenvbench import experiments, guest, probe, profiles, rl, zoo  # noqa: E402
 from aenvbench.record import Recorder, Sampler  # noqa: E402
 from aenvbench.server import Server  # noqa: E402
 
-ALL = {**experiments.EXPERIMENTS, **rl.EXPERIMENTS}
+ALL = {**experiments.EXPERIMENTS, **rl.EXPERIMENTS, **zoo.EXPERIMENTS}
 WORKLOADS = {"E1": "W-idle", "E2": "W-idle", "E3": "W-mem", "E4": "W-mem", "E5": "W-mem",
              "E6": "W-write-p", "E7": "W-mem", "E8": "W-interleave-k", "E9": "W-micro",
-             "E10": "W-py", "E11": "W-swe", "E12": "W-swe", "E13": "W-swe", "E14": "mixed"}
+             "E10": "W-py", "E11": "W-swe", "E12": "W-swe", "E13": "W-swe", "E14": "mixed", "E18": "W-zoo"}
 
 
 def parse(argv):

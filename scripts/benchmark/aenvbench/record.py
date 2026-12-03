@@ -1,7 +1,10 @@
 """Where a round's data goes (spec section 7).
 
-<round dir>/env.json        commit, CRIU, kernel, CPU, memory, file system,
-                            profile, server.toml, seed
+<out>/manifest.json         the machine and the binaries when run.sh started,
+                            with its arguments (manifest-<time>.json for each
+                            start; manifest.json is the latest)
+<round dir>/env.json        the same machine fields, and profile, server.toml,
+                            seed
 <round dir>/samples.jsonl   one sample per line
 <round dir>/resources.jsonl periodic node samples (see probe.node_sample)
 <round dir>/checks.jsonl    correctness checks
@@ -12,6 +15,7 @@ import json
 import os
 import platform
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -35,7 +39,15 @@ def sha256_file(path):
         return None
 
 
-def environment(profile, seed=None, extra=None):
+def _read(path):
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return None
+
+
+def machine():
+    """The machine, the code and the binaries a run measures."""
     cpu = ""
     try:
         cpu = next(l.split(":", 1)[1].strip() for l in open("/proc/cpuinfo")
@@ -57,14 +69,38 @@ def environment(profile, seed=None, extra=None):
         "cgroup_memory_max": Path("/sys/fs/cgroup/memory.max").read_text().strip()
         if Path("/sys/fs/cgroup/memory.max").exists() else None,
         "state_fs": _run("findmnt", "-no", "FSTYPE", "-T", "/state"),
+        "git_branch": _run("git", "-C", "/src", "rev-parse", "--abbrev-ref", "HEAD"),
+        "server": os.environ.get("BENCH_SERVER", "/target/debug/server"),
+        "server_sha256": sha256_file(os.environ.get("BENCH_SERVER", "/target/debug/server")),
+        "cli_sha256": sha256_file(os.environ.get("BENCH_CLI", "/target/debug/aenv")),
+        "unprivileged_userfaultfd": _read("/proc/sys/vm/unprivileged_userfaultfd"),
+        "cpu_governor": _read("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"),
+        "bench_env": {k: v for k, v in sorted(os.environ.items())
+                      if k.startswith(("BENCH_", "AENV_CONTAINER_", "HOT_"))},
+        "uptime": _run("uptime"),
+    }
+
+
+def environment(profile, seed=None, extra=None):
+    return {
+        **machine(),
         "profile": profile.name,
         "backend": profile.backend,
         "runtime": profile.runtime,
         "seed": seed,
-        "uptime": _run("uptime"),
         "started_ns": time.time_ns(),
         **(extra or {}),
     }
+
+
+def write_manifest(out, argv):
+    """OUT/manifest-<time>.json, copied to OUT/manifest.json."""
+    data = {**machine(), "argv": argv, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "started_ns": time.time_ns()}
+    text = json.dumps(data, indent=2) + "\n"
+    out = Path(out)
+    (out / f"manifest-{time.strftime('%Y%m%d-%H%M%S')}.json").write_text(text)
+    (out / "manifest.json").write_text(text)
 
 
 class Recorder:
@@ -137,3 +173,8 @@ class Sampler(threading.Thread):
     def stop(self):
         self._stop.set()
         self.join(timeout=self.period + 5)
+
+
+if __name__ == "__main__":
+    # run.sh: record.py OUT ARGV...
+    write_manifest(sys.argv[1], sys.argv[2:])
