@@ -1,11 +1,4 @@
-From 34e909fe40cd11aa4eadc278f76dbc76daa4d3f0 Mon Sep 17 00:00:00 2001
-From: nothiny <yinzida25@mails.ucas.ac.cn>
-Date: Thu, 3 Dec 2026 17:56:35 +0800
-Subject: [PATCH] 0010-share-pages-sort-runs
-
----
- criu/mem.c | 38 +++++++++++++++++++++++++++-----------
- 1 file changed, 27 insertions(+), 11 deletions(-)
+share-pages: sort and cut overlapping page runs by address
 
 diff --git a/criu/mem.c b/criu/mem.c
 index 0ba40d3..74cd352 100644
@@ -74,6 +67,3 @@ index 0ba40d3..74cd352 100644
  	}
  	return 0;
  }
--- 
-2.34.1
-

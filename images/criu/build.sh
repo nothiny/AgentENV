@@ -30,7 +30,8 @@ if [ "${CRIU_LINUX_616_COMPAT:-0}" = 1 ]; then
     git -C "$OUT/build/criu" apply "$HERE/compat/linux-6.16-socket-options.patch"
 fi
 
-docker run --rm -v "$OUT/build/criu:/criu" -w /criu "$IMAGE" bash -c '
+docker run --rm -e OWNER="$(id -u)" -e GROUP="$(id -g)" \
+    -v "$OUT/build/criu:/criu" -w /criu "$IMAGE" bash -c '
     set -e
     apt-get update -qq
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
@@ -38,8 +39,8 @@ docker run --rm -v "$OUT/build/criu:/criu" -w /criu "$IMAGE" bash -c '
         protobuf-c-compiler libprotobuf-dev libprotobuf-c-dev libcap-dev \
         libnl-3-dev libnet1-dev libbsd-dev libnftables-dev libgnutls28-dev \
         uuid-dev >/dev/null
-    make -j"$(nproc)" criu >/dev/null
-    chown -R '"$(id -u):$(id -g)"' /criu
+    setpriv --reuid="$OWNER" --regid="$GROUP" --clear-groups \
+        make -j"$(nproc)" criu >/dev/null
 '
 cp "$OUT/build/criu/criu/criu" "$OUT/criu"
 # It runs where the packaged criu does (the dev container), not on the host.
