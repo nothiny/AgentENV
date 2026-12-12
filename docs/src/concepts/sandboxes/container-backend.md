@@ -216,3 +216,11 @@ container keys (`runtime`, `restore_concurrency`, `dump_cache_mb`,
 `dump_lazy_fetch_concurrency`, `shared_pages`,
 `shared_pages_discard`, `shared_pages_min_vma_mb`, `dump_flatten_depth`,
 `criu_path`, `criu_network_lock`).
+
+## Comparing snapshot behavior
+
+From the repository root, see `scripts/benchmark/oci/README.md` for a
+three-profile comparison of Firecracker, runc with stock CRIU, and runc
+with shared pages and incremental dumps. It verifies a resident process,
+rootfs and managed volume across capture, launch, pause, resume and full
+fork before reporting latency and memory use.

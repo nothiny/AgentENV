@@ -105,6 +105,9 @@ task's `share_runs` sorted by address and `share_run_cut` cuts arbitrary
 overlaps across them, so out-of-order parent ranges or punched holes never
 leave unsorted runs for the restorer's split-VMA `mremap` loop.
 
+`patches/0011-share-pages-guard-syscall-first.patch` checks the syscall
+number first so only the madvise path needs the architecture check.
+
 `patches/0012-share-pages-map-upper-runs.patch`: over a chain root mapped
 by 0004, a run of at least `--share-upper-map-min-pages` (default 64)
 pages whose newest copy a later dump holds is mapped `MAP_PRIVATE` from
@@ -224,7 +227,7 @@ modes with CRIU's userfaultfd restore (`--lazy-pages`), which gets
 ## Build
 
 ```bash
-images/criu/build.sh /var/tmp/i_yinzida/aenv-ct/state/criu-shared
+images/criu/build.sh /var/tmp/aenv-criu-shared
 ```
 
 This clones CRIU `v4.1.1`, applies the patches and builds in a throwaway
@@ -243,9 +246,10 @@ by setting `CRIU_LINUX_616_COMPAT=1`:
 CRIU_LINUX_616_COMPAT=1 images/criu/build.sh /state/criu-linux-616
 ```
 
-Point `container.criu_path` at the resulting binary, or set `BENCH_CRIU`
-when running benchmarks. Keep the compatibility build in its own output
-directory so the original binary stays available for baseline runs.
+Point `container.criu_path` at the resulting binary, or pass it via `--criu`
+to [the three-profile benchmark](../../scripts/benchmark/oci/README.md).
+Keep the compatibility build in its own output directory so the original
+binary stays available for baseline runs.
 
 ## Test
 

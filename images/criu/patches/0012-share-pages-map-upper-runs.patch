@@ -1,13 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: nothiny <yinzida25@mails.ucas.ac.cn>
-Date: Sat, 5 Dec 2026 10:30:00 +0800
-Subject: [PATCH] 0012-share-pages-map-upper-runs
-
----
- criu/config.c             | 10 ++++++
- criu/include/cr_options.h |  7 ++++
- criu/mem.c                | 89 ++++++++++++++++++++++++++++++++++++++++++++++-
- 3 files changed, 105 insertions(+), 1 deletion(-)
+share-pages: map long contiguous runs from upper dump layers
 
 diff --git a/criu/config.c b/criu/config.c
 index 61f7ca3..3c5ee40 100644
