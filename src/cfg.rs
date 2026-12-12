@@ -199,6 +199,9 @@ pub struct ContainerConfig {
     /// hot set.
     #[config(default = true)]
     pub dump_lazy_hotset: bool,
+    /// Resolve the hot pages against the published chain after merging its root.
+    #[config(default = false)]
+    pub dump_lazy_hotset_remap: bool,
     /// Prototype: restored sandboxes (snapshot launches, full fork children,
     /// resumes) map their dump's memory copy-on-write instead of copying
     /// it, so sandboxes restored from one dump share its pages, and their own
@@ -2042,6 +2045,7 @@ mod tests {
         assert!(!config.container.dump_lazy_fetch);
         assert_eq!(config.container.dump_lazy_fetch_concurrency, 4);
         assert!(config.container.dump_lazy_hotset);
+        assert!(!config.container.dump_lazy_hotset_remap);
         assert_eq!(
             config.container.shared_pages_discard,
             SharedPagesDiscard::Fail

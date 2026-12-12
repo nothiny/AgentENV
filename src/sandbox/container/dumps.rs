@@ -413,15 +413,58 @@ impl DumpCache {
             levels.push(lease);
         }
         if !served.is_empty() {
-            let hot = if crate::cfg::ConfigManager::global_config()
-                .container
-                .dump_lazy_hotset
-            {
-                hot
+            let config = &crate::cfg::ConfigManager::global_config().container;
+            let root_layer = &layers[0];
+            let mut matched_runs = 0;
+            let mut non_lazy_runs = 0;
+            let mut dropped_runs = 0;
+            for file_runs in hot {
+                let Some((layer, file)) = layers
+                    .iter()
+                    .find(|layer| layer.digest == file_runs.digest)
+                    .and_then(|layer| {
+                        layer
+                            .files
+                            .iter()
+                            .find(|file| file.name == file_runs.file)
+                            .map(|file| (layer, file))
+                    })
+                else {
+                    dropped_runs += file_runs.runs.len();
+                    continue;
+                };
+                for &(first, count) in &file_runs.runs {
+                    if count == 0 || first.saturating_add(count) > file.size / 4096 {
+                        dropped_runs += 1;
+                    } else if layer.digest == root_layer.digest && layer.source.is_some() {
+                        matched_runs += 1;
+                    } else {
+                        non_lazy_runs += 1;
+                    }
+                }
+            }
+            info!(
+                dump = %top.digest,
+                hot_enabled = config.dump_lazy_hotset,
+                matched_runs,
+                non_lazy_runs,
+                dropped_runs,
+                "lazy dump hot runs classified"
+            );
+            let mapped_hot;
+            let hot = if !config.dump_lazy_hotset {
+                &[][..]
+            } else if config.dump_lazy_hotset_remap {
+                mapped_hot = hot
+                    .iter()
+                    .filter(|entry| entry.digest == root_layer.digest)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                &mapped_hot
             } else {
-                &[]
+                hot
             };
-            let root = (layers.len() > 1).then(|| layers[0].hex());
+            let root = (layers.len() > 1).then(|| root_layer.hex());
             self.lazy()?.prefetch(&served, hot, top.hex(), root);
         }
         let mut lease = self

@@ -56,6 +56,8 @@ snapshot_dump_layout = "self-contained"
 dump_lazy_fetch = false
 # Ranged reads in flight at once for the background fetch.
 dump_lazy_fetch_concurrency = 4
+# Resolve hot virtual pages against the published chain after merges.
+dump_lazy_hotset_remap = false
 # Prototype: restored sandboxes (snapshot launches, full fork children,
 # resumes) map their dump's memory copy-on-write instead of copying it, so
 # sandboxes restored from one dump share its pages, and their own snapshots,
@@ -70,6 +72,8 @@ shared_pages_discard = "fail"
 # With shared_pages, only mappings of at least this many MiB are mapped from
 # the dump; smaller ones are copied. 0 maps any.
 shared_pages_min_vma_mb = 0
+# Map long runs from later chain layers too (requires CRIU patch 0012).
+shared_pages_upper_map = false
 # With shared_pages and criu_path built with images/criu's patch 0005: merge a
 # sandbox's dump chain into one dump in the background once it is this many
 # levels deep; later dumps build on the merged one. 0 never merges.

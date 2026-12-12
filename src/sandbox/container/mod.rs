@@ -199,7 +199,9 @@ impl ContainerSandboxFactory {
             && if custom_criu {
                 shared_pages_support(&criu)
             } else {
-                warn!("container.shared_pages needs a usable container.criu_path; launches copy their memory");
+                warn!(
+                    "container.shared_pages needs a usable container.criu_path; launches copy their memory"
+                );
                 false
             };
         crate::types::set_container_shared_pages(shared_pages);
@@ -1263,8 +1265,8 @@ impl ContainerSandbox {
             .map_err(SandboxCaptureError::recoverable)?;
         let dir = fork::CaptureDir::create(&self.paths.captures_base)
             .map_err(SandboxCaptureError::recoverable)?;
-        let (criu_dir, rootfs_image_config) = self
-            .capture_frozen(dir.path(), "container-fork-seal", "a full fork")
+        let (criu_dir, rootfs_image_config, _) = self
+            .capture_frozen(dir.path(), "container-fork-seal", "a full fork", false)
             .await?;
         if self.shared_pages {
             match self.restores.dumps.link(&criu_dir) {
@@ -1287,7 +1289,8 @@ impl ContainerSandbox {
         dir: &Path,
         failpoint: &str,
         purpose: &str,
-    ) -> SandboxCaptureResult<(PathBuf, PathBuf)> {
+        collect_hot: bool,
+    ) -> SandboxCaptureResult<(PathBuf, PathBuf, hotset::VirtualPages)> {
         self.refuse_writable_attached_drives()?;
         if self.has_exited() {
             return Err(SandboxCaptureError::terminal(anyhow!(
@@ -1320,6 +1323,7 @@ impl ContainerSandbox {
         let rootfs_mount = self.work_dir.join("rootfs");
         let frozen = Instant::now();
         let mut dumped = None;
+        let mut hot = hotset::VirtualPages::new();
         self.runtime
             .pause(&self.container_id)
             .await
@@ -1340,6 +1344,18 @@ impl ContainerSandbox {
                 .map_err(SandboxCaptureError::recoverable)?;
             phases.checkpoint = Some(phase.elapsed());
             dumped = Some(frozen.elapsed());
+            if collect_hot {
+                let cgroup = self.cgroup_dir();
+                let root = self.paths.dump_cache_base.clone();
+                match tokio::task::spawn_blocking(move || hotset::collect_virtual(&cgroup, &root))
+                    .await
+                {
+                    Ok(pages) => hot = pages,
+                    Err(error) => {
+                        warn!(container = %self.container_id, %error, "hot set collection failed")
+                    }
+                }
+            }
             super::failpoint::fail(failpoint, None).map_err(SandboxCaptureError::recoverable)?;
             let phase = Instant::now();
             self.freeze_volumes()
@@ -1394,7 +1410,7 @@ impl ContainerSandbox {
             thaw_ms = millis(phases.thaw),
             "container captured for {purpose}"
         );
-        Ok((criu_dir, rootfs_image_config))
+        Ok((criu_dir, rootfs_image_config, hot))
     }
 
     fn fork_capture(
@@ -1612,7 +1628,7 @@ impl ContainerSandbox {
                         SandboxCaptureError::Recoverable(err) => SandboxCaptureError::recoverable(
                             err.context(format!("seal drive '{}'", drive.drive_id())),
                         ),
-                    })
+                    });
                 }
                 None => drive,
             };
@@ -2866,18 +2882,18 @@ impl SandboxBackend for ContainerSandbox {
             .map_err(SandboxCaptureError::recoverable)?;
         let dir = fork::CaptureDir::create(&self.paths.captures_base)
             .map_err(SandboxCaptureError::recoverable)?;
-        let (criu_dir, rootfs_image_config) = self
-            .capture_frozen(dir.path(), "container-snapshot-seal", "a snapshot")
+        let config = &ConfigManager::global_config().container;
+        let layout = options.dump_layout.unwrap_or(config.snapshot_dump_layout);
+        let remap_hot = self.shared_pages
+            && config.dump_lazy_hotset_remap
+            && matches!(layout, SnapshotDumpLayout::Chain);
+        let (criu_dir, rootfs_image_config, hot_pages) = self
+            .capture_frozen(dir.path(), "container-snapshot-seal", "a snapshot", remap_hot)
             .await?;
         let hold = layers::LayerHold::new(self.layers.inherit());
         let archive = dir.path().join("criu.tar");
         let dump_id = uuid::Uuid::now_v7().simple().to_string();
-        let compression = ConfigManager::global_config().container.dump_compression;
-        let layout = options.dump_layout.unwrap_or(
-            ConfigManager::global_config()
-                .container
-                .snapshot_dump_layout,
-        );
+        let compression = config.dump_compression;
         let mut hot = Vec::new();
         let manifest = async {
             let started = Instant::now();
@@ -2907,7 +2923,34 @@ impl SandboxBackend for ContainerSandbox {
                     )
                     .await?;
                     snapshot::write_chain_index(&archive, &layers)?;
-                    hot = self.hot_set().await;
+                    hot = if remap_hot {
+                        let dump = criu_dir.clone();
+                        let remap_layers = layers.clone();
+                        let remap_started = Instant::now();
+                        let hot = match tokio::task::spawn_blocking(move || hotset::remap(&dump, &remap_layers, hot_pages)).await {
+                            Ok(Ok(hot)) => hot,
+                            Ok(Err(error)) => {
+                                warn!(container = %self.container_id, %error, "hot set remap failed");
+                                Vec::new()
+                            }
+                            Err(error) => {
+                                warn!(container = %self.container_id, %error, "hot set remap worker failed");
+                                Vec::new()
+                            }
+                        };
+                        info!(
+                            container = %self.container_id,
+                            files = hot.len(),
+                            runs = hot.iter().map(|file| file.runs.len()).sum::<usize>(),
+                            pages = hot.iter().flat_map(|file| &file.runs).map(|(_, pages)| pages).sum::<u64>(),
+                            elapsed_ms = remap_started.elapsed().as_millis() as u64,
+                            remapped = true,
+                            "hot set recorded"
+                        );
+                        hot
+                    } else {
+                        self.hot_set().await
+                    };
                     let packed: Vec<_> = layers.iter().filter(|l| l.path.is_some()).collect();
                     info!(
                         container = %self.container_id,
