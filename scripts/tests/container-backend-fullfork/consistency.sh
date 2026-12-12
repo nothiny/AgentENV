@@ -10,12 +10,9 @@
 # for exactly 1..N. The log keeps its history, so this holds however long the
 # child ran before the check.
 #
-#   1. Container full fork: every child's log must be gapless.
-#   2. Positive control: a Firecracker full fork on this same build, which
-#      seals the volume before it captures memory. It must show a gap in at
-#      least one child, or this test cannot see the problem it checks for.
-#      CONSISTENCY_CONTROL=0 skips it (e.g. on a node without KVM); once
-#      Firecracker forks capture first too, expect it to find no gap.
+# Every child on both backends must have a gapless log. The synthetic
+# negative controls below check the verifier itself. Set CONSISTENCY_CONTROL=0
+# to run only the container backend on a host without KVM.
 #
 # Run as root inside the dev container after building the server, ublk
 # daemon and CLI; needs gcc for the static genlog binary:
@@ -49,7 +46,9 @@ check() { local label=$1; shift; if "$@"; then pass "$label"; else fail "$label"
 
 start_server() {
     # No warm Firecracker pool: its VMs would outlive the server.
-    sed -e 's/^enabled_backends = .*/enabled_backends = ["container", "firecracker"]/' \
+    local backends='["container"]'
+    [ "$CONTROL" = 1 ] && backends='["container", "firecracker"]'
+    sed -e "s/^enabled_backends = .*/enabled_backends = $backends/" \
         -e '/^\[pool.firecracker\]/,/^\[/{s/^enabled = true/enabled = false/;s/^startup_prewarm = true/startup_prewarm = false/;}' \
         "$BASE" > "$WORK/server.toml"
     mkdir -p /run/yzd-aenv-ct
@@ -168,10 +167,7 @@ check "container: no child of $CHILDREN has a gap ($GAPS found)" test "$CHILDREN
 
 if [ "$CONTROL" = 1 ]; then
     run_backend firecracker
-    check "control: the Firecracker fork shows the gap this test detects ($GAPS of $CHILDREN children)" \
-        test "$GAPS" -gt 0
-    [ "$GAPS" = "$CHILDREN" ] || echo "      note: the control missed $((CHILDREN - GAPS)) children"
-
+    check "firecracker: no child of $CHILDREN has a gap ($GAPS found)" test "$CHILDREN" -gt 0 -a "$GAPS" = 0
 fi
 
 stop_server

@@ -2053,13 +2053,9 @@ impl Sandboxes<()> for ApiImpl {
             ));
         }
         let has_volumes = !source_metadata.volume_mounts.is_empty();
-        // A container's full fork clones the children's volumes only once it
-        // has captured the source, from what the capture sealed; other forks
-        // clone them up front.
-        let captures_first = mode == SandboxForkMode::Full
-            && source_metadata.backend == SandboxBackendKind::Container;
+        // Full forks clone volumes from the same capture as the child's memory.
         let mut reservations = ForkVolumeReservations::default();
-        let children = if captures_first && has_volumes {
+        let children = if mode == SandboxForkMode::Full && has_volumes {
             ForkChildren::AfterCapture(Box::new(VolumeForkPreparer {
                 volume_manager: Arc::clone(&self.volume_manager),
                 count,

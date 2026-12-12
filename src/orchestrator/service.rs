@@ -796,9 +796,9 @@ where
 
     /// Captures the source and starts the children, one result per child.
     ///
-    /// A container full fork captures first, then describes the children
+    /// A full fork with volumes captures first, then describes the children
     /// (whose volumes are cloned from what the capture sealed) and restores
-    /// the capture into each. Other forks capture and start the children in
+    /// the capture into each. One-step forks capture and start the children in
     /// one backend call. Errors are the capture's; a preparation error is
     /// recoverable and leaves nothing reserved.
     async fn capture_and_start_fork_children(
@@ -920,10 +920,10 @@ where
             })?
             .previous;
 
-        // A container's full fork restores one dump into every child, and
-        // clones the children's volumes from what that dump's capture sealed.
+        // Containers always use the capture path for full forks. Firecracker
+        // also needs it when child volumes are prepared from sealed backings.
         let captures_first = mode == SandboxForkMode::Full
-            && source_metadata.backend == SandboxBackendKind::Container;
+            && (preparer.is_some() || source_metadata.backend == SandboxBackendKind::Container);
         let fork_result = self
             .capture_and_start_fork_children(
                 &source_handle,

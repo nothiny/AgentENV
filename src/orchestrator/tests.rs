@@ -6640,7 +6640,7 @@ async fn create_rejects_a_backend_the_node_does_not_run() -> Result<()> {
     Ok(())
 }
 
-/// Records what a container full fork asks of its preparer.
+/// Records what a full fork asks of its preparer.
 struct RecordingPreparer {
     events: Arc<StdMutex<Vec<String>>>,
     count: usize,
@@ -6677,7 +6677,9 @@ impl ForkChildPreparer for RecordingPreparer {
     }
 }
 
-async fn container_fork_fixture() -> Result<(
+async fn full_fork_fixture(
+    backend: SandboxBackendKind,
+) -> Result<(
     Arc<TestOrchestrator>,
     SandboxMetadata,
     Arc<MockBehavior>,
@@ -6692,7 +6694,7 @@ async fn container_fork_fixture() -> Result<(
     );
     behavior.set_on_operation(
         MockOperation::Fork,
-        Arc::new(|| panic!("a container full fork must capture ahead of its children")),
+        Arc::new(|| panic!("a full fork with volumes must capture ahead of its children")),
     );
     let orchestrator = make_orchestrator_without_background_with_factory(
         InMemoryMetadataStore::new(),
@@ -6701,7 +6703,9 @@ async fn container_fork_fixture() -> Result<(
     let mut request = create_request(Some(60), &[]);
     request.secure = true;
     let created = orchestrator.create_sandbox(request).await?;
-    relabel_as_container(&orchestrator.store, created.id).await?;
+    if backend == SandboxBackendKind::Container {
+        relabel_as_container(&orchestrator.store, created.id).await?;
+    }
     let source = orchestrator
         .get_sandbox(&created.id)
         .await?
@@ -6710,9 +6714,19 @@ async fn container_fork_fixture() -> Result<(
 }
 
 #[tokio::test]
-async fn container_full_fork_prepares_children_after_the_capture() -> Result<()> {
+async fn full_fork_prepares_children_after_the_capture() -> Result<()> {
     setup();
-    let (orchestrator, source, behavior, events) = container_fork_fixture().await?;
+    for backend in [
+        SandboxBackendKind::Firecracker,
+        SandboxBackendKind::Container,
+    ] {
+        check_full_fork_order(backend).await?;
+    }
+    Ok(())
+}
+
+async fn check_full_fork_order(backend: SandboxBackendKind) -> Result<()> {
+    let (orchestrator, source, behavior, events) = full_fork_fixture(backend).await?;
     behavior.push_action(
         MockOperation::ForkChild,
         MockAction::Fail {
@@ -6747,7 +6761,7 @@ async fn container_full_fork_prepares_children_after_the_capture() -> Result<()>
     let source_token = orchestrator.get_envd_access_token(&source);
     for child in &children {
         assert_eq!(child.state, SandboxState::Running);
-        assert_eq!(child.backend, SandboxBackendKind::Container);
+        assert_eq!(child.backend, backend);
         assert!(child.secure);
         assert_ne!(orchestrator.get_envd_access_token(child), source_token);
         assert_proxy_ready(&orchestrator, &child.id).await?;
@@ -6760,7 +6774,8 @@ async fn container_full_fork_prepares_children_after_the_capture() -> Result<()>
 #[tokio::test]
 async fn container_full_fork_that_cannot_prepare_leaves_the_source_running() -> Result<()> {
     setup();
-    let (orchestrator, source, _behavior, events) = container_fork_fixture().await?;
+    let (orchestrator, source, _behavior, events) =
+        full_fork_fixture(SandboxBackendKind::Container).await?;
     let err = orchestrator
         .fork_sandbox_with_specs(
             source.id,
@@ -6786,7 +6801,8 @@ async fn container_full_fork_that_cannot_prepare_leaves_the_source_running() -> 
 #[tokio::test]
 async fn container_full_fork_capture_failure_skips_the_children() -> Result<()> {
     setup();
-    let (orchestrator, source, behavior, events) = container_fork_fixture().await?;
+    let (orchestrator, source, behavior, events) =
+        full_fork_fixture(SandboxBackendKind::Container).await?;
     behavior.push_action(
         MockOperation::CaptureFork,
         MockAction::Fail {
@@ -6815,7 +6831,8 @@ async fn container_full_fork_capture_failure_skips_the_children() -> Result<()> 
 #[tokio::test]
 async fn container_full_fork_keeps_a_child_it_could_not_tear_down() -> Result<()> {
     setup();
-    let (orchestrator, source, behavior, events) = container_fork_fixture().await?;
+    let (orchestrator, source, behavior, events) =
+        full_fork_fixture(SandboxBackendKind::Container).await?;
     behavior.push_action(
         MockOperation::ForkChild,
         MockAction::Fail {
