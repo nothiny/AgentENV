@@ -154,7 +154,6 @@ struct Chunks {
     present: Vec<bool>,
     busy: Vec<bool>,
     missing: usize,
-    failed: Option<String>,
 }
 
 impl LazyStore {
@@ -282,7 +281,6 @@ impl LazyStore {
                 present: vec![false; chunks],
                 busy: vec![false; chunks],
                 missing: chunks,
-                failed: None,
             }),
             arrived: Condvar::new(),
             demand: AtomicU64::new(0),
@@ -311,9 +309,16 @@ impl LazyStore {
     }
 
     /// Queues the background fetch of `levels`, newly served for one chain:
-    /// the hot ranges first, then the level `top` (the chain's own), then
-    /// the rest.
-    pub(super) fn prefetch(&self, levels: &[(Arc<LazyLevel>, String)], hot: &[HotRuns], top: &str) {
+    /// non-root delta levels first (`top`, then middle levels) so CRIU's
+    /// synchronous restore reads do not stall behind root prefetching, then
+    /// the hot ranges, then the rest (the lazily mapped root).
+    pub(super) fn prefetch(
+        &self,
+        levels: &[(Arc<LazyLevel>, String)],
+        hot: &[HotRuns],
+        top: &str,
+        root: Option<&str>,
+    ) {
         let mut queue = self.shared.queue.lock().unwrap();
         let push = |queue: &mut Queue, job: Job| {
             queue.seq += 1;
@@ -334,7 +339,7 @@ impl LazyStore {
                     push(
                         &mut queue,
                         Job {
-                            priority: 0,
+                            priority: 2,
                             seq: 0,
                             level: Arc::downgrade(level),
                             from: offset + at,
@@ -346,7 +351,15 @@ impl LazyStore {
             }
         }
         for (level, digest) in levels {
-            let priority = if digest.ends_with(top) { 1 } else { 2 };
+            let priority = if root.is_some_and(|r| !digest.ends_with(r)) {
+                if digest.ends_with(top) {
+                    0
+                } else {
+                    1
+                }
+            } else {
+                3
+            };
             let mut at = level.start;
             while at < level.end {
                 let to = (at + JOB).min(level.end);
@@ -536,7 +549,8 @@ impl LazyLevel {
                 _ => runs.push((index, index + 1)),
             }
         }
-        for (a, b) in runs {
+        let mut runs = runs.into_iter();
+        while let Some((a, b)) = runs.next() {
             let at = self.start + a as u64 * CHUNK;
             let len = (b as u64 * CHUNK).min(self.end - self.start) - a as u64 * CHUNK;
             let fetched = self.fetch(at, len);
@@ -567,7 +581,11 @@ impl LazyLevel {
                     self.arrived.notify_all();
                 }
                 Err(err) => {
-                    chunks.failed = Some(format!("{err:#}"));
+                    // Later disjoint runs were marked busy by this call,
+                    // but never fetched. Release them so waiting reads retry.
+                    for (start, end) in runs {
+                        chunks.busy[start..end].fill(false);
+                    }
                     self.arrived.notify_all();
                     return Err(err);
                 }
@@ -604,6 +622,11 @@ impl LazyLevel {
     /// Bytes fetched so far.
     pub(super) fn fetched(&self) -> u64 {
         self.demand.load(Ordering::Relaxed) + self.prefetch.load(Ordering::Relaxed)
+    }
+
+    /// Bytes fetched for waiting reads so far.
+    pub(super) fn demand(&self) -> u64 {
+        self.demand.load(Ordering::Relaxed)
     }
 }
 
@@ -915,7 +938,8 @@ mod tests {
         let start = files[0].1;
         let end = files.iter().map(|f| f.1 + f.2).max().unwrap();
         std::fs::create_dir_all(&store.data).unwrap();
-        let data_path = store.data.join("abc.tar");
+        let hex = layer.hex();
+        let data_path = store.data.join(format!("{hex}.tar"));
         let data = File::options()
             .read(true)
             .write(true)
@@ -925,8 +949,11 @@ mod tests {
             .unwrap();
         data.set_len(end).unwrap();
         let chunks = (end - start).div_ceil(CHUNK) as usize;
+        let dir_ino = tree.next_ino;
+        let file_inos = (dir_ino + 1..dir_ino + 1 + files.len() as u64).collect();
+        tree.next_ino += 1 + files.len() as u64;
         let level = Arc::new(LazyLevel {
-            hex: "abc".into(),
+            hex: hex.into(),
             source: layer.source.clone().unwrap(),
             data,
             data_path,
@@ -937,17 +964,16 @@ mod tests {
                 present: vec![false; chunks],
                 busy: vec![false; chunks],
                 missing: chunks,
-                failed: None,
             }),
             arrived: Condvar::new(),
             demand: AtomicU64::new(0),
             prefetch: AtomicU64::new(0),
             since: Instant::now(),
             shared: Arc::downgrade(&store.shared),
-            dir_ino: 2,
-            file_inos: vec![3],
+            dir_ino,
+            file_inos,
         });
-        tree.levels.insert("abc".into(), Arc::downgrade(&level));
+        tree.levels.insert(hex.into(), Arc::downgrade(&level));
         level
     }
 
@@ -980,7 +1006,57 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn hot_ranges_go_first_then_the_top_level() -> Result<()> {
+    async fn lazy_fetch_error_releases_all_claimed_runs() -> Result<()> {
+        use std::sync::atomic::AtomicBool;
+
+        struct FailFirstRange {
+            bytes: Arc<Bytes>,
+            offset: u64,
+            failed: AtomicBool,
+        }
+
+        #[async_trait::async_trait]
+        impl crate::snapshot::dump_layer::LayerRangeReader for FailFirstRange {
+            async fn read(&self, offset: u64, len: u64) -> Result<Vec<u8>> {
+                if offset == self.offset && !self.failed.swap(true, Ordering::Relaxed) {
+                    bail!("injected ranged read error");
+                }
+                crate::snapshot::dump_layer::LayerRangeReader::read(&*self.bytes, offset, len).await
+            }
+        }
+
+        let temp = tempfile::tempdir()?;
+        let store = LazyStore::new(temp.path(), 1)?;
+        let (mut layer, bytes) = self::layer(
+            vec![17; 3 * CHUNK as usize],
+            &[("pages-1.img", 0, 3 * CHUNK)],
+        );
+        layer.source = Some(DumpLayerSource(Arc::new(FailFirstRange {
+            bytes,
+            offset: 0,
+            failed: AtomicBool::new(false),
+        })));
+        let level = served(&store, &layer);
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            // Keep the middle chunk cached so a full fetch claims two
+            // disjoint runs on either side.
+            level.ensure(CHUNK, 2 * CHUNK, false)?;
+            assert!(level.complete().is_err());
+            {
+                let chunks = level.chunks.lock().unwrap();
+                assert_eq!(chunks.busy, vec![false; 3]);
+                assert_eq!(chunks.present, vec![false, true, false]);
+            }
+            level.complete()?;
+            assert_eq!(level.fetched(), 3 * CHUNK);
+            Ok(())
+        })
+        .await??;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn deltas_precede_hot_ranges_and_the_root() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let store = LazyStore::new(temp.path(), 1)?;
         let (layer, _) = layer(
@@ -993,14 +1069,45 @@ mod tests {
             file: "pages-1.img".into(),
             runs: vec![(2560, 16)],
         }];
-        store.prefetch(&[(Arc::clone(&level), "sha256:abc".into())], &hot, "abc");
+        store.prefetch(
+            &[(Arc::clone(&level), "sha256:abc".into())],
+            &hot,
+            "abc",
+            None,
+        );
         let mut queue = store.shared.queue.lock().unwrap();
         let first = queue.jobs.pop().unwrap();
-        assert_eq!((first.priority, first.from), (0, 1024 + 2560 * PAGE));
+        assert_eq!((first.priority, first.from), (2, 1024 + 2560 * PAGE));
         assert!(first.warm.is_some());
         let next = queue.jobs.pop().unwrap();
-        assert_eq!((next.priority, next.from, next.to), (1, 1024, 1024 + JOB));
+        assert_eq!((next.priority, next.from, next.to), (3, 1024, 1024 + JOB));
         assert_eq!(queue.jobs.len(), 2);
+        queue.jobs.clear();
+        drop(queue);
+        let (mut top_layer, _) =
+            self::layer(vec![0; 1024 + (2 << 20)], &[("pages-1.img", 1024, 2 << 20)]);
+        top_layer.digest = "sha256:def".into();
+        let top_level = served(&store, &top_layer);
+        assert_ne!(level.data_path, top_level.data_path);
+        store.prefetch(
+            &[
+                (Arc::clone(&top_level), "sha256:def".into()),
+                (Arc::clone(&level), "sha256:abc".into()),
+            ],
+            &hot,
+            "def",
+            Some("abc"),
+        );
+        let mut queue = store.shared.queue.lock().unwrap();
+        let first = queue.jobs.pop().unwrap();
+        assert_eq!(
+            (first.priority, first.from, first.to),
+            (0, 1024, 1024 + (2 << 20))
+        );
+        assert!(first.warm.is_none());
+        let second = queue.jobs.pop().unwrap();
+        assert_eq!((second.priority, second.from), (2, 1024 + 2560 * PAGE));
+        assert!(second.warm.is_some());
         Ok(())
     }
 

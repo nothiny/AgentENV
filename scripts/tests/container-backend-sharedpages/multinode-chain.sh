@@ -19,8 +19,8 @@
 #     (S4).
 #     The S2 launch is paused and, after a restart of the node, resumed.
 #   node A again: launches S4, which reads the pattern as K left it.
-# Lazily, node B has S3 ready after fetching only the levels' small images
-# and what the restore reads, under a quarter of the chain.
+# Lazily, node B has S3 ready after fetching under a quarter of the chain
+# for metadata and waiting reads. A separate bound includes background fetches.
 # With chain, the repository grows by about S1 and then about 1% per
 # snapshot (10% for S4), S2 unpacks nothing on B after S3, and S3 and S4
 # each store one new layer;
@@ -85,7 +85,7 @@ CFG_LAYOUT=
 LAZY=0
 # Milliseconds per ranged read in the lazy pass, standing in for the network.
 DELAY_MS=${CHAIN_DELAY_MS:-20}
-declare -A REPO_MIB UNPACK_MIB HTTP_S FETCH_MIB
+declare -A REPO_BYTES REPO_MIB UNPACK_MIB HTTP_S FETCH_DEMAND FETCH_ALL
 
 pass() { echo "PASS  $*"; }
 fail() { echo "FAIL  $*"; FAILURES=$((FAILURES + 1)); }
@@ -185,25 +185,32 @@ snapshot() { # box name -> SNAP; records how much the repository grew
     call POST "/sandboxes/$1/snapshots" "{\"name\":\"chain-$$-$LAYOUT-$2\"}"
     SNAP=$(jq -r '.snapshotID // empty' <<<"$BODY_OUT")
     after=$(repo_bytes)
-    REPO_MIB[$LAYOUT,$2]=$(mib $((after - before)))
+    REPO_BYTES[$LAYOUT,$2]=$((after - before))
+    REPO_MIB[$LAYOUT,$2]=$(mib "${REPO_BYTES[$LAYOUT,$2]}")
     HTTP_S[$LAYOUT,$2]=$SECONDS_TAKEN
     check "$LAYOUT: snapshot $2 on node $NODE (HTTP $STATUS, repository +${REPO_MIB[$LAYOUT,$2]} MiB)" \
         test "$STATUS" = 201 -a -n "$SNAP"
 }
 launch_counted() { # template name -> ID; records the dump bytes it unpacked or fetched first
-    local before lines images lazy
+    local before lines images ready lazy_demand lazy_fetched
     before=$(unpacked_bytes)
     lines=$(plain | wc -l)
     launch "$1"
     UNPACK_MIB[$LAYOUT,$2]=$(mib $(( $(unpacked_bytes) - before )))
     HTTP_S[$LAYOUT,launch-$2]=$SECONDS_TAKEN
-    # Lazily: the images fetched for its levels, and the pages read by ready.
+    # Count metadata on top of both page-fetch measures, as before.
     images=$(plain | tail -n +"$((lines + 1))" | grep 'dump level images fetched' |
         grep -o 'fetched_bytes=[0-9]*' | cut -d= -f2 | awk '{s += $1} END {print s + 0}')
-    lazy=$(plain | grep 'container ready' | grep "aenv-$ID" | tail -1 |
-        grep -o 'lazy_fetched_bytes=[0-9]*' | cut -d= -f2)
-    FETCH_MIB[$LAYOUT,$2]=$(mib $((images + ${lazy:-0})))
-    check "$LAYOUT: node $NODE launches $2 (HTTP $STATUS, unpacked ${UNPACK_MIB[$LAYOUT,$2]} MiB, fetched ${FETCH_MIB[$LAYOUT,$2]} MiB by ready)" \
+    ready=$(plain | grep 'container ready' | grep -F "aenv-$ID" | tail -1)
+    lazy_demand=$(grep -o 'lazy_demand_bytes=[0-9]*' <<<"$ready" | cut -d= -f2)
+    lazy_fetched=$(grep -o 'lazy_fetched_bytes=[0-9]*' <<<"$ready" | cut -d= -f2)
+    if [ "$LAZY" = 1 ]; then
+        check "$LAYOUT: node $NODE reports both fetch counters for $2" \
+            test -n "$lazy_demand" -a -n "$lazy_fetched"
+    fi
+    FETCH_DEMAND[$LAYOUT,$2]=$((images + ${lazy_demand:-0}))
+    FETCH_ALL[$LAYOUT,$2]=$((images + ${lazy_fetched:-0}))
+    check "$LAYOUT: node $NODE launches $2 (HTTP $STATUS, unpacked ${UNPACK_MIB[$LAYOUT,$2]} MiB, lazy_demand_bytes=${lazy_demand:-0}, lazy_fetched_bytes=${lazy_fetched:-0}, metadata_bytes=$images by ready)" \
         test -n "$ID"
 }
 # Pages a 1% write (pattern.c's SIGWINCH: every 100th page) changes.
@@ -269,10 +276,16 @@ run_layout() { # chain|lazy|self-contained
             test "${UNPACK_MIB[$LAYOUT,S2]}" = 0
     fi
     if [ "$LAZY" = 1 ]; then
-        check "lazy: node b had S3 ready after fetching under a quarter of its chain (${FETCH_MIB[$LAYOUT,S3]} MiB)" \
-            test "$(( ${FETCH_MIB[$LAYOUT,S3]} * 4 ))" -lt "${REPO_MIB[$LAYOUT,S1]}"
-        check "lazy: S2 fetches nothing more on node b (${FETCH_MIB[$LAYOUT,S2]} MiB)" \
-            test "${FETCH_MIB[$LAYOUT,S2]}" -le 1
+        local demand=${FETCH_DEMAND[lazy,S3]} fetched=${FETCH_ALL[lazy,S3]} chain_bytes
+        chain_bytes=$((REPO_BYTES[lazy,S1] + REPO_BYTES[lazy,S2] + REPO_BYTES[lazy,S3]))
+        check "lazy: node b had S3 ready with demand under a quarter of S1 (demand + metadata $demand bytes, all + metadata $fetched bytes)" \
+            test "$((demand * 4))" -lt "${REPO_BYTES[lazy,S1]}"
+        # Prefetch may read ahead through S1-S3, but must not transfer more
+        # than the complete stored chain (repository growth includes metadata).
+        check "lazy: node b had S3 ready within the chain size (demand + metadata $demand bytes, all + metadata $fetched bytes, chain $chain_bytes bytes)" \
+            test "$fetched" -le "$chain_bytes"
+        check "lazy: S2 needs at most 1 MiB on node b (demand + metadata ${FETCH_DEMAND[lazy,S2]} bytes, all + metadata ${FETCH_ALL[lazy,S2]} bytes)" \
+            test "${FETCH_DEMAND[lazy,S2]}" -le "$((1 << 20))"
         n=$(plain | grep -c 'lazy dump level fetched')
         check "lazy: node b fetched levels lazily ($n levels whole)" test "$n" -ge 1
     fi
@@ -326,11 +339,17 @@ check "no ublk block devices left ($ublk_before before, $ublk_after after)" test
 done
 
 echo
-echo "MiB of repository growth per snapshot, and of dumps unpacked / fetched before ready per launch (MIB=$MIB, $RUNTIME; lazy with ${DELAY_MS} ms per ranged read):"
-printf '  %-15s %8s %8s %8s %8s | %12s %12s %12s\n' layout S1 S2 S3 S4 "B:S3" "B:S2" "A:S4"
+echo "MiB of repository growth per snapshot, and unpacked/demand/all before ready per launch (MIB=$MIB, $RUNTIME; lazy with ${DELAY_MS} ms per ranged read):"
+printf '  %-15s %8s %8s %8s %8s | %16s %16s %16s\n' layout S1 S2 S3 S4 "B:S3" "B:S2" "A:S4"
 for layout in chain lazy self-contained; do
-    cell() { echo "${UNPACK_MIB[$layout,$1]:-}/${FETCH_MIB[$layout,$1]:-}"; }
-    printf '  %-15s %8s %8s %8s %8s | %12s %12s %12s\n' "$layout" \
+    cell() {
+        if [ -n "${FETCH_ALL[$layout,$1]:-}" ]; then
+            echo "${UNPACK_MIB[$layout,$1]}/$(mib "${FETCH_DEMAND[$layout,$1]}")/$(mib "${FETCH_ALL[$layout,$1]}")"
+        else
+            echo '-'
+        fi
+    }
+    printf '  %-15s %8s %8s %8s %8s | %16s %16s %16s\n' "$layout" \
         "${REPO_MIB[$layout,S1]:-}" "${REPO_MIB[$layout,S2]:-}" "${REPO_MIB[$layout,S3]:-}" "${REPO_MIB[$layout,S4]:-}" \
         "$(cell S3)" "$(cell S2)" "$(cell S4)"
 done

@@ -1,0 +1,79 @@
+From 34e909fe40cd11aa4eadc278f76dbc76daa4d3f0 Mon Sep 17 00:00:00 2001
+From: nothiny <yinzida25@mails.ucas.ac.cn>
+Date: Thu, 3 Dec 2026 17:56:35 +0800
+Subject: [PATCH] 0010-share-pages-sort-runs
+
+---
+ criu/mem.c | 38 +++++++++++++++++++++++++++-----------
+ 1 file changed, 27 insertions(+), 11 deletions(-)
+
+diff --git a/criu/mem.c b/criu/mem.c
+index 0ba40d3..74cd352 100644
+--- a/criu/mem.c
++++ b/criu/mem.c
+@@ -1560,7 +1560,18 @@ static bool share_map_range(struct pstree_item *t, struct vma_area *vma, unsigne
+ 	pr_debug("Mapped %lu pages at %lx from image offset %lx\n", nr, va, (long)foff);
+ 	item->run.start = va;
+ 	item->run.len = nr * PAGE_SIZE;
+-	list_add_tail(&item->l, &rsti(t)->share_runs);
++	{
++		struct share_run_item *pos;
++
++		list_for_each_entry_reverse(pos, &rsti(t)->share_runs, l) {
++			if (pos->run.start <= va) {
++				list_add(&item->l, &pos->l);
++				goto share_run_added;
++			}
++		}
++		list_add(&item->l, &rsti(t)->share_runs);
++	share_run_added:;
++	}
+ 	vma->e->status |= VMA_SHARE_SPLIT;
+ 	return true;
+ }
+@@ -1713,27 +1724,32 @@ out:
+  */
+ static int share_run_cut(struct pstree_item *t, unsigned long s, unsigned long e)
+ {
+-	struct share_run_item *item, *rest;
++	struct share_run_item *item, *tmp, *rest;
+ 
+-	list_for_each_entry_reverse(item, &rsti(t)->share_runs, l) {
++	list_for_each_entry_safe(item, tmp, &rsti(t)->share_runs, l) {
+ 		unsigned long rs = item->run.start, re = rs + item->run.len;
+ 
+-		if (s < rs || e > re)
++		if (e <= rs)
++			break;
++		if (s >= re)
+ 			continue;
+-		if (e < re) {
++		if (s <= rs && e >= re) {
++			list_del(&item->l);
++			xfree(item);
++		} else if (s <= rs) {
++			item->run.start = e;
++			item->run.len = re - e;
++		} else if (e >= re) {
++			item->run.len = s - rs;
++		} else {
+ 			rest = xmalloc(sizeof(*rest));
+ 			if (!rest)
+ 				return -1;
+ 			rest->run.start = e;
+ 			rest->run.len = re - e;
+ 			list_add(&rest->l, &item->l);
++			item->run.len = s - rs;
+ 		}
+-		item->run.len = s - rs;
+-		if (!item->run.len) {
+-			list_del(&item->l);
+-			xfree(item);
+-		}
+-		return 0;
+ 	}
+ 	return 0;
+ }
+-- 
+2.34.1
+

@@ -182,6 +182,7 @@ pub(super) struct DumpLease {
     source: DumpSource,
     /// What its lazily fetched levels had when it was taken.
     lazy_base: u64,
+    lazy_demand_base: u64,
 }
 
 impl DumpLease {
@@ -199,11 +200,25 @@ impl DumpLease {
         self.lazy_total().saturating_sub(self.lazy_base)
     }
 
+    /// Bytes of the lazily fetched levels it links to fetched for waiting
+    /// reads since it was taken.
+    pub(super) fn lazy_demand(&self) -> u64 {
+        self.lazy_demand_total()
+            .saturating_sub(self.lazy_demand_base)
+    }
+
     fn lazy_total(&self) -> u64 {
         self.entry
             .pins
             .get()
             .map_or(0, |levels| levels.iter().map(|level| level.fetched()).sum())
+    }
+
+    fn lazy_demand_total(&self) -> u64 {
+        self.entry
+            .pins
+            .get()
+            .map_or(0, |levels| levels.iter().map(|level| level.demand()).sum())
     }
 
     /// Another lease on the same dump.
@@ -215,6 +230,7 @@ impl DumpLease {
             path: self.path.clone(),
             source: self.source,
             lazy_base: self.lazy_base,
+            lazy_demand_base: self.lazy_demand_base,
         }
     }
 
@@ -230,6 +246,7 @@ impl DumpLease {
     /// Counts its lazily fetched bytes from now.
     fn counted_from_now(mut self) -> Self {
         self.lazy_base = self.lazy_total();
+        self.lazy_demand_base = self.lazy_demand_total();
         self
     }
 }
@@ -330,6 +347,7 @@ impl DumpCache {
             path: path.clone(),
             source: DumpSource::Hit,
             lazy_base: 0,
+            lazy_demand_base: 0,
         })
     }
 
@@ -403,7 +421,8 @@ impl DumpCache {
             } else {
                 &[]
             };
-            self.lazy()?.prefetch(&served, hot, top.hex());
+            let root = (layers.len() > 1).then(|| layers[0].hex());
+            self.lazy()?.prefetch(&served, hot, top.hex(), root);
         }
         let mut lease = self
             .lease(&key, true, || async {
@@ -572,6 +591,7 @@ impl DumpCache {
             path,
             source,
             lazy_base: 0,
+            lazy_demand_base: 0,
         };
         if source == DumpSource::Miss {
             self.evict();
@@ -726,6 +746,7 @@ impl DumpCache {
             path: target,
             source: DumpSource::Hit,
             lazy_base: 0,
+            lazy_demand_base: 0,
         })
     }
 
@@ -838,6 +859,7 @@ impl DumpCache {
             path: target,
             source: DumpSource::Hit,
             lazy_base: 0,
+            lazy_demand_base: 0,
         })
     }
 

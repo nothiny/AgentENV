@@ -2580,6 +2580,12 @@ impl ContainerSandbox {
         let (dump_ms, dump_cache) = timings.dump.map_or((-1, "none"), |(elapsed, source)| {
             (elapsed.as_millis() as i64, source.as_str())
         });
+        let (lazy_fetched_bytes, lazy_demand_bytes) = self
+            .dump_lease
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map_or((0, 0), |lease| (lease.lazy_fetched(), lease.lazy_demand()));
         info!(
             container = %self.container_id,
             restored = self.restore.is_some(),
@@ -2597,12 +2603,8 @@ impl ContainerSandbox {
             restore_ms = millis(restored),
             envd_ms = millis(Some(answered.saturating_sub(restored.unwrap_or_default()))),
             init_ms = millis(Some(started.elapsed().saturating_sub(answered))),
-            lazy_fetched_bytes = self
-                .dump_lease
-                .lock()
-                .unwrap()
-                .as_ref()
-                .map_or(0, dumps::DumpLease::lazy_fetched),
+            lazy_fetched_bytes,
+            lazy_demand_bytes,
             "container ready"
         );
         Ok(())

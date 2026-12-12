@@ -100,6 +100,11 @@ lazily fetched level) is mapped too (`--no-share-lazy-root-map` turns it
 off); each run of pages a later dump holds is read into anonymous memory
 punched over the root's mapping, so the restore fetches none of the root.
 
+`patches/0010-share-pages-sort-runs.patch`: `share_map_range` keeps each
+task's `share_runs` sorted by address and `share_run_cut` cuts arbitrary
+overlaps across them, so out-of-order parent ranges or punched holes never
+leave unsorted runs for the restorer's split-VMA `mremap` loop.
+
 ## What it maps
 
 Runs shorter than 64 pages, `MAP_GROWSDOWN`, hugetlb, AIO-ring and shadow-stack VMAs are always read.
