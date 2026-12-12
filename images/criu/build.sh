@@ -3,6 +3,7 @@
 # so nothing is installed on the host or in the dev container.
 #
 #   images/criu/build.sh OUT_DIR
+#   CRIU_LINUX_616_COMPAT=1 images/criu/build.sh OUT_DIR
 #
 # leaves OUT_DIR/criu, linked against the same Debian trixie libraries as
 # its packaged criu. Large intermediate files go to OUT_DIR/build.
@@ -25,6 +26,9 @@ for patch in "$HERE"/patches/*.patch; do
         while read -r created; do rm -f -- "$OUT/build/criu/$created"; done
     git -C "$OUT/build/criu" apply "$patch"
 done
+if [ "${CRIU_LINUX_616_COMPAT:-0}" = 1 ]; then
+    git -C "$OUT/build/criu" apply "$HERE/compat/linux-6.16-socket-options.patch"
+fi
 
 docker run --rm -v "$OUT/build/criu:/criu" -w /criu "$IMAGE" bash -c '
     set -e

@@ -223,6 +223,14 @@ pub struct ContainerConfig {
     /// saves. Off needs a `criu_path` built with the `share-root-map` option.
     #[config(default = true)]
     pub shared_pages_root_map: bool,
+    /// With `shared_pages_root_map`: a run of at least 64 pages a later
+    /// dump of the chain holds is mapped from that dump's image too,
+    /// instead of copied over the root's mapping page by page
+    /// (`share-upper-map`, images/criu patch 0012). What a merge that
+    /// keeps the root leaves to copy at every restore. Off by default
+    /// until measured; needs a `criu_path` with that patch.
+    #[config(default = false)]
+    pub shared_pages_upper_map: bool,
     /// With `shared_pages` and a `criu_path` built with images/criu's patch
     /// 0005: once a sandbox maps a dump chain this many levels deep (or two
     /// or more that take twice the space of the oldest), the node merges the chain into one dump in the background, and the
@@ -2040,6 +2048,7 @@ mod tests {
         );
         assert_eq!(config.container.shared_pages_min_vma_mb, 0);
         assert!(config.container.shared_pages_root_map);
+        assert!(!config.container.shared_pages_upper_map);
         assert_eq!(config.container.criu_network_lock, CriuNetworkLock::Skip);
         assert_eq!(config.container.dump_flatten_depth, 4);
         assert_eq!(config.container.dump_flatten_keep_root_max_pct, 25);

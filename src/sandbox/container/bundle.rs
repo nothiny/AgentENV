@@ -362,6 +362,9 @@ pub(super) struct SharePages {
     /// `no-share-root-map`, so only runs one image holds are mapped (an
     /// ablation).
     pub root_map: bool,
+    /// Runs later dumps hold are mapped over the root's too
+    /// (`share-upper-map`), instead of copied over it.
+    pub upper_map: bool,
     /// Where the node keeps dumps (`share-images-root`): a later dump of
     /// the container writes memory mapped from images there as the
     /// anonymous memory it was.
@@ -388,6 +391,9 @@ fn criu_config(
         }
         if !share.root_map {
             config.push_str("no-share-root-map\n");
+        }
+        if share.upper_map {
+            config.push_str("share-upper-map\n");
         }
         config.push_str(&format!(
             "share-images-root {}\nshare-stamp {}\n",
@@ -912,6 +918,7 @@ mod tests {
             guard: true,
             min_vma_pages: 256,
             root_map: true,
+            upper_map: true,
             images_root: PathBuf::from("/home/container"),
         };
         write_bundle(&BundleSpec {
@@ -922,7 +929,7 @@ mod tests {
         assert_eq!(
             fs::read_to_string(temp.path().join(CRIU_CONFIG))?,
             "tcp-close\ncgroup-root /aenv-container/aenv-x\nshare-pages\nshare-pages-guard\n\
-             share-pages-min-vma 256\nshare-images-root /home/container\n\
+             share-pages-min-vma 256\nshare-upper-map\nshare-images-root /home/container\n\
              share-stamp /w/criu-share.stamp\n"
         );
         write_bundle(&BundleSpec {
@@ -931,6 +938,7 @@ mod tests {
                 guard: false,
                 min_vma_pages: 0,
                 root_map: false,
+                upper_map: false,
                 ..share.clone()
             }),
             ..spec(temp.path())

@@ -1,0 +1,221 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nothiny <yinzida25@mails.ucas.ac.cn>
+Date: Sat, 5 Dec 2026 10:30:00 +0800
+Subject: [PATCH] 0012-share-pages-map-upper-runs
+
+---
+ criu/config.c             | 10 ++++++
+ criu/include/cr_options.h |  7 ++++
+ criu/mem.c                | 89 ++++++++++++++++++++++++++++++++++++++++++++++-
+ 3 files changed, 105 insertions(+), 1 deletion(-)
+
+diff --git a/criu/config.c b/criu/config.c
+index 61f7ca3..3c5ee40 100644
+--- a/criu/config.c
++++ b/criu/config.c
+@@ -416,6 +416,7 @@ void init_opts(void)
+ 	opts.share_root_map = true;
+ 	opts.share_fill_holes = 8;
+ 	opts.share_lazy_root_map = true;
++	opts.share_upper_map_min = 64;
+ 	INIT_LIST_HEAD(&opts.ext_mounts);
+ 	INIT_LIST_HEAD(&opts.inherit_fds);
+ 	INIT_LIST_HEAD(&opts.external);
+@@ -707,6 +708,7 @@ int parse_options(int argc, char **argv, bool *usage_error, bool *has_exec_cmd,
+ 		{ "share-images-root", required_argument, 0, 1110 },
+ 		{ "share-pages-min-vma", required_argument, 0, 1111 },
+ 		{ "share-fill-holes", required_argument, 0, 1130 },
++		{ "share-upper-map-min-pages", required_argument, 0, 1131 },
+ 		{ "share-stamp", required_argument, 0, 1112 },
+ 		{ "userns-base", required_argument, 0, 1113 },
+ 		{ "keep-root", no_argument, 0, 1120 },
+@@ -717,6 +719,7 @@ int parse_options(int argc, char **argv, bool *usage_error, bool *has_exec_cmd,
+ 		BOOL_OPT("share-pages-guard", &opts.share_pages_guard),
+ 		BOOL_OPT("share-root-map", &opts.share_root_map),
+ 		BOOL_OPT("share-lazy-root-map", &opts.share_lazy_root_map),
++		BOOL_OPT("share-upper-map", &opts.share_upper_map),
+ 		{},
+ 	};
+ 
+@@ -1056,6 +1059,13 @@ int parse_options(int argc, char **argv, bool *usage_error, bool *has_exec_cmd,
+ 		case 1130:
+ 			opts.share_fill_holes = atol(optarg);
+ 			break;
++		case 1131:
++			opts.share_upper_map_min = atol(optarg);
++			if (opts.share_upper_map_min < 1) {
++				pr_err("--share-upper-map-min-pages must be at least 1\n");
++				return 1;
++			}
++			break;
+ 		case 1112:
+ 			SET_CHAR_OPTS(share_stamp, optarg);
+ 			break;
+diff --git a/criu/include/cr_options.h b/criu/include/cr_options.h
+index 2c3d12b..1b42cb0 100644
+--- a/criu/include/cr_options.h
++++ b/criu/include/cr_options.h
+@@ -191,6 +191,13 @@ struct cr_options {
+ 	long share_fill_holes;
+ 	/* --no-share-lazy-root-map: do not map a lazily fetched chain root */
+ 	int share_lazy_root_map;
++	/*
++	 * --share-upper-map: over a mapped chain root, runs of at least
++	 * share_upper_map_min pages a later dump holds are mapped from its
++	 * image too, instead of read over the root's pages
++	 */
++	int share_upper_map;
++	long share_upper_map_min;
+ 	/* --share-pages maps only VMAs of at least this many pages */
+ 	long share_pages_min_vma;
+ 	/* Dump: private mappings of page images under this directory are anonymous memory */
+diff --git a/criu/mem.c b/criu/mem.c
+index 74cd352..3e56a64 100644
+--- a/criu/mem.c
++++ b/criu/mem.c
+@@ -5,6 +5,7 @@
+ #include <fcntl.h>
+ #include <sys/syscall.h>
+ #include <sys/prctl.h>
++#include <time.h>
+ 
+ #include "types.h"
+ #include "cr_options.h"
+@@ -1581,12 +1582,30 @@ static bool share_map_range(struct pstree_item *t, struct vma_area *vma, unsigne
+ #define FUSE_SUPER_MAGIC 0x65735546
+ #endif
+ 
++/* Overlay run lengths, in pages: 1, 2-15, 16-63, 64 and more. */
++#define SHARE_OVERLAY_BUCKETS 4
++
+ struct share_counts {
+ 	unsigned int mapped;   /* mapped from an image */
+ 	unsigned int overlaid; /* read over pages mapped from the root */
+ 	unsigned int read;     /* read where nothing was mapped */
++	/* Over the root, mapped from a later dump's image (--share-upper-map) */
++	unsigned int upper_mapped;
++	unsigned int upper_runs;
++	/* The reads over the root, by length */
++	unsigned int overlay_runs[SHARE_OVERLAY_BUCKETS];
++	unsigned int overlay_pages[SHARE_OVERLAY_BUCKETS];
+ };
+ 
++static void share_count_overlay(struct share_counts *c, unsigned long n)
++{
++	int i = n == 1 ? 0 : n < 16 ? 1 : n < 64 ? 2 : 3;
++
++	c->overlaid += n;
++	c->overlay_runs[i]++;
++	c->overlay_pages[i] += n;
++}
++
+ /* The ranges of one VMA mapped from the chain's root, in address order. */
+ struct share_base {
+ 	struct vma_area *vma;
+@@ -1778,6 +1797,53 @@ static int share_punch(struct pstree_item *t, struct share_base *b, unsigned lon
+ 	return 1;
+ }
+ 
++/*
++ * --share-upper-map: past this many runs mapped over the root in a task,
++ * the rest are read over it. Each splits a root run in three VMAs.
++ */
++#define SHARE_UPPER_MAX 4096
++
++/*
++ * With --share-upper-map, maps the nr pages at va (at p, in a range
++ * share_map_root() mapped from the chain's root) from the later image that
++ * holds their newest copy, at fd:foff, instead of reading them over the
++ * root's pages: each of those is a copy-on-write fault. Siblings restored
++ * from the same chain then share these pages too. Only runs of at least
++ * --share-upper-map-min-pages, and not over a lazily fetched root or from
++ * a lazily fetched image (a FUSE mount). Returns 1 if it mapped them, 0 if
++ * the caller is to read them (at p, which is mapped), -1 on error.
++ */
++static int share_map_upper(struct pstree_item *t, struct share_base *b, unsigned long va, unsigned long nr,
++			   void *p, int fd, off_t foff, struct share_counts *c)
++{
++	struct statfs st;
++	void *m;
++
++	if (!opts.share_upper_map || b->lazy || nr < opts.share_upper_map_min || nr < SHARE_RUN_MIN_PAGES ||
++	    c->upper_runs >= SHARE_UPPER_MAX || fd < 0 || (foff & (PAGE_SIZE - 1)))
++		return 0;
++	if (fstatfs(fd, &st) || st.f_type == FUSE_SUPER_MAGIC)
++		return 0;
++
++	/* The root's run loses these pages; the restorer moves the pieces. */
++	if (share_run_cut(t, va, va + nr * PAGE_SIZE))
++		return -1;
++	if (share_map_range(t, b->vma, va, nr, p, fd, foff)) {
++		c->upper_mapped += nr;
++		if (++c->upper_runs == SHARE_UPPER_MAX)
++			pr_warn("share-pages: %u runs mapped over the root; reading the rest over it\n",
++				c->upper_runs);
++		return 1;
++	}
++	/* A failed MAP_FIXED may have left the range unmapped: anonymous memory to read into. */
++	m = mmap(p, nr * PAGE_SIZE, b->vma->e->prot | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
++	if (m != p) {
++		pr_perror("share-pages: can't map %lu pages at %lx", nr, va);
++		return -1;
++	}
++	return 0;
++}
++
+ /*
+  * Restores the nr pages at va, at p in the premapped VMA, all of them in the
+  * current pagemap entry of pr, around the ranges share_map_root() mapped
+@@ -1811,6 +1877,10 @@ static int share_premapped_pages(struct pstree_item *t, struct vma_area *vma, st
+ 		} else if (!in_base && share_map_range(t, vma, va, n, p, fd, foff)) {
+ 			pr->skip_pages(pr, n * PAGE_SIZE);
+ 			c->mapped += n;
++		} else if (in_base && n && (ret = share_map_upper(t, b, va, n, p, fd, foff, c)) != 0) {
++			if (ret < 0)
++				return -1;
++			pr->skip_pages(pr, n * PAGE_SIZE);
+ 		} else {
+ 			if (!n)
+ 				n = lim;
+@@ -1820,7 +1890,7 @@ static int share_premapped_pages(struct pstree_item *t, struct vma_area *vma, st
+ 			if (ret < 0)
+ 				return ret;
+ 			if (in_base)
+-				c->overlaid += n;
++				share_count_overlay(c, n);
+ 			else
+ 				c->read += n;
+ 		}
+@@ -1846,8 +1916,10 @@ static int restore_priv_vma_content(struct pstree_item *t, struct page_read *pr)
+ 	unsigned int nr_lazy = 0;
+ 	struct share_counts share = {};
+ 	struct share_base base = {};
++	struct timespec t0, t1;
+ 	unsigned long va;
+ 
++	clock_gettime(CLOCK_MONOTONIC, &t0);
+ 	vma = list_first_entry(vmas, struct vma_area, list);
+ 	rsti(t)->pages_img_id = pr->pages_img_id;
+ 
+@@ -2044,6 +2116,21 @@ err_read:
+ 	pr_info("nr_share_read:     %u\n", share.read);
+ 	if (base.punched)
+ 		pr_info("nr_share_punched:  %u\n", base.punched);
++	pr_info("nr_upper_mapped:   %u\n", share.upper_mapped);
++	pr_info("nr_upper_runs:     %u\n", share.upper_runs);
++	if (opts.share_pages) {
++		clock_gettime(CLOCK_MONOTONIC, &t1);
++		/*
++		 * One line at warning level, so it is there at -v2, without the
++		 * per-read lines that would weigh on what it times.
++		 */
++		pr_warn("share-pages: pid %d priv content %ld us: mapped %u, overlaid %u in runs "
++			"1:%u/%u 2-15:%u/%u 16-63:%u/%u 64+:%u/%u (runs/pages), upper mapped %u in %u runs, read %u\n",
++			vpid(t), (long)((t1.tv_sec - t0.tv_sec) * 1000000 + (t1.tv_nsec - t0.tv_nsec) / 1000),
++			share.mapped, share.overlaid, share.overlay_runs[0], share.overlay_pages[0],
++			share.overlay_runs[1], share.overlay_pages[1], share.overlay_runs[2], share.overlay_pages[2],
++			share.overlay_runs[3], share.overlay_pages[3], share.upper_mapped, share.upper_runs, share.read);
++	}
+ 
+ 	return 0;
+ 

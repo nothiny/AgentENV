@@ -105,6 +105,23 @@ task's `share_runs` sorted by address and `share_run_cut` cuts arbitrary
 overlaps across them, so out-of-order parent ranges or punched holes never
 leave unsorted runs for the restorer's split-VMA `mremap` loop.
 
+`patches/0012-share-pages-map-upper-runs.patch`: over a chain root mapped
+by 0004, a run of at least `--share-upper-map-min-pages` (default 64)
+pages whose newest copy a later dump holds is mapped `MAP_PRIVATE` from
+that dump's image too, with `--share-upper-map` (off by default), instead
+of read over the root's pages, each of which is a copy-on-write fault.
+This is what a merge that keeps the root (`merge-images --keep-root`)
+leaves to copy at every restore. The root's run is cut around it, so the
+restorer moves the pieces and the guard covers both. Shorter runs are
+still read: each mapped run splits the root's VMA in three, and past 4096
+in a task the rest are read too. Neither a lazily fetched root nor an
+image on FUSE is mapped this way. Every restore with `--share-pages` also
+logs one warning-level line, so it is there at `-v2` without the per-read
+lines: `share-pages: pid P priv content N us: mapped …, overlaid … in runs
+1:…/… 2-15:…/… 16-63:…/… 64+:…/… (runs/pages), upper mapped … in … runs,
+read …`, the time spent restoring private memory and how long the runs
+read over the root were.
+
 ## What it maps
 
 Runs shorter than 64 pages, `MAP_GROWSDOWN`, hugetlb, AIO-ring and shadow-stack VMAs are always read.
@@ -215,6 +232,20 @@ This clones CRIU `v4.1.1`, applies the patches and builds in a throwaway
 Debian trixie libraries as the packaged `criu`, so it runs in the dev
 container, not on the host. `CRIU_VERSION` and `CRIU_BUILD_IMAGE` override the
 version and the build image.
+
+Linux 6.16 and later return `EOPNOTSUPP` for `SO_PASSCRED` and `SO_PASSSEC`
+on socket families that do not support these options. CRIU 4.1.1 can fail
+the dump as a result. For CRIU 4.1.1, build with the
+[upstream socket option fix](https://github.com/checkpoint-restore/criu/commit/4b73985955ecc01604d8ed1247605a5875042e4c)
+by setting `CRIU_LINUX_616_COMPAT=1`:
+
+```bash
+CRIU_LINUX_616_COMPAT=1 images/criu/build.sh /state/criu-linux-616
+```
+
+Point `container.criu_path` at the resulting binary, or set `BENCH_CRIU`
+when running benchmarks. Keep the compatibility build in its own output
+directory so the original binary stays available for baseline runs.
 
 ## Test
 

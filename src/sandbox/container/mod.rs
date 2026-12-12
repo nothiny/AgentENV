@@ -2080,6 +2080,7 @@ impl ContainerSandbox {
             guard: config.shared_pages_discard == crate::cfg::SharedPagesDiscard::Fail,
             min_vma_pages: config.shared_pages_min_vma_mb.saturating_mul(256),
             root_map: config.shared_pages_root_map,
+            upper_map: config.shared_pages_upper_map,
             images_root: std::fs::canonicalize(root)
                 .with_context(|| format!("resolve {}", root.display()))?,
         })
