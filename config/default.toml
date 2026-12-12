@@ -31,6 +31,8 @@ enabled_backends = ["firecracker"]
 # OCI runtime used by the container backend: "runc", "crun", "runsc", or an
 # absolute path. Read only when "container" is in enabled_backends.
 runtime = "runc"
+# Use runc restore --pid-file to avoid repeated runtime state queries.
+restore_pid_file = false
 # Restores (launches from snapshots, full fork children, resumes) that may
 # prepare and restore at once; the rest wait their turn.
 restore_concurrency = 8

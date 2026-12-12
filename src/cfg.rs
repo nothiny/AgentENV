@@ -156,6 +156,9 @@ pub struct ContainerConfig {
     /// OCI runtime executable: `runc`, `crun`, `runsc`, or an absolute path.
     #[config(default = "runc")]
     pub runtime: String,
+    /// Wait for runc's published init PID instead of polling the OCI runtime.
+    #[config(default = false)]
+    pub restore_pid_file: bool,
     /// Restores (snapshot launches, full fork children, resumes) that may
     /// prepare and restore at once on this node; the rest wait. Each one
     /// reads its whole dump and fills its memory.

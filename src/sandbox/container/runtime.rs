@@ -125,6 +125,7 @@ impl OciRuntime {
         id: &str,
         image_dir: &Path,
         work_dir: &Path,
+        pid_file: Option<&Path>,
     ) -> Result<Child> {
         std::fs::create_dir_all(work_dir)
             .with_context(|| format!("create {}", work_dir.display()))?;
@@ -138,8 +139,11 @@ impl OciRuntime {
             .arg("--work-path")
             .arg(work_dir)
             .arg("--bundle")
-            .arg(bundle)
-            .arg(id);
+            .arg(bundle);
+        if let Some(path) = pid_file {
+            command.arg("--pid-file").arg(path);
+        }
+        command.arg(id);
         // crun drives CRIU through libcriu and does not pass the bundle's
         // `org.criu.config` file; CRIU reads the one CRIU_CONFIG_FILE names.
         let config = bundle.join(super::bundle::CRIU_CONFIG);
@@ -426,6 +430,32 @@ fn parse_criu_errors(text: &str) -> String {
         .join("; ")
 }
 
+/// runc writes the PID file via rename after the restore RPC completes.
+pub(super) async fn read_restore_pid(path: &Path) -> Result<Option<u32>> {
+    let contents = match tokio::fs::read_to_string(path).await {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
+    };
+    let pid: libc::pid_t = contents
+        .trim()
+        .parse()
+        .with_context(|| format!("parse restored init PID in {}", path.display()))?;
+    anyhow::ensure!(pid > 0, "invalid restored init PID {pid}");
+    let stat = tokio::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .await
+        .with_context(|| format!("check restored init PID {pid}"))?;
+    let state = stat
+        .rsplit_once(") ")
+        .and_then(|(_, fields)| fields.chars().next())
+        .context("read restored init process state")?;
+    anyhow::ensure!(
+        !matches!(state, 'Z' | 'X' | 'x'),
+        "restored init PID {pid} exited"
+    );
+    Ok(Some(pid as u32))
+}
+
 fn parse_list(stdout: &[u8]) -> Result<Vec<String>> {
     // runc prints `null` when there are no containers.
     let listed: Option<Vec<ListedContainer>> =
@@ -440,6 +470,22 @@ fn parse_list(stdout: &[u8]) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn restore_pid_file_requires_a_live_process() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("init.pid");
+        assert_eq!(read_restore_pid(&path).await?, None);
+
+        tokio::fs::write(&path, std::process::id().to_string()).await?;
+        assert_eq!(read_restore_pid(&path).await?, Some(std::process::id()));
+
+        for invalid in ["0", "-1", "invalid", "2147483647"] {
+            tokio::fs::write(&path, invalid).await?;
+            assert!(read_restore_pid(&path).await.is_err(), "accepted {invalid}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn a_criu_of_any_name_runs_as_criu() -> Result<()> {

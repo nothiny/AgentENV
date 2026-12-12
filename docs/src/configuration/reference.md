@@ -40,6 +40,7 @@ Read only when `"container"` is in `enabled_backends`.
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `runtime` | string | `"runc"` | OCI runtime executable used by the container backend: `runc`, `crun`, `runsc`, or an absolute path |
+| `restore_pid_file` | boolean | `false` | Wait for runc to publish its restored init PID with `--pid-file`. Other runtimes continue to use state queries. |
 | `restore_concurrency` | integer | `8` | Restores (launches from memory snapshots, full fork children, resumes) that prepare and restore at once on this node; the rest wait their turn. Must be greater than 0 |
 | `dump_cache_mb` | integer | `16384` | MiB of snapshot process dumps kept unpacked for launches from the same snapshot to share. Dumps in use are always kept; idle ones beyond this are removed, least recently used first |
 | `pre_dump_min_mb` | integer | `256` | A capture (memory snapshot, full fork, pause) of processes using at least this many MiB of anonymous memory first pre-dumps them while they run, so the dump while they are frozen writes only the pages changed since. `0` pre-dumps always |

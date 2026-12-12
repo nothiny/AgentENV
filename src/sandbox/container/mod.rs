@@ -828,6 +828,7 @@ pub struct ContainerSandbox {
     slot: Option<SlotLease>,
     guest_netns: Option<PathBuf>,
     exited: Option<watch::Receiver<ExitState>>,
+    restore_pid_dir: Option<tempfile::TempDir>,
     envd: Option<EnvdInstance>,
     last_cpu: guest::CpuSample,
     /// Sealed layers this sandbox's rootfs stacks on.
@@ -1017,6 +1018,7 @@ impl ContainerSandbox {
             slot: None,
             guest_netns: None,
             exited: None,
+            restore_pid_dir: None,
             envd: None,
             last_cpu: Default::default(),
             layers,
@@ -2017,7 +2019,7 @@ impl ContainerSandbox {
     /// init, binds the network namespace it made at `netns` and joins the
     /// slot to it, as [`Self::attach_network`] does before the start for
     /// any other container.
-    async fn attach_late_network(&self) -> Result<()> {
+    async fn attach_late_network(&self, restored_pid: Option<u32>) -> Result<()> {
         let Some((slot_netns, link)) = self.late_link.lock().unwrap().take() else {
             return Ok(());
         };
@@ -2026,11 +2028,14 @@ impl ContainerSandbox {
             .clone()
             .context("container has no netns path")?;
         let started = Instant::now();
-        let pid = loop {
-            if let Some(pid) = self.runtime.init_pid(&self.container_id).await? {
-                break pid;
-            }
-            tokio::time::sleep(RESTORE_POLL).await;
+        let pid = match restored_pid {
+            Some(pid) => pid,
+            None => loop {
+                if let Some(pid) = self.runtime.init_pid(&self.container_id).await? {
+                    break pid;
+                }
+                tokio::time::sleep(RESTORE_POLL).await;
+            },
         };
         tokio::task::spawn_blocking(move || -> Result<()> {
             netns::bind_netns(Path::new(&format!("/proc/{pid}/ns/net")), &guest_netns)?;
@@ -2050,11 +2055,26 @@ impl ContainerSandbox {
         let mut child = match &self.restore {
             Some(restore) => {
                 super::failpoint::fail("container-restore", None)?;
+                if ConfigManager::global_config().container.restore_pid_file
+                    && self.runtime.is_runc()
+                {
+                    self.restore_pid_dir = Some(
+                        tempfile::Builder::new()
+                            .prefix("restore-pid-")
+                            .tempdir_in(&self.work_dir)
+                            .context("create private directory for runc's restore PID file")?,
+                    );
+                }
+                let pid_file = self
+                    .restore_pid_dir
+                    .as_ref()
+                    .map(|dir| dir.path().join("init.pid"));
                 self.runtime.restore(
                     &self.work_dir,
                     &self.container_id,
                     &restore.criu_dir,
                     &self.criu_work_dir(),
+                    pid_file.as_deref(),
                 )?
             }
             None => self.runtime.run(&self.work_dir, &self.container_id)?,
@@ -2492,10 +2512,18 @@ impl ContainerSandbox {
     /// drops the container's packets until the restore is complete, so an
     /// earlier envd probe would only time out.
     /// The caller bounds the whole wait.
-    async fn wait_restored(&self) -> Result<()> {
+    async fn wait_restored(&self) -> Result<Option<u32>> {
+        let pid_file = self
+            .restore_pid_dir
+            .as_ref()
+            .map(|dir| dir.path().join("init.pid"));
         loop {
-            if self.runtime.status(&self.container_id).await?.as_deref() == Some("running") {
-                return Ok(());
+            if let Some(path) = &pid_file {
+                if let Some(pid) = runtime::read_restore_pid(path).await? {
+                    return Ok(Some(pid));
+                }
+            } else if self.runtime.status(&self.container_id).await?.as_deref() == Some("running") {
+                return Ok(None);
             }
             tokio::time::sleep(RESTORE_POLL).await;
         }
@@ -2512,11 +2540,11 @@ impl ContainerSandbox {
         let ready = tokio::time::timeout(timeout, async {
             let poll = Duration::from_millis(config.envd.poll_ms);
             if self.restore.is_none() {
-                self.attach_late_network().await?;
+                self.attach_late_network(None).await?;
                 return envd.wait_for_ready(timeout, poll).await;
             }
-            self.wait_restored().await?;
-            self.attach_late_network().await?;
+            let pid = self.wait_restored().await?;
+            self.attach_late_network(pid).await?;
             // CRIU has read the dump and filled the memory: the next restore
             // may go. Shared pages keep mapping the dump.
             self.restore_permit.lock().unwrap().take();
@@ -2888,7 +2916,12 @@ impl SandboxBackend for ContainerSandbox {
             && config.dump_lazy_hotset_remap
             && matches!(layout, SnapshotDumpLayout::Chain);
         let (criu_dir, rootfs_image_config, hot_pages) = self
-            .capture_frozen(dir.path(), "container-snapshot-seal", "a snapshot", remap_hot)
+            .capture_frozen(
+                dir.path(),
+                "container-snapshot-seal",
+                "a snapshot",
+                remap_hot,
+            )
             .await?;
         let hold = layers::LayerHold::new(self.layers.inherit());
         let archive = dir.path().join("criu.tar");
