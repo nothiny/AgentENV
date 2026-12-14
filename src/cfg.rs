@@ -237,11 +237,9 @@ pub struct ContainerConfig {
     /// until measured; needs a `criu_path` with that patch.
     #[config(default = false)]
     pub shared_pages_upper_map: bool,
-    /// With `shared_pages` and a `criu_path` built with images/criu's patch
-    /// 0005: once a sandbox maps a dump chain this many levels deep (or two
-    /// or more that take twice the space of the oldest), the node merges the chain into one dump in the background, and the
-    /// sandbox's later dumps build on that one. 0 never merges; a chain
-    /// that still reaches 8 levels makes the next dump a full one.
+    /// With shared pages and CRIU patch 0005, merge a chain in the background
+    /// at this depth, or sooner if two or more upper levels together exceed
+    /// the root's size. 0 disables merges. At depth 8 the next dump is full.
     #[config(default = 4usize)]
     pub dump_flatten_depth: usize,
     /// With `dump_flatten_depth`: a chain is merged above its root only
@@ -251,6 +249,12 @@ pub struct ContainerConfig {
     /// 0 always merges in full (the root's sharing is lost for the sandbox).
     #[config(default = 25u64)]
     pub dump_flatten_keep_root_max_pct: u64,
+    /// Concurrent background merges per node, including at most one full merge.
+    #[config(default = 1usize)]
+    pub dump_merge_concurrency: usize,
+    /// Completed merges kept for later dumps. Their leases pin files in the cache.
+    #[config(default = 8usize)]
+    pub dump_merges_kept: usize,
     /// A CRIU to checkpoint and restore with instead of the one on `PATH`,
     /// e.g. one built with images/criu's patches.
     #[config(env = "AENV_CONTAINER_CRIU_PATH", parse_env = parse_required_path)]
@@ -968,6 +972,7 @@ pub(crate) use impl_config_default;
 impl_config_default!(
     AppConfig,
     BackendConfig,
+    ContainerConfig,
     PosixFsBackendConfig,
     FirecrackerConfig,
     PoolTomlConfig,
@@ -1312,6 +1317,17 @@ impl AppConfig {
         }
         if self.container.restore_concurrency == 0 {
             bail!("container.restore_concurrency must be greater than 0");
+        }
+        if !(1..=tokio::sync::Semaphore::MAX_PERMITS)
+            .contains(&self.container.dump_merge_concurrency)
+        {
+            bail!(
+                "container.dump_merge_concurrency must be between 1 and {}",
+                tokio::sync::Semaphore::MAX_PERMITS
+            );
+        }
+        if self.container.dump_merges_kept == 0 {
+            bail!("container.dump_merges_kept must be greater than 0");
         }
         if self.backend_enabled(SandboxBackendKind::Container)
             && self.container.shared_pages
@@ -2070,6 +2086,27 @@ mod tests {
         assert!(err.to_string().contains("criu_path"), "{err:#}");
         config.container.criu_path = Some(PathBuf::from("/opt/criu/criu"));
         config.validate_enabled_backends().unwrap();
+    }
+
+    #[test]
+    fn container_dump_merge_limits() -> Result<()> {
+        let mut config = AppConfig::default();
+        assert_eq!(config.container.dump_merge_concurrency, 1);
+        assert_eq!(config.container.dump_merges_kept, 8);
+        for limit in [0, tokio::sync::Semaphore::MAX_PERMITS + 1] {
+            config.container.dump_merge_concurrency = limit;
+            let err = config.validate_enabled_backends().unwrap_err();
+            assert!(
+                err.to_string().contains("dump_merge_concurrency"),
+                "{err:#}"
+            );
+        }
+        config.container.dump_merge_concurrency = 2;
+        config.container.dump_merges_kept = 0;
+        let err = config.validate_enabled_backends().unwrap_err();
+        assert!(err.to_string().contains("dump_merges_kept"), "{err:#}");
+        config.container.dump_merges_kept = 16;
+        config.validate_enabled_backends()
     }
 
     #[test]

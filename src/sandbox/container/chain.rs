@@ -153,9 +153,13 @@ pub(super) fn assemble_onto(levels: &[&Path], base: &Path, dst: &Path) -> Result
     link_tree(base, &at.join(PARENT_DIR))
 }
 
-/// The names of `levels` ([`share_id`]), in their order.
-pub(super) fn names(levels: &[PathBuf]) -> Vec<Option<String>> {
-    levels.iter().map(|level| share_id(level)).collect()
+/// Keep merge scheduling and reuse in the same scope as the source images.
+/// The on-disk `share-id` used by CRIU stays unchanged.
+pub(super) fn merge_keys(levels: &[PathBuf], scope: Option<&str>) -> Vec<Option<String>> {
+    levels
+        .iter()
+        .map(|level| share_id(level).map(|id| super::dumps::scoped(scope, &id)))
+        .collect()
 }
 
 /// The name a dump's level was given (`share-id`), if it has one.

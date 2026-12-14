@@ -180,14 +180,23 @@ its chain. A restore maps each run of pages from the chain's oldest dump and
 reads over it only what later levels changed (images/criu's patch 0004), so
 a resume costs what the chain wrote, not its depth.
 
-Once a running sandbox's chain is `dump_flatten_depth` levels deep (4 by
-default), or its later levels take more than twice the space of its oldest
-one (most pages rewritten), the node merges the chain into one dump in the background
-(`criu merge-images`, patch 0005), one merge at a time. The sandbox's later
-dumps then build on the merged dump, which keeps chains short, and a
-snapshot of them no longer carries pages the chain wrote over. Its
-processes keep mapping the files they were restored from. A chain still 8
-levels deep makes the next dump a full one.
+Once the chain has `dump_flatten_depth` levels above its root (4 by default),
+the node runs `criu merge-images` in the background (patch 0005). If those
+levels together occupy less than `dump_flatten_keep_root_max_pct` percent
+of the root (25 by default) and CRIU supports `--keep-root`, it combines
+only those levels. Siblings keep sharing the root. Otherwise it rewrites
+the entire chain. A full merge also runs early if at least two upper levels
+together exceed the root's size. A depth setting of 0 disables both kinds.
+
+Later dumps can use a completed merge without waiting for one in progress.
+Running processes keep their original mappings. At depth 8 the next dump
+is full. The node runs up to `dump_merge_concurrency` merges at once
+(default 1), including at most one full merge. Raise this limit if independent
+chains queue for long periods (see `waited_ms` in the merge log). The node
+keeps up to `dump_merges_kept` results (default 8) for later dumps. Increasing
+this count pins more files, even when the dump cache exceeds its size target.
+With `dump_share_label`, the node deduplicates background jobs and reuses
+their results only within the same sharing scope.
 
 Every dump runs with CRIU's `network-lock skip` when the CRIU has patch 0003
 (`criu_network_lock`). Restores close the TCP connections a dump saved, so
@@ -215,6 +224,7 @@ container keys (`runtime`, `restore_concurrency`, `dump_cache_mb`,
 `pre_dump_min_mb`, `dump_compression`, `snapshot_dump_layout`, `dump_lazy_fetch`,
 `dump_lazy_fetch_concurrency`, `shared_pages`,
 `shared_pages_discard`, `shared_pages_min_vma_mb`, `dump_flatten_depth`,
+`dump_flatten_keep_root_max_pct`, `dump_merge_concurrency`, `dump_merges_kept`,
 `criu_path`, `criu_network_lock`).
 
 ## Comparing snapshot behavior

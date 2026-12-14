@@ -232,11 +232,7 @@ impl ContainerSandboxFactory {
                  zeroed pages (jemalloc)"
             );
         }
-        let restores = NodeRestores::new(
-            config.container.restore_concurrency,
-            paths.dump_cache_base.clone(),
-            config.container.dump_cache_mb.saturating_mul(1 << 20),
-        );
+        let restores = NodeRestores::new(&config.container, paths.dump_cache_base.clone());
         Self {
             runtime: oci,
             paths,
@@ -2154,7 +2150,7 @@ impl ContainerSandbox {
         };
         let started = Instant::now();
         let levels = chain::levels(lease.path());
-        let names = chain::names(&levels);
+        let names = chain::merge_keys(&levels, self.dump_scope.as_deref());
         let Some((index, number, merged)) = self.restores.merge_of(&names) else {
             return;
         };
@@ -2214,18 +2210,16 @@ impl ContainerSandbox {
             return;
         };
         self.adopt_merge();
-        let (held, dir) = {
+        let held = {
             let flat = self.flat_parent.lock().unwrap();
             let mapped = self.dump_lease.lock().unwrap();
             match (flat.as_ref(), mapped.as_ref()) {
-                (Some((_, flat)), _) => (flat.hold(), flat.path().to_path_buf()),
-                (None, Some(lease)) if !lease.has_lazy_levels() => {
-                    (lease.hold(), lease.path().to_path_buf())
-                }
+                (Some((_, flat)), _) => flat.hold(),
+                (None, Some(lease)) if !lease.has_lazy_levels() => lease.hold(),
                 _ => return,
             }
         };
-        let Some(kind) = chain::merge_kind(&dir, limit, keep_root_max_pct) else {
+        let Some(kind) = chain::merge_kind(held.path(), limit, keep_root_max_pct) else {
             return;
         };
         // A CRIU without --keep-root merges only in full.
@@ -2236,8 +2230,8 @@ impl ContainerSandbox {
         };
         // The merge keeps the top's name: a later chain finds it by it, and
         // a chain without one is not merged.
-        let levels = chain::levels(&dir);
-        let names = chain::names(&levels);
+        let levels = chain::levels(held.path());
+        let names = chain::merge_keys(&levels, self.dump_scope.as_deref());
         if !self.restores.begin_merge(&names) {
             return;
         }
@@ -2246,38 +2240,26 @@ impl ContainerSandbox {
         let container = self.container_id.clone();
         tokio::spawn(async move {
             let started = Instant::now();
-            let cache = Arc::clone(&restores.dumps);
-            // The chain stays while it is read, whatever becomes of the sandbox.
-            let merged = tokio::task::spawn_blocking(move || {
-                let merged = cache.flatten(&criu, &dir, kind);
-                drop(held);
-                merged
-            })
-            .await;
-            let lease = match merged {
-                Ok(Ok(lease)) => Some(lease),
-                Ok(Err(err)) => {
-                    warn!(container = %container, depth, error = %format_args!("{err:#}"), "failed to merge the dump chain; later dumps build on it as it is");
-                    None
-                }
+            let (lease, waited) = match restores.merge(criu, held, kind).await {
+                Ok(merged) => merged,
                 Err(err) => {
-                    warn!(container = %container, error = %err, "dump chain merge task failed");
-                    None
+                    restores.end_merge(&names, None);
+                    warn!(container = %container, depth, error = %format_args!("{err:#}"), "failed to merge the dump chain; later dumps build on it as it is");
+                    return;
                 }
             };
-            let dump = lease.as_ref().map(|lease| lease.path().to_path_buf());
-            let number = restores.end_merge(&names, lease);
-            if let Some(dump) = dump {
-                info!(
-                    container = %container,
-                    merge = number,
-                    depth,
-                    kind = ?kind,
-                    dump = %dump.display(),
-                    elapsed_ms = started.elapsed().as_millis() as u64,
-                    "dump chain merged; later dumps build on it"
-                );
-            }
+            let dump = lease.path().to_path_buf();
+            let number = restores.end_merge(&names, Some(lease));
+            info!(
+                container = %container,
+                merge = number,
+                depth,
+                kind = ?kind,
+                dump = %dump.display(),
+                waited_ms = waited.as_millis() as u64,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "dump chain merged; later dumps build on it"
+            );
         });
     }
 
@@ -3274,7 +3256,7 @@ mod tests {
                 captures_base: temp.path().join("missing-captures"),
                 dump_cache_base: temp.path().join("missing-dumps"),
             },
-            restores: NodeRestores::new(1, temp.path().join("missing-dumps"), 0),
+            restores: NodeRestores::new(&Default::default(), temp.path().join("missing-dumps")),
         };
         factory.reconcile().await
     }
@@ -3295,7 +3277,7 @@ mod tests {
                 captures_base: temp.path().join("captures"),
                 dump_cache_base: temp.path().join("dumps"),
             },
-            restores: NodeRestores::new(1, temp.path().join("dumps"), 0),
+            restores: NodeRestores::new(&Default::default(), temp.path().join("dumps")),
         };
         std::fs::create_dir_all(temp.path().join("layers/old"))?;
         std::fs::create_dir_all(temp.path().join("captures/old/criu"))?;

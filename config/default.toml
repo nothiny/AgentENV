@@ -76,10 +76,16 @@ shared_pages_discard = "fail"
 shared_pages_min_vma_mb = 0
 # Map long runs from later chain layers too (requires CRIU patch 0012).
 shared_pages_upper_map = false
-# With shared_pages and criu_path built with images/criu's patch 0005: merge a
-# sandbox's dump chain into one dump in the background once it is this many
-# levels deep; later dumps build on the merged one. 0 never merges.
+# With shared_pages and CRIU patch 0005, merge chains in the background
+# at this depth or sooner for large deltas. 0 disables merges.
 dump_flatten_depth = 4
+# Keep the shared root when the upper levels total less than this percentage
+# of its size at the depth limit. 0 always merges in full.
+dump_flatten_keep_root_max_pct = 25
+# Concurrent merges per node, including at most one full merge.
+dump_merge_concurrency = 1
+# Completed merges available to later dumps. Increasing this pins more files.
+dump_merges_kept = 8
 # criu_path = "/opt/criu-shared/criu"
 # How CRIU locks a sandbox's network while dumping it: "skip" (no lock;
 # restores close saved TCP connections anyway) or "iptables". "skip" needs

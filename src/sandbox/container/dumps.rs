@@ -14,13 +14,14 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
-use tokio::sync::{OnceCell, Semaphore};
+use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
 use tracing::{info, warn};
 
 use super::chain::MergeKind;
+use crate::cfg::ContainerConfig;
 
 /// The node's restore bound and dump cache.
 pub(super) struct NodeRestores {
@@ -33,10 +34,12 @@ pub(super) struct NodeRestores {
     /// outlive the sandbox that started them: a pause ends it, and the
     /// sandbox resumed from the pause's dump builds on the merge.
     merges: Mutex<Merges>,
+    merges_kept: usize,
+    merge_gate: Arc<Semaphore>,
+    full_merge_gate: Arc<Semaphore>,
 }
 
-/// The newest merges of dump chains, by the name (`share-id`) of the dump
-/// each merged, which the merge keeps; and the merges running.
+/// Completed and running merges keyed by the dump's scoped `share-id`.
 #[derive(Default)]
 struct Merges {
     done: Vec<(u64, String, DumpLease)>,
@@ -44,17 +47,60 @@ struct Merges {
     count: u64,
 }
 
-/// How many merges a node keeps for later chains to build on.
-const KEPT_MERGES: usize = 8;
-
 impl NodeRestores {
-    pub(super) fn new(concurrency: usize, dump_root: PathBuf, dump_capacity: u64) -> Arc<Self> {
+    pub(super) fn new(config: &ContainerConfig, dump_root: PathBuf) -> Arc<Self> {
+        let concurrency = config.restore_concurrency;
+        let dump_capacity = config.dump_cache_mb.saturating_mul(1 << 20);
         Arc::new(Self {
             gate: Arc::new(Semaphore::new(concurrency)),
             concurrency,
             dumps: Arc::new(DumpCache::new(dump_root, dump_capacity)),
             merges: Mutex::new(Merges::default()),
+            merges_kept: config.dump_merges_kept,
+            merge_gate: Arc::new(Semaphore::new(config.dump_merge_concurrency)),
+            full_merge_gate: Arc::new(Semaphore::new(1)),
         })
+    }
+
+    /// A full merge must wait for its own turn first, leaving the other
+    /// slots available to merges that only write the upper levels.
+    async fn merge_permits(
+        &self,
+        kind: MergeKind,
+    ) -> (OwnedSemaphorePermit, Option<OwnedSemaphorePermit>) {
+        // Both gates are private and never closed.
+        let full = if kind == MergeKind::Full {
+            Some(
+                Arc::clone(&self.full_merge_gate)
+                    .acquire_owned()
+                    .await
+                    .unwrap(),
+            )
+        } else {
+            None
+        };
+        let slot = Arc::clone(&self.merge_gate).acquire_owned().await.unwrap();
+        (slot, full)
+    }
+
+    /// Keep the source leased while queued. Wait outside the blocking pool,
+    /// then let the worker hold both the input and permits until CRIU exits.
+    pub(super) async fn merge(
+        &self,
+        criu: PathBuf,
+        source: DumpLease,
+        kind: MergeKind,
+    ) -> Result<(DumpLease, Duration)> {
+        let queued = Instant::now();
+        let permits = self.merge_permits(kind).await;
+        let waited = queued.elapsed();
+        let merged = tokio::task::spawn_blocking(move || {
+            let _permits = permits;
+            source.cache.flatten(&criu, source.path(), kind)
+        })
+        .await
+        .context("dump chain merge task failed")??;
+        Ok((merged, waited))
     }
 
     /// The newest merge of a dump among the levels of a chain, by their
@@ -95,7 +141,7 @@ impl NodeRestores {
     /// Ends the merge [`Self::begin_merge`] claimed for the chain whose
     /// levels have these names, keeping what it wrote. Merges of dumps in
     /// that chain are dropped: the new one holds their pages, under a later
-    /// name. Past [`KEPT_MERGES`], the oldest goes too.
+    /// name. Past the retention limit, the oldest goes too.
     pub(super) fn end_merge(&self, names: &[Option<String>], merged: Option<DumpLease>) -> u64 {
         let Some(Some(top)) = names.first() else {
             return 0;
@@ -113,7 +159,7 @@ impl NodeRestores {
             merges.count += 1;
             let number = merges.count;
             merges.done.push((number, top.clone(), lease));
-            let excess = merges.done.len().saturating_sub(KEPT_MERGES);
+            let excess = merges.done.len().saturating_sub(self.merges_kept);
             dropped.extend(merges.done.drain(..excess));
             (number, dropped)
         };
@@ -153,9 +199,6 @@ pub(super) struct DumpCache {
     entries: Mutex<HashMap<String, Arc<Entry>>>,
     /// Levels fetched as they are read, once a launch needs one.
     lazy: Mutex<Option<Arc<super::lazy::LazyStore>>>,
-    /// Held by the chain merge in progress ([`DumpCache::flatten`]): they
-    /// read and write a whole memory each, so they go one at a time.
-    merge_turn: Mutex<()>,
 }
 
 struct Entry {
@@ -278,7 +321,6 @@ impl DumpCache {
             capacity,
             entries: Mutex::new(HashMap::new()),
             lazy: Mutex::new(None),
-            merge_turn: Mutex::new(()),
         }
     }
 
@@ -802,15 +844,9 @@ impl DumpCache {
     /// the layer `dir` was packed into is not carried over. With
     /// [`MergeKind::Upper`], only the levels above the chain's root are
     /// merged, and the new level's parent is the root, hard linked: the
-    /// very files the sandbox maps, and their layer record. Blocks; merges
-    /// run one at a time on the node.
-    pub(super) fn flatten(
-        self: &Arc<Self>,
-        criu: &Path,
-        dir: &Path,
-        kind: MergeKind,
-    ) -> Result<DumpLease> {
-        let _turn = self.merge_turn.lock().unwrap();
+    /// very files the sandbox maps, and their layer record. Called on a
+    /// blocking worker by [`NodeRestores::merge`].
+    fn flatten(self: &Arc<Self>, criu: &Path, dir: &Path, kind: MergeKind) -> Result<DumpLease> {
         let key = format!("linked-{}", uuid::Uuid::now_v7().simple());
         let staging = self.root.join(format!("{key}.tmp"));
         let target = self.root.join(&key);
@@ -1132,10 +1168,96 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn upper_merges_share_slots_but_full_merges_serialize() -> Result<()> {
+        use MergeKind::{Full, Upper};
+        let temp = tempfile::tempdir()?;
+        let config = ContainerConfig {
+            dump_merge_concurrency: 2,
+            ..Default::default()
+        };
+        let node = NodeRestores::new(&config, temp.path().join("cache"));
+        let full = node.merge_permits(Full).await;
+        let second_full = node.merge_permits(Full);
+        tokio::pin!(second_full);
+        assert!(futures::poll!(&mut second_full).is_pending());
+        // A queued full merge must leave the other slot free.
+        let upper = node.merge_permits(Upper);
+        tokio::pin!(upper);
+        let std::task::Poll::Ready(first_upper) = futures::poll!(&mut upper) else {
+            panic!("a queued full merge took the remaining slot");
+        };
+        let second_upper = node.merge_permits(Upper);
+        tokio::pin!(second_upper);
+        assert!(futures::poll!(&mut second_upper).is_pending());
+        assert_eq!(node.gate.available_permits(), config.restore_concurrency);
+        drop(full);
+        let std::task::Poll::Ready(second_upper) = futures::poll!(&mut second_upper) else {
+            panic!("two upper merges should be able to run together");
+        };
+        assert!(futures::poll!(&mut second_full).is_pending());
+        drop(first_upper);
+        assert!(futures::poll!(&mut second_full).is_ready());
+        drop(second_upper);
+        assert_eq!(node.merge_gate.available_permits(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn merges_are_scheduled_and_reused_within_a_share_scope() -> Result<()> {
+        use super::super::chain::{levels, merge_keys};
+        let temp = tempfile::tempdir()?;
+        let node = NodeRestores::new(&ContainerConfig::default(), temp.path().join("cache"));
+        let dump = temp.path().join("dump");
+        std::fs::create_dir(&dump)?;
+        std::fs::write(dump.join(SHARE_ID), "shared-id")?;
+        let levels = levels(&dump);
+        let a = merge_keys(&levels, Some(&scope_name("a")));
+        let b = merge_keys(&levels, Some(&scope_name("b")));
+        assert!(node.begin_merge(&a));
+        assert!(!node.begin_merge(&a));
+        assert!(node.begin_merge(&b));
+        node.end_merge(&a, Some(node.dumps.link(&dump)?));
+        assert!(node.merge_of(&a).is_some());
+        assert!(node.merge_of(&b).is_none());
+        node.end_merge(&b, None);
+        assert_eq!(merge_keys(&levels, None), [Some("shared-id".to_owned())]);
+        Ok(())
+    }
+
+    #[test]
+    fn dropping_an_old_merge_keeps_an_adopted_dump_alive() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let config = ContainerConfig {
+            dump_merges_kept: 1,
+            ..Default::default()
+        };
+        let node = NodeRestores::new(&config, temp.path().join("cache"));
+        let publish = |name: &str| -> Result<_> {
+            let dir = temp.path().join(name);
+            std::fs::create_dir(&dir)?;
+            std::fs::write(dir.join(SHARE_ID), name)?;
+            let names = [Some(name.to_owned())];
+            assert!(node.begin_merge(&names));
+            node.end_merge(&names, Some(node.dumps.link(&dir)?));
+            Ok(names)
+        };
+        let first = publish("first")?;
+        let (_, _, adopted) = node.merge_of(&first).unwrap();
+        let path = adopted.path().to_owned();
+        let second = publish("second")?;
+        assert!(node.merge_of(&first).is_none());
+        assert!(node.merge_of(&second).is_some());
+        assert!(path.join(SHARE_ID).exists());
+        drop(adopted);
+        assert!(!path.exists());
+        Ok(())
+    }
+
     #[test]
     fn merges_are_found_by_name_and_replaced_by_later_ones() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let restores = NodeRestores::new(1, temp.path().join("cache"), u64::MAX);
+        let restores = NodeRestores::new(&ContainerConfig::default(), temp.path().join("cache"));
         let merge = |name: &str| -> Result<DumpLease> {
             let dir = temp.path().join(name);
             std::fs::create_dir_all(&dir)?;
@@ -1260,22 +1382,33 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn a_failed_flatten_leaves_nothing_and_says_why() -> Result<()> {
+    #[tokio::test]
+    async fn a_failed_flatten_leaves_nothing_and_says_why() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let cache = cache(temp.path(), u64::MAX);
+        let node = NodeRestores::new(&ContainerConfig::default(), temp.path().join("cache"));
         let top = temp.path().join("top");
         std::fs::create_dir_all(&top)?;
         std::fs::write(top.join("pages-1.img"), "top")?;
-        let Err(err) = cache.flatten(&fake_criu(temp.path(), true)?, &top, MergeKind::Full) else {
+        let source = node.dumps.link(&top)?;
+        let path = source.path().to_owned();
+        let busy = node.merge_permits(MergeKind::Upper).await;
+        let merge = node.merge(fake_criu(temp.path(), true)?, source, MergeKind::Full);
+        tokio::pin!(merge);
+        assert!(futures::poll!(&mut merge).is_pending());
+        assert!(path.join("pages-1.img").exists());
+        assert_eq!(node.full_merge_gate.available_permits(), 0);
+        drop(busy);
+        let Err(err) = merge.await else {
             panic!("the merge succeeded");
         };
         assert!(format!("{err:#}").contains("boom"), "{err:#}");
+        assert_eq!(node.merge_gate.available_permits(), 1);
+        assert_eq!(node.full_merge_gate.available_permits(), 1);
         let left: Vec<_> = std::fs::read_dir(temp.path().join("cache"))?
             .map(|entry| entry.map(|entry| entry.file_name()))
             .collect::<std::io::Result<_>>()?;
         assert!(left.is_empty(), "{left:?}");
-        assert!(cache.cached().is_empty());
+        assert!(node.dumps.cached().is_empty());
         Ok(())
     }
 
@@ -1470,7 +1603,11 @@ mod tests {
     #[tokio::test]
     async fn the_gate_holds_back_restores_beyond_its_permits() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let restores = NodeRestores::new(2, temp.path().join("cache"), 0);
+        let config = ContainerConfig {
+            restore_concurrency: 2,
+            ..Default::default()
+        };
+        let restores = NodeRestores::new(&config, temp.path().join("cache"));
         let first = Arc::clone(&restores.gate).acquire_owned().await?;
         let _second = Arc::clone(&restores.gate).acquire_owned().await?;
         let third = Arc::clone(&restores.gate);
