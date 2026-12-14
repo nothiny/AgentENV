@@ -57,6 +57,7 @@ mod subpath;
 mod userns;
 
 use std::any::Any;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -85,7 +86,8 @@ use super::backend::{
 use super::envd::EnvdInstance;
 use super::extra_drive::{prepare_extra_drives, ExtraDrivePrepareMode};
 use super::firecracker::{
-    restack_snapshot_overlaybd_device, stage_overlaybd_snapshot_from_live_runtime,
+    capture_overlaybd_device, restack_snapshot_overlaybd_device,
+    stage_overlaybd_snapshot_from_live_runtime, OverlaybdCapture,
 };
 use super::network::{NetworkManager, SlotLease};
 use super::process::Executor;
@@ -130,6 +132,8 @@ struct ContainerPaths {
     work_base: PathBuf,
     /// The OCI runtime's state directory.
     runtime_root: PathBuf,
+    /// One mount per active or cached read-only tools device.
+    tools_base: PathBuf,
     /// Sealed rootfs layers shared by a sandbox and its forks.
     layers_base: PathBuf,
     /// Process dumps of full forks, each kept while its children restore.
@@ -143,6 +147,7 @@ impl ContainerPaths {
         Self {
             work_base: config.home_path.join("container/sandboxes"),
             runtime_root: config.runtime_path.join("container/runtime"),
+            tools_base: config.runtime_path.join("container/shared-tools"),
             layers_base: sealed_layers_base(config),
             captures_base: config.home_path.join("container/fork-captures"),
             dump_cache_base: config.home_path.join("container/dump-cache"),
@@ -264,6 +269,9 @@ impl ContainerSandboxFactory {
             if let Err(err) = remove_work_dir(&dir) {
                 failures.push(format!("{}: {err:#}", dir.display()));
             }
+        }
+        if failures.is_empty() {
+            remove_stale_tools_mounts(&self.paths.tools_base)?;
         }
         // No sandbox stacks on a sealed layer once every work directory is
         // gone, no fork is restoring from a capture, and no launch from an
@@ -401,6 +409,21 @@ fn finish(failures: Vec<String>) -> Result<()> {
     } else {
         bail!("container reconciliation: {}", failures.join("; "))
     }
+}
+
+/// The previous server may have exited without dropping its cached tools handle.
+fn remove_stale_tools_mounts(base: &Path) -> Result<()> {
+    let entries = match std::fs::read_dir(base) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err).context("read shared tools mount directory"),
+    };
+    for entry in entries {
+        let path = entry?.path();
+        unmount(&path)?;
+        std::fs::remove_dir(&path).with_context(|| format!("remove {}", path.display()))?;
+    }
+    Ok(())
 }
 
 /// Unmounts everything under a sandbox work directory and removes it.
@@ -800,6 +823,11 @@ impl SandboxBackendFactory for ContainerSandboxFactory {
 /// Exit of the runtime process, published once it has been reaped.
 type ExitState = Option<String>;
 
+struct MountedTools {
+    device: SharedReadOnlyDevice,
+    path: PathBuf,
+}
+
 pub struct ContainerSandbox {
     id: SandboxId,
     container_id: String,
@@ -812,9 +840,11 @@ pub struct ContainerSandbox {
     custom_extension_params: Option<CustomExtensionParams>,
     network_policy: Option<SandboxNetworkPolicy>,
     // Runtime state, released by `stop` in reverse order of acquisition.
-    tools: Option<SharedReadOnlyDevice>,
+    tools: Option<MountedTools>,
     rootfs: Option<UblkDevice>,
     rootfs_image_config: Option<PathBuf>,
+    /// Pinned by self.layers until the live device is released.
+    last_sealed_rootfs: Option<PathBuf>,
     rootfs_virtual_size: Option<u64>,
     mounts: Vec<PathBuf>,
     drives: Vec<AttachedDrive>,
@@ -1006,6 +1036,7 @@ impl ContainerSandbox {
             tools: None,
             rootfs: None,
             rootfs_image_config: None,
+            last_sealed_rootfs: None,
             rootfs_virtual_size: None,
             mounts: Vec::new(),
             drives: Vec::new(),
@@ -1074,8 +1105,18 @@ impl ContainerSandbox {
         // Snapshot publication stores a sealed layer without a descriptor
         // only under a runtime-generated delta's name; each sealed layer has
         // its own directory, so the name never collides.
-        self.seal_layer(&device, &live_config, "snapshot.commit", "rootfs")
-            .await
+        let previous = self.last_sealed_rootfs.clone();
+        let sealed = self
+            .seal_layer(
+                &device,
+                &live_config,
+                "snapshot.commit",
+                "rootfs",
+                OverlaybdCapture::ReuseIfClean(previous.as_deref()),
+            )
+            .await?;
+        self.last_sealed_rootfs = Some(sealed.clone());
+        Ok(sealed)
     }
 
     /// Restacks a writable device, whose filesystem the caller has frozen,
@@ -1088,25 +1129,24 @@ impl ContainerSandbox {
         live_config: &Path,
         layer_file: &str,
         kind: &'static str,
+        capture: OverlaybdCapture<'_>,
     ) -> SandboxCaptureResult<PathBuf> {
         let layer_dir = self
             .paths
             .layers_base
             .join(uuid::Uuid::now_v7().simple().to_string());
-        let sealed = restack_snapshot_overlaybd_device(
-            device,
-            false,
-            live_config,
-            &layer_dir,
-            layer_file,
-            kind,
-        )
-        .await;
+        let sealed =
+            capture_overlaybd_device(device, capture, live_config, &layer_dir, layer_file, kind)
+                .await;
         match sealed {
-            Ok(image_config) => {
-                // The live device now stacks on the sealed layer.
+            Ok(Cow::Owned(image_config)) => {
                 self.layers.add(layer_dir);
                 Ok(image_config)
+            }
+            Ok(Cow::Borrowed(previous)) => {
+                // The previous layer is already pinned by this sandbox.
+                let _ = std::fs::remove_dir(&layer_dir);
+                Ok(previous.to_path_buf())
             }
             Err(err) => {
                 let err = SandboxCaptureError::from(err);
@@ -1177,7 +1217,7 @@ impl ContainerSandbox {
         let tools_image_config = self
             .tools
             .as_ref()
-            .map(|tools| tools.image_config_path().to_path_buf())
+            .map(|tools| tools.device.image_config_path().to_path_buf())
             .context("container has no tools drive")
             .map_err(SandboxCaptureError::recoverable)?;
         let criu_dir = root.join("criu");
@@ -1257,7 +1297,7 @@ impl ContainerSandbox {
         let tools_image_config = self
             .tools
             .as_ref()
-            .map(|tools| tools.image_config_path().to_path_buf())
+            .map(|tools| tools.device.image_config_path().to_path_buf())
             .context("container has no tools drive")
             .map_err(SandboxCaptureError::recoverable)?;
         let dir = fork::CaptureDir::create(&self.paths.captures_base)
@@ -1483,7 +1523,7 @@ impl ContainerSandbox {
             .collect();
         let section = crate::snapshot::ContainerSnapshotSection {
             runtime: self.runtime.binary().to_owned(),
-            tools_version: snapshot::tools_version(&self.work_dir)?,
+            tools_version: snapshot::tools_version(self.tools_mount()?)?,
             envd_port: self.envd_port(ConfigManager::global_config()),
             auth_mount: self.auth_mount,
             user_namespace: self.user_namespace,
@@ -1553,10 +1593,20 @@ impl ContainerSandbox {
             .find(|attached| !attached.drive.read_only() && !attached.drive.is_volume())
     }
 
+    fn tools_mount(&self) -> Result<&Path> {
+        self.tools
+            .as_ref()
+            .map(|tools| tools.path.as_path())
+            .context("container has no tools mount")
+    }
+
     /// Whether the mounted tools image lists `patch` among the patches its
     /// envd was built with (`/agentenv/envd-patches`).
     fn tools_envd_has_patch(&self, patch: &str) -> bool {
-        std::fs::read_to_string(self.work_dir.join("tools/agentenv/envd-patches"))
+        let Some(tools) = &self.tools else {
+            return false;
+        };
+        std::fs::read_to_string(tools.path.join("agentenv/envd-patches"))
             .is_ok_and(|patches| patches.lines().any(|line| line.trim() == patch))
     }
 
@@ -1608,7 +1658,13 @@ impl ContainerSandbox {
                 None
             } else {
                 let sealed = self
-                    .seal_layer(&device, &live_config, "drive.commit", "drive")
+                    .seal_layer(
+                        &device,
+                        &live_config,
+                        "drive.commit",
+                        "drive",
+                        OverlaybdCapture::Seal,
+                    )
                     .await;
                 Some(match sealed {
                     Ok(sealed) => stage_into(&sealed, &output_dir.join(drive.drive_id())).await,
@@ -1728,8 +1784,25 @@ impl ContainerSandbox {
             })
             .await
             .context("attach tools drive")?;
-        let tools_device = tools.device_path().to_path_buf();
-        self.tools = Some(tools);
+        let base = self.paths.tools_base.clone();
+        self.tools = Some(
+            tokio::task::spawn_blocking(move || {
+                let path = tools.mount_tools_once(|device| {
+                    let target = base.join(uuid::Uuid::now_v7().simple().to_string());
+                    if let Err(error) = mount_ext4(device, &target, true) {
+                        let _ = std::fs::remove_dir(&target);
+                        return Err(error);
+                    }
+                    Ok(target)
+                })?;
+                Ok::<_, anyhow::Error>(MountedTools {
+                    device: tools,
+                    path,
+                })
+            })
+            .await
+            .context("join shared tools mount")??,
+        );
 
         let requested_virtual_size = match (&self.restore, self.resources.disk_size_mib) {
             // A resumed filesystem keeps the size it was paused with.
@@ -1760,15 +1833,13 @@ impl ContainerSandbox {
             .context("create rootfs device")?;
         let rootfs_device = rootfs.device.device_path().to_path_buf();
         self.rootfs_virtual_size = Some(rootfs.actual_virtual_size);
+        self.last_sealed_rootfs = None;
         self.rootfs_image_config = Some(rootfs.image_config_path);
         self.rootfs = Some(rootfs.device);
 
         let rootfs_dir = self.work_dir.join("rootfs");
         mount_ext4(&rootfs_device, &rootfs_dir, false)?;
         self.mounts.push(rootfs_dir);
-        let tools_dir = self.work_dir.join("tools");
-        mount_ext4(&tools_device, &tools_dir, true)?;
-        self.mounts.push(tools_dir);
         self.attach_drives(config, &global_config).await?;
         Ok(started.elapsed())
     }
@@ -1992,12 +2063,12 @@ impl ContainerSandbox {
     /// its rootfs, the tools and every drive bind.
     fn idmap_mounts(&mut self, range: UsernsRange) -> Result<()> {
         let userns = userns::mapping_namespace(range)?;
-        for (plain, clone, read_only) in [
-            ("rootfs", bundle::ROOTFS_IDMAP, false),
-            ("tools", bundle::TOOLS_IDMAP, true),
+        for (source, clone, read_only) in [
+            (self.work_dir.join("rootfs"), bundle::ROOTFS_IDMAP, false),
+            (self.tools_mount()?.to_path_buf(), bundle::TOOLS_IDMAP, true),
         ] {
             let target = self.work_dir.join(clone);
-            userns::idmap_clone(&self.work_dir.join(plain), &target, &userns, read_only)?;
+            userns::idmap_clone(&source, &target, &userns, read_only)?;
             self.mounts.push(target);
         }
         let clones = self.work_dir.join(bundle::DRIVES_IDMAP);
@@ -2400,6 +2471,7 @@ impl ContainerSandbox {
         let block_devices = self.block_devices()?;
         bundle::write_bundle(&BundleSpec {
             work_dir: &self.work_dir,
+            tools_mount: self.tools_mount()?,
             hostname: HOSTNAME,
             guest_ip: link.guest_ip,
             nameservers: &[dns],
@@ -2577,7 +2649,7 @@ impl ContainerSandbox {
         for device_key in [
             self.tools
                 .as_ref()
-                .map(|tools| tools.image_config_path().to_path_buf()),
+                .map(|tools| tools.device.image_config_path().to_path_buf()),
             self.rootfs_image_config.clone(),
         ]
         .into_iter()
@@ -2762,7 +2834,7 @@ impl ContainerSandbox {
             }
         }
         if let Some(tools) = self.tools.take() {
-            if let Err(err) = tools.release().await {
+            if let Err(err) = tools.device.release().await {
                 failures.push(format!("release tools drive: {err:#}"));
             }
         }
@@ -3159,7 +3231,7 @@ impl SandboxBackend for ContainerSandbox {
         let paths = [
             self.tools
                 .as_ref()
-                .map(|tools| tools.image_config_path().to_path_buf()),
+                .map(|tools| tools.device.image_config_path().to_path_buf()),
             self.rootfs_image_config.clone(),
         ]
         .into_iter()
@@ -3262,6 +3334,7 @@ mod tests {
             paths: ContainerPaths {
                 work_base: temp.path().join("missing-work"),
                 runtime_root: temp.path().join("missing-root"),
+                tools_base: temp.path().join("shared-tools"),
                 layers_base: temp.path().join("missing-layers"),
                 captures_base: temp.path().join("missing-captures"),
                 dump_cache_base: temp.path().join("missing-dumps"),
@@ -3283,17 +3356,20 @@ mod tests {
             paths: ContainerPaths {
                 work_base: work_base.clone(),
                 runtime_root: temp.path().join("missing-root"),
+                tools_base: temp.path().join("shared-tools"),
                 layers_base: temp.path().join("layers"),
                 captures_base: temp.path().join("captures"),
                 dump_cache_base: temp.path().join("dumps"),
             },
             restores: NodeRestores::new(&Default::default(), temp.path().join("dumps")),
         };
+        std::fs::create_dir_all(temp.path().join("shared-tools/old"))?;
         std::fs::create_dir_all(temp.path().join("layers/old"))?;
         std::fs::create_dir_all(temp.path().join("captures/old/criu"))?;
         std::fs::create_dir_all(temp.path().join("dumps/old"))?;
         factory.reconcile().await?;
         assert!(!leftover.exists());
+        assert!(!temp.path().join("shared-tools/old").exists());
         assert!(!temp.path().join("layers").exists());
         assert!(!temp.path().join("captures").exists());
         assert!(!temp.path().join("dumps").exists());

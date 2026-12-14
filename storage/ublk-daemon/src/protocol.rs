@@ -46,6 +46,8 @@ pub enum DaemonRequest {
     RestackSnapshot {
         dev_id: u32,
         output_layer_path: PathBuf,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        skip_if_clean: bool,
     },
     /// Query daemon capabilities (e.g., dynamic resize support).
     GetFeatures,
@@ -228,6 +230,9 @@ pub enum DaemonResponse {
         /// Guest ext4 used bytes probed from the device, when it looks like ext4.
         #[serde(default)]
         ext4_used_bytes: Option<u64>,
+        /// True when `skip_if_clean` was set and the writable upper had zero writes.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        skipped_clean: bool,
     },
     PackRecording {
         state: PackRecordingState,
@@ -255,6 +260,7 @@ pub struct RestackSnapshotStats {
     pub descriptor: Option<LayerDescriptor>,
     pub data_stat: Option<DataStat>,
     pub ext4_used_bytes: Option<u64>,
+    pub skipped_clean: bool,
 }
 
 /// Send a length-prefixed JSON message over a Unix stream.
@@ -618,6 +624,7 @@ mod tests {
         let req = DaemonRequest::RestackSnapshot {
             dev_id: 5,
             output_layer_path: PathBuf::from("/snapshots/layer0"),
+            skip_if_clean: false,
         };
         let json = serde_json::to_string(&req).unwrap();
         let decoded: DaemonRequest = serde_json::from_str(&json).unwrap();
@@ -625,9 +632,11 @@ mod tests {
             DaemonRequest::RestackSnapshot {
                 dev_id,
                 output_layer_path,
+                skip_if_clean,
             } => {
                 assert_eq!(dev_id, 5);
                 assert_eq!(output_layer_path, PathBuf::from("/snapshots/layer0"));
+                assert!(!skip_if_clean);
             }
             _ => panic!("unexpected variant"),
         }
@@ -718,6 +727,7 @@ mod tests {
                 valid_data_size: 4096,
             }),
             ext4_used_bytes: Some(2048),
+            skipped_clean: false,
         };
         let json = serde_json::to_string(&resp).unwrap();
         let decoded: DaemonResponse = serde_json::from_str(&json).unwrap();
@@ -726,6 +736,7 @@ mod tests {
                 descriptor,
                 data_stat,
                 ext4_used_bytes,
+                skipped_clean,
             } => {
                 assert_eq!(
                     descriptor,
@@ -742,6 +753,7 @@ mod tests {
                     })
                 );
                 assert_eq!(ext4_used_bytes, Some(2048));
+                assert!(!skipped_clean);
             }
             other => panic!("unexpected response: {other:?}"),
         }
@@ -753,6 +765,7 @@ mod tests {
             descriptor: None,
             data_stat: None,
             ext4_used_bytes: None,
+            skipped_clean: false,
         };
         let json = serde_json::to_string(&resp).unwrap();
         let decoded: DaemonResponse = serde_json::from_str(&json).unwrap();
@@ -775,10 +788,12 @@ mod tests {
                 descriptor,
                 data_stat,
                 ext4_used_bytes,
+                skipped_clean,
             } => {
                 assert!(descriptor.is_none());
                 assert!(data_stat.is_none());
                 assert!(ext4_used_bytes.is_none());
+                assert!(!skipped_clean);
             }
             other => panic!("unexpected response: {other:?}"),
         }

@@ -9,6 +9,7 @@
 //! `[snapshot.publish_compression]`, happens once at publish time when the
 //! snapshot repository uploads layers to OSS/ACR.
 //!
+use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
@@ -43,22 +44,29 @@ const FIRECRACKER_DIRTY_PAGE_SIZE: u64 = 4096;
 const OVERLAYBD_ALIGNMENT: u64 = 512;
 const DIRECT_MEMORY_SNAPSHOT_COMPACTION_CONCURRENCY: usize = 32;
 
-enum LiveOverlaybdSnapshotState {
+pub(crate) enum OverlaybdCapture<'a> {
     ReadOnly,
+    Seal,
+    /// The caller retains the previous sealed stack for the life of the device.
+    ReuseIfClean(Option<&'a Path>),
+}
+
+enum LiveOverlaybdSnapshotState {
+    Unchanged,
     Restacked(PathBuf),
 }
 
 impl LiveOverlaybdSnapshotState {
     fn snapshot_layer_path(&self) -> Option<&Path> {
         match self {
-            Self::ReadOnly => None,
+            Self::Unchanged => None,
             Self::Restacked(path) => Some(path.as_path()),
         }
     }
 
     fn finish_staging(self, staged_snapshot: Result<PathBuf>) -> Result<PathBuf> {
         match self {
-            Self::ReadOnly => staged_snapshot,
+            Self::Unchanged => staged_snapshot,
             Self::Restacked(_) => staged_snapshot.map_err(into_terminal_snapshot_failure),
         }
     }
@@ -479,18 +487,18 @@ async fn rewrite_lowers_with_runtime_roots(
 
 async fn capture_live_overlaybd_snapshot(
     ublk_device: &UblkDevice,
-    read_only: bool,
+    capture: &OverlaybdCapture<'_>,
     live_runtime_image_config_path: &Path,
     output_dir: &Path,
     snapshot_layer_file_name: &str,
     kind: &'static str,
 ) -> Result<LiveOverlaybdSnapshotState> {
-    if read_only {
+    if matches!(capture, OverlaybdCapture::ReadOnly) {
         debug!(
             output_dir = %output_dir.display(),
             "staging overlaybd snapshot from read-only runtime config"
         );
-        return Ok(LiveOverlaybdSnapshotState::ReadOnly);
+        return Ok(LiveOverlaybdSnapshotState::Unchanged);
     }
 
     let live_upper_data_path = restack_target_upper_data_path(live_runtime_image_config_path)
@@ -517,10 +525,15 @@ async fn capture_live_overlaybd_snapshot(
         live_snapshot_layer_path
     };
 
-    let descriptor = UblkDeviceManager::global()
-        .restack_snapshot_device(ublk_device, &live_snapshot_layer_path, kind)
+    let skip_if_clean = matches!(capture, OverlaybdCapture::ReuseIfClean(_));
+    let stats = UblkDeviceManager::global()
+        .restack_snapshot_device(ublk_device, &live_snapshot_layer_path, kind, skip_if_clean)
         .await
         .context("request overlaybd restack snapshot from ublk device")?;
+    if stats.skipped_clean {
+        return Ok(LiveOverlaybdSnapshotState::Unchanged);
+    }
+    let descriptor = stats.descriptor;
 
     if live_snapshot_layer_path != snapshot_layer_path {
         // If this cross-filesystem copy fails, leave the live runtime config
@@ -615,19 +628,53 @@ pub(crate) async fn restack_snapshot_overlaybd_device(
     snapshot_layer_file_name: &str,
     kind: &'static str,
 ) -> Result<PathBuf> {
+    let capture = if read_only {
+        OverlaybdCapture::ReadOnly
+    } else {
+        OverlaybdCapture::Seal
+    };
+    capture_overlaybd_device(
+        ublk_device,
+        capture,
+        live_runtime_image_config_path,
+        output_dir,
+        snapshot_layer_file_name,
+        kind,
+    )
+    .await
+    .map(Cow::into_owned)
+}
+
+/// A borrowed path means the caller's last sealed stack was reused without
+/// creating a layer or a new config in the output directory.
+pub(crate) async fn capture_overlaybd_device<'a>(
+    ublk_device: &UblkDevice,
+    capture: OverlaybdCapture<'a>,
+    live_runtime_image_config_path: &Path,
+    output_dir: &Path,
+    snapshot_layer_file_name: &str,
+    kind: &'static str,
+) -> Result<Cow<'a, Path>> {
     tokio::fs::create_dir_all(output_dir)
         .await
         .with_context(|| format!("create overlaybd snapshot dir {}", output_dir.display()))?;
 
     let live_snapshot = capture_live_overlaybd_snapshot(
         ublk_device,
-        read_only,
+        &capture,
         live_runtime_image_config_path,
         output_dir,
         snapshot_layer_file_name,
         kind,
     )
     .await?;
+
+    if let (LiveOverlaybdSnapshotState::Unchanged, OverlaybdCapture::ReuseIfClean(Some(previous))) =
+        (&live_snapshot, capture)
+    {
+        // No layer was created. The prior immutable config is still pinned.
+        return Ok(Cow::Borrowed(previous));
+    }
 
     let staged_snapshot = stage_overlaybd_snapshot_from_live_runtime(
         live_runtime_image_config_path,
@@ -636,7 +683,9 @@ pub(crate) async fn restack_snapshot_overlaybd_device(
     )
     .await;
 
-    live_snapshot.finish_staging(staged_snapshot)
+    live_snapshot
+        .finish_staging(staged_snapshot)
+        .map(Cow::Owned)
 }
 
 pub(super) async fn restack_snapshot_overlaybd_rootfs(

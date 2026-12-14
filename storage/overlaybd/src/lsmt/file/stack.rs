@@ -284,6 +284,7 @@ pub async fn stack_files(
     )
     .await?;
 
+    stacked.lower_virtual_size = Some(lower_layers.virtual_size);
     if stacked.virtual_size.load(Ordering::Acquire) == 0 {
         stacked.update_vsize(lower_layers.virtual_size).await?;
     }

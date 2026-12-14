@@ -5,7 +5,6 @@
 //!
 //! ```text
 //! rootfs/            the OverlayBD rootfs device, mounted read-write
-//! tools/             the tools drive, mounted read-only; tools/agentenv -> /agentenv
 //! init.sh            one-time guest setup, bound at /.aenv-init
 //! inittab            busybox init's table, bound at /etc/inittab
 //! etc/{resolv.conf,hosts,hostname}
@@ -13,6 +12,7 @@
 //! config.json
 //! ```
 //!
+//! The node shares a read-only tools mount across users of the same image.
 //! A container in a user namespace also has `rootfs-id/`, `tools-id/` and
 //! `drives-id/<n>`, idmapped clones of those mounts (see [`super::userns`]);
 //! its `netns` is bound from the namespace the runtime made once it runs.
@@ -218,6 +218,7 @@ pub(super) struct DriveBind {
 
 pub(super) struct BundleSpec<'a> {
     pub work_dir: &'a Path,
+    pub tools_mount: &'a Path,
     pub hostname: &'a str,
     pub guest_ip: Ipv4Addr,
     pub nameservers: &'a [Ipv4Addr],
@@ -474,8 +475,8 @@ pub(super) fn oci_config(spec: &BundleSpec<'_>) -> Value {
     let memory_bytes = u64::from(spec.resources.memory_mib) * 1024 * 1024;
     let cpu_quota = u64::from(spec.resources.cpu_count.max(1)) * CPU_PERIOD_US;
     let (rootfs, tools) = match spec.userns {
-        Some(_) => (ROOTFS_IDMAP, TOOLS_IDMAP),
-        None => ("rootfs", "tools"),
+        Some(_) => (ROOTFS_IDMAP, dir.join(TOOLS_IDMAP)),
+        None => ("rootfs", spec.tools_mount.to_path_buf()),
     };
     // In a user namespace the runtime makes the network namespace, owned by
     // it; the server attaches the veth once the container runs.
@@ -520,7 +521,7 @@ pub(super) fn oci_config(spec: &BundleSpec<'_>) -> Value {
              "options": ["nosuid", "noexec", "nodev", "relatime", "ro"]},
             {"destination": "/run", "type": "tmpfs", "source": "tmpfs",
              "options": ["nosuid", "nodev", "mode=755"]},
-            bind("/agentenv", &dir.join(tools).join("agentenv"), true),
+            bind("/agentenv", &tools.join("agentenv"), true),
             bind("/.aenv-init", &dir.join("init.sh"), true),
             bind("/etc/inittab", &dir.join("inittab"), true),
             bind("/etc/resolv.conf", &dir.join("etc/resolv.conf"), true),
@@ -593,6 +594,7 @@ mod tests {
     fn spec(dir: &Path) -> BundleSpec<'_> {
         BundleSpec {
             work_dir: dir,
+            tools_mount: Path::new("/shared-tools/v1"),
             hostname: "instance",
             guest_ip: Ipv4Addr::new(169, 254, 0, 21),
             nameservers: NAMESERVERS,
@@ -809,7 +811,7 @@ mod tests {
             .iter()
             .find(|m| m["destination"] == "/agentenv")
             .unwrap();
-        assert_eq!(tools["source"], "/work/sb/tools/agentenv");
+        assert_eq!(tools["source"], "/shared-tools/v1/agentenv");
         assert!(tools["options"].as_array().unwrap().contains(&json!("ro")));
         let caps = config["process"]["capabilities"]["bounding"]
             .as_array()

@@ -269,6 +269,19 @@ impl ImageFile {
         &self,
         output_layer_path: &Path,
     ) -> Result<Option<LayerDescriptor>> {
+        let (descriptor, _) = self
+            .create_snapshot_and_restack_with_options(output_layer_path, false)
+            .await?;
+        Ok(descriptor)
+    }
+
+    /// Returns (descriptor, skipped). A sealed layer can lack a descriptor,
+    /// so the caller must use the explicit flag to decide whether to stage it.
+    pub async fn create_snapshot_and_restack_with_options(
+        &self,
+        output_layer_path: &Path,
+        skip_if_clean: bool,
+    ) -> Result<(Option<LayerDescriptor>, bool)> {
         let mut state = self.state.write().await;
         let upper_mode = state.config.upper.writable_mode();
         let upper_data_path = PathBuf::from(&state.config.upper.data);
@@ -281,16 +294,19 @@ impl ImageFile {
                 output_layer_path.display()
             );
         };
-        tokio::fs::create_dir_all(output_dir)
-            .await
-            .with_context(|| format!("create snapshot output dir {}", output_dir.display()))?;
-
+        let has_existing_lowers = !state.config.lowers.is_empty();
         let premerged_index_cache_dir = state.premerged_index_cache_dir.clone();
         let premerged_index_cache_policy = state.premerged_index_cache_policy;
         let current = state
             .base
             .writable()
             .context("create_snapshot_and_restack requires a writable image")?;
+        if skip_if_clean && has_existing_lowers && current.can_skip_seal().await? {
+            return Ok((None, true));
+        }
+        tokio::fs::create_dir_all(output_dir)
+            .await
+            .with_context(|| format!("create snapshot output dir {}", output_dir.display()))?;
 
         let virtual_size = self.size_bytes();
         let max_io_size = current.get_max_io_size();
@@ -381,7 +397,7 @@ impl ImageFile {
         });
         state.base = ImageFileBase::ReadWrite(restacked);
         self.update_size_metadata(virtual_size);
-        Ok(descriptor)
+        Ok((descriptor, false))
     }
 
     async fn init_image_file(
@@ -1609,9 +1625,7 @@ mod tests {
         assert!(stat.total_data_size >= 4096);
     }
 
-    #[tokio::test]
-    async fn test_create_snapshot_and_restack_keeps_image_writable() {
-        let tmp = TempDir::new().expect("tempdir");
+    async fn writable_image_on_lower(tmp: &TempDir) -> ImageFile {
         let lower_path = tmp.path().join("lower.data");
         let lower_index = tmp.path().join("lower.index");
         let lower_payload = vec![0x11; 8192];
@@ -1643,11 +1657,16 @@ mod tests {
             record_trace_path: String::new(),
         };
 
-        let service = build_service(&tmp).await;
-        let image = ImageFile::open(image_cfg, service.clone(), None)
+        let service = build_service(tmp).await;
+        ImageFile::open(image_cfg, service, None)
             .await
-            .expect("open image");
+            .expect("open image")
+    }
 
+    #[tokio::test]
+    async fn test_create_snapshot_and_restack_keeps_image_writable() {
+        let tmp = TempDir::new().expect("tempdir");
+        let image = writable_image_on_lower(&tmp).await;
         let first_overlay = vec![0x22; 4096];
         image
             .write_at(0, &first_overlay)
@@ -1673,7 +1692,7 @@ mod tests {
 
         let got_after_snapshot = image.read_at(0, 8192).await.expect("read after snapshot");
         assert_eq!(&got_after_snapshot[..4096], first_overlay.as_slice());
-        assert_eq!(&got_after_snapshot[4096..8192], &lower_payload[4096..8192]);
+        assert_eq!(&got_after_snapshot[4096..8192], &[0x11; 4096]);
 
         let second_overlay = vec![0x33; 4096];
         image
@@ -1693,6 +1712,62 @@ mod tests {
             .expect("open snapshot lower");
         let got_snapshot = snapshot.read_at(0, 4096).await.expect("read snapshot");
         assert_eq!(got_snapshot.as_ref(), first_overlay.as_slice());
+    }
+
+    #[tokio::test]
+    async fn test_restack_skips_only_unchanged_uppers() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let image = writable_image_on_lower(&tmp).await;
+        let output = tmp.path().join("skipped.commit");
+        let skip = || image.create_snapshot_and_restack_with_options(&output, true);
+        assert_eq!(skip().await?, (None, true));
+        assert!(!output.exists());
+
+        let written = tmp.path().join("written.commit");
+        image.write_at(0, &[0x44; 4096]).await?;
+        let (descriptor, skipped) = image
+            .create_snapshot_and_restack_with_options(&written, true)
+            .await?;
+        assert!(!skipped && descriptor.is_some() && written.is_file());
+        assert_eq!(skip().await?, (None, true));
+        assert_eq!(image.state.read().await.config.lowers.len(), 2);
+        assert_eq!(&image.read_at(0, 4096).await?[..], &[0x44; 4096]);
+
+        // Discarding the only modified range must mask its previous contents.
+        image.discard(0, 4096).await?;
+        let discarded = tmp.path().join("discarded.commit");
+        let (_, skipped) = image
+            .create_snapshot_and_restack_with_options(&discarded, true)
+            .await?;
+        assert!(!skipped && discarded.is_file());
+        assert_eq!(&image.read_at(0, 4096).await?[..], &[0; 4096]);
+        assert_eq!(skip().await?, (None, true));
+        assert!(!output.exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_restack_preserves_size_only_changes_and_required_layers() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let image = writable_image_on_lower(&tmp).await;
+        image.truncate(16384).await?;
+        let resized = tmp.path().join("resized.commit");
+        let (_, skipped) = image
+            .create_snapshot_and_restack_with_options(&resized, true)
+            .await?;
+        assert!(!skipped);
+        assert_eq!(read_overlaybd_layer_virtual_size(&resized)?, 16384);
+        let required = tmp.path().join("required.commit");
+        image.create_snapshot_and_restack(&required).await?;
+        assert!(required.is_file());
+
+        let (empty, _) = hybrid_image_without_lowers(&tmp, 8192).await;
+        let first = tmp.path().join("first.commit");
+        let (_, skipped) = empty
+            .create_snapshot_and_restack_with_options(&first, true)
+            .await?;
+        assert!(!skipped && first.is_file());
+        Ok(())
     }
 
     // Sparse LSMT files are rejected where the filesystem does not guarantee

@@ -33,7 +33,7 @@ use crate::snapshot::{ContainerSnapshotMount, ContainerSnapshotSection, DumpLaye
 use crate::types::ExtraDrive;
 
 /// The file in a tools image that names its release.
-pub(super) const TOOLS_VERSION_FILE: &str = "tools/agentenv/tools-drive-version";
+const TOOLS_VERSION_FILE: &str = "agentenv/tools-drive-version";
 
 /// The first bytes of a zstd frame.
 const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
@@ -343,9 +343,9 @@ pub(super) fn mounts_of(drives: &[ExtraDrive]) -> Vec<ContainerSnapshotMount> {
         .collect()
 }
 
-/// The release of the tools image mounted under `work_dir`.
-pub(super) fn tools_version(work_dir: &Path) -> Result<String> {
-    let path = work_dir.join(TOOLS_VERSION_FILE);
+/// The release of the shared read-only tools image.
+pub(super) fn tools_version(tools_mount: &Path) -> Result<String> {
+    let path = tools_mount.join(TOOLS_VERSION_FILE);
     let version = std::fs::read_to_string(&path)
         .with_context(|| format!("read the tools image release from {}", path.display()))?;
     let version = version.trim();
@@ -359,6 +359,16 @@ pub(super) fn tools_version(work_dir: &Path) -> Result<String> {
 mod tests {
     use super::*;
     use crate::types::SandboxResources;
+
+    #[test]
+    fn tools_version_comes_from_the_shared_mount() -> Result<()> {
+        let mount = tempfile::tempdir()?;
+        let agentenv = mount.path().join("agentenv");
+        std::fs::create_dir(&agentenv)?;
+        std::fs::write(agentenv.join("tools-drive-version"), "0.1.2\n")?;
+        assert_eq!(tools_version(mount.path())?, "0.1.2");
+        Ok(())
+    }
 
     fn drive(id: &str, path: &str, read_only: bool, volume: bool) -> ExtraDrive {
         let drive = ExtraDrive::try_new_overlaybd_with_mount_path(

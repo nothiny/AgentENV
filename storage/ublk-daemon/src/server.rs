@@ -734,7 +734,17 @@ async fn handle_connection(
         DaemonRequest::RestackSnapshot {
             dev_id,
             output_layer_path,
-        } => handle_restack_snapshot(&devices, &pool_state, dev_id, &output_layer_path).await,
+            skip_if_clean,
+        } => {
+            handle_restack_snapshot(
+                &devices,
+                &pool_state,
+                dev_id,
+                &output_layer_path,
+                skip_if_clean,
+            )
+            .await
+        }
         DaemonRequest::GetFeatures => handle_get_features(&pool_state),
         DaemonRequest::NotifySandboxReady { device_key } => {
             tracing::info!(
@@ -1572,6 +1582,7 @@ async fn handle_restack_snapshot(
     pool_state: &Option<Arc<PoolState>>,
     dev_id: u32,
     output_layer_path: &Path,
+    skip_if_clean: bool,
 ) -> Result<DaemonResponse> {
     let (image, image_config) = if let Some(device_ref) = devices.get(&dev_id) {
         let image = Arc::clone(&device_ref.image);
@@ -1598,23 +1609,37 @@ async fn handle_restack_snapshot(
     tracing::info!(
         dev_id,
         output = %output_layer_path.display(),
+        skip_if_clean,
         "creating restack snapshot"
     );
 
-    let descriptor =
+    let outcome =
         if let (Some(pool), Some(image_config)) = (pool_state.as_ref(), image_config.as_deref()) {
             let image_lock = pool.image_lock(image_config);
             let _image_guard = image_lock.write().await;
-            image.create_snapshot_and_restack(output_layer_path).await
+            image
+                .create_snapshot_and_restack_with_options(output_layer_path, skip_if_clean)
+                .await
         } else {
-            image.create_snapshot_and_restack(output_layer_path).await
+            image
+                .create_snapshot_and_restack_with_options(output_layer_path, skip_if_clean)
+                .await
         };
-    let descriptor = descriptor.with_context(|| {
+    let (descriptor, skipped_clean) = outcome.with_context(|| {
         format!(
             "restack overlaybd snapshot for dev_id={dev_id} to {}",
             output_layer_path.display()
         )
     })?;
+    if skipped_clean {
+        tracing::info!(dev_id, "ublk daemon restack snapshot skipped clean upper");
+        return Ok(DaemonResponse::RestackSnapshotCreated {
+            descriptor: None,
+            data_stat: None,
+            ext4_used_bytes: None,
+            skipped_clean: true,
+        });
+    }
 
     // Best-effort usage observability; never fails the restack itself.
     let data_stat = image.data_stat().await.ok();
@@ -1630,6 +1655,7 @@ async fn handle_restack_snapshot(
         descriptor,
         data_stat,
         ext4_used_bytes,
+        skipped_clean: false,
     })
 }
 

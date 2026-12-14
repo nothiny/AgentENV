@@ -44,6 +44,16 @@ nodes, the slot's `tap0` is created directly as one end of the container's
 veth pair. On mixed nodes, slots start with a Firecracker TAP and a container
 replaces it with the veth. Both paths use the same forwarding and egress rules.
 
+Containers using the same tools device share one read-only host mount.
+Each user namespace still has its own idmapped clone. The node keeps one
+idle tools device mounted for reuse and unmounts it on eviction or shutdown.
+
+When a frozen rootfs has no writes, discards or size changes relative to its
+lower layers, capture reuses those layers without sealing an empty upper.
+The live upper remains writable after thaw. Filesystem metadata updates
+count as writes, so even an idle ext4 filesystem can require a new layer.
+Extra drives, volumes and Firecracker keep their existing snapshot behavior.
+
 A live snapshot or full fork can pre-copy memory to shorten the time the
 source is frozen. A persistent pause stops the source after capture, so it
 skips this extra pass. It still uses a shared parent when one is available.

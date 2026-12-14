@@ -764,9 +764,22 @@ impl UblkDaemonClient {
         dev_id: u32,
         output_layer_path: &Path,
     ) -> Result<RestackSnapshotStats> {
+        self.restack_snapshot_with_options(dev_id, output_layer_path, false)
+            .await
+    }
+
+    /// Request a restack-style snapshot, optionally skipping layer creation
+    /// when the writable upper has zero dirty or discarded blocks.
+    pub async fn restack_snapshot_with_options(
+        &self,
+        dev_id: u32,
+        output_layer_path: &Path,
+        skip_if_clean: bool,
+    ) -> Result<RestackSnapshotStats> {
         let request = DaemonRequest::RestackSnapshot {
             dev_id,
             output_layer_path: output_layer_path.to_path_buf(),
+            skip_if_clean,
         };
         // A lost reply can follow a successful seal. Only an explicit Error
         // response establishes that the runtime is still safe to resume.
@@ -780,10 +793,12 @@ impl UblkDaemonClient {
                 descriptor,
                 data_stat,
                 ext4_used_bytes,
-            } => Ok(RestackSnapshotStats {
+                skipped_clean,
+            } if !skipped_clean || (skip_if_clean && descriptor.is_none()) => Ok(RestackSnapshotStats {
                 descriptor,
                 data_stat,
                 ext4_used_bytes,
+                skipped_clean,
             }),
             DaemonResponse::TerminalError { message } => Err(
                 RestackSnapshotTerminalFailure::new(format!(

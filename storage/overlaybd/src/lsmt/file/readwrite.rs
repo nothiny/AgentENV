@@ -33,6 +33,8 @@ pub struct LSMTFile {
     pub(super) rw_data_file: Arc<dyn VirtualFile>,
     pub(super) rw_index_file: Option<Arc<dyn VirtualFile>>,
     pub(super) virtual_size: AtomicU64,
+    // A resize alone needs a layer, even when the upper index is empty.
+    pub(super) lower_virtual_size: Option<u64>,
     rw_tag: usize,
     sealed: AtomicBool,
     pub(super) max_io_size: AtomicUsize,
@@ -164,6 +166,7 @@ impl LSMTFile {
             rw_data_file,
             rw_index_file,
             virtual_size: AtomicU64::new(header.virtual_size.get()),
+            lower_virtual_size: None,
             rw_tag,
             sealed: AtomicBool::new(false),
             max_io_size: AtomicUsize::new(MAX_IO_SIZE),
@@ -246,6 +249,7 @@ impl LSMTFile {
             rw_data_file,
             rw_index_file,
             virtual_size: AtomicU64::new(virtual_size),
+            lower_virtual_size: None,
             rw_tag,
             sealed: AtomicBool::new(false),
             max_io_size: AtomicUsize::new(MAX_IO_SIZE),
@@ -454,6 +458,16 @@ impl LSMTFile {
             update_header_vsize(idx_file, vsize).await?;
         }
         Ok(())
+    }
+
+    /// Called under the image's exclusive state lock. Discards also occupy
+    /// index entries because they mask data in the lower layers.
+    pub(crate) async fn can_skip_seal(&self) -> Result<bool> {
+        if self.lower_virtual_size != Some(self.virtual_size.load(Ordering::Acquire)) {
+            return Ok(false);
+        }
+        self.flush_group_commit().await?;
+        Ok(self.index.read().await.upper.is_empty())
     }
 
     pub async fn data_stat(&self) -> Result<DataStat> {

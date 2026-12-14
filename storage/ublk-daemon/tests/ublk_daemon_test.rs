@@ -520,6 +520,7 @@ mod client_tests {
                 }),
                 data_stat: None,
                 ext4_used_bytes: None,
+                skipped_clean: false,
             },
             _ => DaemonResponse::Error {
                 message: "unexpected".into(),
@@ -539,6 +540,55 @@ mod client_tests {
                 size: 4096,
             })
         );
+    }
+
+    #[tokio::test]
+    async fn snapshot_can_skip_a_clean_upper_only_on_request() {
+        let server = MockServer::start(Box::new(|req| match req {
+            DaemonRequest::RestackSnapshot { skip_if_clean, .. } => {
+                DaemonResponse::RestackSnapshotCreated {
+                    descriptor: None,
+                    data_stat: None,
+                    ext4_used_bytes: None,
+                    skipped_clean: skip_if_clean,
+                }
+            }
+            _ => unreachable!(),
+        }))
+        .await;
+        let client = server.client();
+        let path = Path::new("/snapshots/layer");
+        assert!(
+            !client
+                .restack_snapshot(2, path)
+                .await
+                .unwrap()
+                .skipped_clean
+        );
+        assert!(
+            client
+                .restack_snapshot_with_options(2, path, true)
+                .await
+                .unwrap()
+                .skipped_clean
+        );
+    }
+
+    #[tokio::test]
+    async fn unexpected_skip_is_a_terminal_snapshot_error() {
+        let server = MockServer::start(Box::new(|_| DaemonResponse::RestackSnapshotCreated {
+            descriptor: None,
+            data_stat: None,
+            ext4_used_bytes: None,
+            skipped_clean: true,
+        }))
+        .await;
+        let err = server
+            .client()
+            .restack_snapshot(2, Path::new("/out"))
+            .await
+            .unwrap_err();
+        assert!(err.is::<RestackSnapshotTerminalFailure>());
     }
 
     #[tokio::test]
@@ -708,6 +758,7 @@ mod client_tests {
                     descriptor: None,
                     data_stat: None,
                     ext4_used_bytes: None,
+                    skipped_clean: false,
                 },
                 DaemonRequest::Shutdown => DaemonResponse::Ok,
                 DaemonRequest::GetFeatures => DaemonResponse::Features { flags: 0 },
@@ -1091,6 +1142,7 @@ mod server_tests {
             &DaemonRequest::RestackSnapshot {
                 dev_id: 888,
                 output_layer_path: PathBuf::from("/tmp/snap"),
+                skip_if_clean: false,
             },
         )
         .await

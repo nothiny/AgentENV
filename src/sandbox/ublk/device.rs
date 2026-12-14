@@ -519,7 +519,8 @@ impl UblkDeviceManager {
         device: &UblkDevice,
         output_layer_path: &Path,
         kind: &'static str,
-    ) -> Result<Option<overlaybd::LayerDescriptor>> {
+        skip_if_clean: bool,
+    ) -> Result<RestackSnapshotStats> {
         let client = self.require_client()?;
         debug!(
             dev_id = device.dev_id,
@@ -528,20 +529,23 @@ impl UblkDeviceManager {
         );
         let mut metric = MetricGuard::operation(UBLK_OPERATION_DURATION, "restack_snapshot");
         let result = client
-            .restack_snapshot(device.dev_id, output_layer_path)
+            .restack_snapshot_with_options(device.dev_id, output_layer_path, skip_if_clean)
             .await;
         metric.finish(&result);
         match result {
             Ok(stats) => {
-                record_restack_usage_stats(device.dev_id, kind, &stats);
+                if !stats.skipped_clean {
+                    record_restack_usage_stats(device.dev_id, kind, &stats);
+                }
                 debug!(
                     dev_id = device.dev_id,
                     output = %output_layer_path.display(),
+                    skipped_clean = stats.skipped_clean,
                     digest = stats.descriptor.as_ref().map(|d| d.digest.as_str()),
                     size = stats.descriptor.as_ref().map(|d| d.size),
                     "overlaybd restack snapshot completed"
                 );
-                Ok(stats.descriptor)
+                Ok(stats)
             }
             Err(err) => {
                 if err
@@ -711,6 +715,7 @@ impl UblkDeviceManager {
             image_config_key: key.clone(),
             released: AtomicBool::new(false),
             cache_fd: std::sync::Mutex::new(Some(cache_fd)),
+            tools_mount: std::sync::Mutex::new(None),
         });
 
         // Use the entry API to avoid overwriting a live Weak inserted by a
@@ -760,6 +765,27 @@ struct SharedReadOnlyDeviceInner {
     // the daemon's /dev/ublkcN handle does not keep /dev/ublkbN open. This does
     // not prevent normal cache reclaim under memory pressure.
     cache_fd: std::sync::Mutex<Option<File>>,
+    // The mount belongs to this device generation, including the idle
+    // tools handle retained by the manager. Memory devices never mount it.
+    tools_mount: std::sync::Mutex<Option<PathBuf>>,
+}
+
+impl SharedReadOnlyDeviceInner {
+    fn unmount_tools(&self) -> Result<()> {
+        let mut slot = self.tools_mount.lock().unwrap();
+        let Some(path) = slot.as_ref() else {
+            return Ok(());
+        };
+        // The last device handle is gone. Detach before returning it to
+        // the pool so no new lease inherits the old filesystem mount.
+        nix::mount::umount2(path, nix::mount::MntFlags::MNT_DETACH)
+            .with_context(|| format!("detach shared tools mount {}", path.display()))?;
+        if let Err(error) = std::fs::remove_dir(path) {
+            warn!(path = %path.display(), %error, "failed to remove shared tools mount point");
+        }
+        *slot = None;
+        Ok(())
+    }
 }
 
 impl Drop for SharedReadOnlyDeviceInner {
@@ -768,6 +794,10 @@ impl Drop for SharedReadOnlyDeviceInner {
             return;
         }
 
+        if let Err(error) = self.unmount_tools() {
+            warn!(dev_id = self.device.dev_id, %error, "cannot release a mounted tools device");
+            return;
+        }
         drop(self.cache_fd.get_mut().unwrap().take());
         let dev_id = self.device.dev_id;
         let key = self.image_config_key.clone();
@@ -865,6 +895,21 @@ impl SharedReadOnlyDevice {
         self.inner.device.device_path()
     }
 
+    /// Serialize first mount across concurrent starts. A failed attempt
+    /// leaves the device available for the next caller to retry.
+    pub(crate) fn mount_tools_once(
+        &self,
+        mount: impl FnOnce(&Path) -> Result<PathBuf>,
+    ) -> Result<PathBuf> {
+        let mut slot = self.inner.tools_mount.lock().unwrap();
+        if let Some(path) = slot.as_ref() {
+            return Ok(path.clone());
+        }
+        let path = mount(self.device_path())?;
+        *slot = Some(path.clone());
+        Ok(path)
+    }
+
     pub async fn release(self) -> Result<()> {
         let key = self.inner.image_config_key.clone();
         let entry = UblkDeviceManager::global()
@@ -873,6 +918,7 @@ impl SharedReadOnlyDevice {
         if Arc::strong_count(&self.inner) != 1 {
             return Ok(());
         }
+        self.inner.unmount_tools()?;
         if self.inner.released.swap(true, Ordering::AcqRel) {
             return Ok(());
         }
@@ -941,6 +987,78 @@ fn record_restack_usage_stats(dev_id: u32, kind: &'static str, stats: &RestackSn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tools_test_device() -> SharedReadOnlyDevice {
+        SharedReadOnlyDevice {
+            inner: Arc::new(SharedReadOnlyDeviceInner {
+                device: UblkDevice {
+                    dev_id: 42,
+                    device_path: "/dev/test-tools".into(),
+                },
+                image_config_key: "/tools/image.json".into(),
+                // No daemon owns this test device.
+                released: AtomicBool::new(true),
+                cache_fd: std::sync::Mutex::new(None),
+                tools_mount: std::sync::Mutex::new(None),
+            }),
+        }
+    }
+
+    #[test]
+    fn concurrent_tools_mounts_retry_failures_and_share_one_success() {
+        let device = tools_test_device();
+        assert!(device
+            .mount_tools_once(|_| anyhow::bail!("mount failed"))
+            .is_err());
+        let mounted = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                let handle = device.clone();
+                let mounted = &mounted;
+                scope.spawn(move || {
+                    let path = handle
+                        .mount_tools_once(|dev| {
+                            assert_eq!(dev, Path::new("/dev/test-tools"));
+                            assert!(!mounted.swap(true, Ordering::SeqCst));
+                            Ok("/shared/one".into())
+                        })
+                        .unwrap();
+                    assert_eq!(path, Path::new("/shared/one"));
+                });
+            }
+        });
+        let next = tools_test_device();
+        assert_eq!(
+            next.mount_tools_once(|_| Ok("/shared/two".into())).unwrap(),
+            Path::new("/shared/two")
+        );
+    }
+
+    #[test]
+    #[ignore = "requires CAP_SYS_ADMIN for an isolated tools mount"]
+    fn shared_tools_mount_is_detached_before_device_release() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let device = tools_test_device();
+        let dir = temp.path().join("tools");
+        std::fs::create_dir(&dir)?;
+        device.mount_tools_once(|_| {
+            nix::mount::mount(
+                Some("tmpfs"),
+                &dir,
+                Some("tmpfs"),
+                nix::mount::MsFlags::MS_RDONLY,
+                None::<&str>,
+            )?;
+            Ok(dir.clone())
+        })?;
+        let child = device.clone();
+        drop(device);
+        assert!(dir.exists());
+        assert!(std::fs::write(dir.join("write"), "test").is_err());
+        child.inner.unmount_tools()?;
+        assert!(!dir.exists());
+        Ok(())
+    }
 
     #[test]
     fn rejects_persisted_cow_backend_with_migration_guidance() {
