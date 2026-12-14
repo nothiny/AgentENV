@@ -4,6 +4,7 @@
 //! init and exits with it, so the server reaps the runtime process like any
 //! other child and no container process is ever orphaned.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -18,9 +19,9 @@ const STATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 pub(super) struct OciRuntime {
     binary: String,
     root: PathBuf,
-    /// A directory whose `criu` the runtime runs instead of the one on
-    /// `PATH`: runc and crun both look `criu` up there.
-    criu_dir: Option<PathBuf>,
+    /// PATH with the custom CRIU first, and the runtime found on that PATH.
+    child_path: Option<OsString>,
+    executable: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -42,7 +43,8 @@ impl OciRuntime {
         Self {
             binary: binary.into(),
             root: root.into(),
-            criu_dir: None,
+            child_path: None,
+            executable: None,
         }
     }
 
@@ -62,13 +64,21 @@ impl OciRuntime {
         }
         std::os::unix::fs::symlink(&target, &link)
             .with_context(|| format!("link {} to {}", link.display(), target.display()))?;
-        self.criu_dir = Some(dir.to_path_buf());
+        let mut path = OsString::from(dir);
+        if let Some(inherited) = std::env::var_os("PATH") {
+            path.push(":");
+            path.push(inherited);
+        }
+        // Searching a replacement PATH on every spawn makes Rust fall back to
+        // fork. An absolute program lets it use posix_spawn even for a large server.
+        if !self.binary.contains('/') {
+            self.executable = std::env::current_dir()
+                .ok()
+                .and_then(|cwd| which::which_in(&self.binary, Some(&path), cwd).ok())
+                .filter(|program| program.is_absolute());
+        }
+        self.child_path = Some(path);
         Ok(link)
-    }
-
-    #[cfg(test)]
-    fn criu_dir(&self) -> Option<&Path> {
-        self.criu_dir.as_deref()
     }
 
     fn is_crun(&self) -> bool {
@@ -92,14 +102,13 @@ impl OciRuntime {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(&self.binary);
-        command.arg("--root").arg(&self.root);
-        if let Some(dir) = &self.criu_dir {
-            let mut path = std::ffi::OsString::from(dir);
-            if let Some(inherited) = std::env::var_os("PATH") {
-                path.push(":");
-                path.push(inherited);
-            }
+        let program = self
+            .executable
+            .as_deref()
+            .unwrap_or_else(|| Path::new(&self.binary));
+        let mut command = Command::new(program);
+        command.arg0(&self.binary).arg("--root").arg(&self.root);
+        if let Some(path) = &self.child_path {
             command.env("PATH", path);
         }
         command
@@ -498,12 +507,44 @@ mod tests {
         let link = runtime.use_criu(&patched, &dir)?;
         assert_eq!(link, dir.join("criu"));
         assert_eq!(std::fs::read_link(&link)?, std::fs::canonicalize(&patched)?);
-        assert_eq!(runtime.criu_dir(), Some(dir.as_path()));
+        let command = runtime.command();
+        let (_, path) = command
+            .as_std()
+            .get_envs()
+            .find(|(key, _)| key == &"PATH")
+            .unwrap();
+        assert_eq!(
+            std::env::split_paths(path.unwrap()).next(),
+            Some(dir.clone())
+        );
         // A restart links it again.
         runtime.use_criu(&patched, &dir)?;
         assert!(runtime
             .use_criu(&temp.path().join("missing"), &dir)
             .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn custom_criu_resolves_the_runtime_on_its_child_path() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("bin");
+        std::fs::create_dir(&dir)?;
+        let runc = dir.join("runc");
+        std::os::unix::fs::symlink(std::env::current_exe()?, &runc)?;
+        let mut runtime = OciRuntime::new("runc", temp.path().join("root"));
+        assert_eq!(runtime.command().as_std().get_program(), "runc");
+        runtime.use_criu(&std::env::current_exe()?, &dir)?;
+        assert_eq!(runtime.command().as_std().get_program(), runc);
+        assert_eq!(runtime.binary(), "runc");
+        assert!(runtime.is_runc());
+
+        let mut missing = OciRuntime::new("absent-oci-runtime", temp.path().join("root"));
+        missing.use_criu(&std::env::current_exe()?, &dir)?;
+        assert_eq!(
+            missing.command().as_std().get_program(),
+            "absent-oci-runtime"
+        );
         Ok(())
     }
 

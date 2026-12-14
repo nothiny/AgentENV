@@ -2,9 +2,8 @@
 //!
 //! A container sandbox runs under an OCI runtime (runc, crun or runsc) on the
 //! same OverlayBD rootfs device Firecracker would attach, with the tools drive
-//! mounted read-only at `/agentenv` and envd as PID 1. Its network is a leased
-//! slot whose `tap0` is replaced by a veth pair into the container's own
-//! namespace (see [`netns`]).
+//! mounted read-only at `/agentenv` and envd as PID 1. A veth pair joins the
+//! leased network slot's `tap0` to the container's own namespace (see [`netns`]).
 //!
 //! Requires the server to run as root: rootful OCI runtimes need the full
 //! capability set, which the non-root systemd unit does not grant.
@@ -1709,7 +1708,8 @@ impl ContainerSandbox {
         PathBuf::from(format!("/sys/fs/cgroup{}", self.cgroups_path()))
     }
 
-    async fn attach_storage(&mut self, config: &AppConfig) -> Result<()> {
+    async fn attach_storage(&mut self, config: &AppConfig) -> Result<Duration> {
+        let started = Instant::now();
         let global_config = config.ublk.overlaybd.global_config_path.clone();
         let tools_config = match self.restore.as_ref().map(|restore| &restore.tools) {
             // The restored processes map envd and busybox from this image.
@@ -1769,7 +1769,8 @@ impl ContainerSandbox {
         let tools_dir = self.work_dir.join("tools");
         mount_ext4(&tools_device, &tools_dir, true)?;
         self.mounts.push(tools_dir);
-        self.attach_drives(config, &global_config).await
+        self.attach_drives(config, &global_config).await?;
+        Ok(started.elapsed())
     }
 
     /// Creates a device per volume or attached drive and mounts it on the
@@ -1920,7 +1921,12 @@ impl ContainerSandbox {
         Ok(())
     }
 
-    async fn attach_network(&mut self) -> Result<(GuestLink, NetworkPhases)> {
+    /// Prepare the slot and guest namespace alongside the disks. Leave the
+    /// slot unmodified until both succeed so a failed start can return it.
+    async fn prepare_network(
+        policy: Option<SandboxNetworkPolicy>,
+        guest_netns: Option<PathBuf>,
+    ) -> Result<(SlotLease, NetworkPhases)> {
         let manager = NetworkManager::global();
         let mut phases = NetworkPhases {
             warm_slots: manager.warm_slots(),
@@ -1928,43 +1934,38 @@ impl ContainerSandbox {
         };
         let started = Instant::now();
         let slot = manager
-            .allocate_configured(self.network_policy.clone())
+            .allocate_configured(policy)
             .await
             .context("allocate network slot")?;
         phases.slot = started.elapsed();
-        let (tap_ip, guest_ip, prefix) = slot.guest_link();
-        let link = GuestLink {
-            tap_ip,
-            guest_ip,
-            prefix,
-        };
+        if let Some(path) = guest_netns {
+            let started = Instant::now();
+            tokio::task::spawn_blocking(move || netns::create_netns(&path))
+                .await
+                .context("join container namespace creation")??;
+            phases.netns = started.elapsed();
+        }
+        Ok((slot, phases))
+    }
+
+    async fn attach_network(&mut self, slot: SlotLease, guest_netns: PathBuf) -> Result<GuestLink> {
+        let link = GuestLink::for_slot(&slot, slot.has_tap());
         let slot_netns = slot.namespace_path();
         let slot_index = slot.idx;
         self.slot = Some(slot);
 
-        let guest_netns = self.work_dir.join("netns");
-        self.guest_netns = Some(guest_netns.clone());
         if self.user_namespace {
             // The runtime makes the network namespace inside the user
             // namespace; it is attached once the container runs.
             let base = ConfigManager::global_config().container.userns_base;
             self.userns = Some(UsernsRange::for_slot(base, slot_index)?);
             *self.late_link.get_mut().unwrap() = Some((slot_netns, link));
-            return Ok((link, phases));
+            return Ok(link);
         }
-        let (netns, veth) = tokio::task::spawn_blocking(move || -> Result<_> {
-            let started = Instant::now();
-            netns::create_netns(&guest_netns)?;
-            let netns = started.elapsed();
-            let started = Instant::now();
-            netns::attach_guest(&slot_netns, &guest_netns, link)?;
-            Ok((netns, started.elapsed()))
-        })
-        .await
-        .context("join container network setup")??;
-        phases.netns = netns;
-        phases.veth = veth;
-        Ok((link, phases))
+        tokio::task::spawn_blocking(move || netns::attach_guest(&slot_netns, &guest_netns, link))
+            .await
+            .context("join container network setup")??;
+        Ok(link)
     }
 
     /// The block devices the container writes through, (major, minor): the
@@ -2364,12 +2365,24 @@ impl ContainerSandbox {
         }
         std::fs::create_dir_all(&self.work_dir)
             .with_context(|| format!("create {}", self.work_dir.display()))?;
+        // Record the namespace up front and wait for both branches so stop
+        // sees every mount even if one branch fails early.
+        let guest_netns = self.work_dir.join("netns");
+        self.guest_netns = Some(guest_netns.clone());
+        let network = Self::prepare_network(
+            self.network_policy.clone(),
+            (!self.user_namespace).then(|| guest_netns.clone()),
+        );
+        let (storage, network) = tokio::join!(self.attach_storage(config), network);
+        timings.storage = Some(storage?);
+        let (slot, mut phases) = network?;
         let phase = Instant::now();
-        self.attach_storage(config).await?;
-        timings.storage = Some(phase.elapsed());
-        let phase = Instant::now();
-        let (link, phases) = self.attach_network().await?;
-        timings.network = Some(phase.elapsed());
+        let link = self.attach_network(slot, guest_netns).await?;
+        if !self.user_namespace {
+            phases.veth = phase.elapsed();
+        }
+        // Storage can still be in progress between namespace creation and veth setup.
+        timings.network = Some(phases.slot + phases.netns + phases.veth);
         timings.network_phases = Some(phases);
         if let Some(range) = self.userns {
             self.idmap_mounts(range)?;
@@ -2831,24 +2844,21 @@ impl SandboxBackend for ContainerSandbox {
         let shared_parent = self
             .shared_parent(&root.join("criu"))
             .map_err(SandboxCaptureError::recoverable)?;
-        let pre_dump = match shared_parent {
-            Some(_) => None,
-            None => self.pre_dump(&root.join("criu")).await,
-        };
-        let parent = shared_parent.as_deref().or(pre_dump.map(|_| PRE_DUMP_DIR));
+        // A successful pause stops the source. Save a CRIU pass here and
+        // keep pre-dumps for live snapshots and forks that resume the source.
         let frozen = Instant::now();
         self.runtime
             .pause(&self.container_id)
             .await
             .map_err(SandboxCaptureError::recoverable)?;
-        match self.capture_paused(root, parent).await {
+        match self.capture_paused(root, shared_parent.as_deref()).await {
             Ok(state) => {
                 info!(
                     container = %self.container_id,
                     root = %root.display(),
                     shared_parent = shared_parent.is_some(),
-                    pre_dump = pre_dump.is_some(),
-                    pre_dump_ms = millis(pre_dump),
+                    pre_dump = false,
+                    pre_dump_ms = millis(None),
                     capture_ms = millis(Some(frozen.elapsed())),
                     "container paused"
                 );

@@ -20,7 +20,8 @@
 #      container sandboxes on timeout.
 #
 # Each resume releases the dump it came from. PAUSE_RUNTIME=crun runs it all
-# under crun (default runc); PAUSE_PRE_DUMP_MIN_MB=0 pre-dumps every pause.
+# under crun (default runc). Even a zero pre-dump threshold must not add
+# a pre-dump to persistent pauses.
 #
 # Needs a debug build (cases 1, 3 and 7 use AENV_FAILPOINTS) and criu. Run as root
 # inside the dev container after building the server, ublk daemon and CLI:
@@ -49,9 +50,7 @@ check() { local label=$1; shift; if "$@"; then pass "$label"; else fail "$label"
 start_server() { # FAILPOINTS [RUNTIME]
     sed 's/^enabled_backends = .*/enabled_backends = ["container"]/' "$BASE" > /tmp/pause.toml
     printf '\n[container]\nruntime = "%s"\n' "${2:-$RUNTIME}" >> /tmp/pause.toml
-    if [ -n "${PAUSE_PRE_DUMP_MIN_MB:-}" ]; then
-        printf 'pre_dump_min_mb = %d\n' "$PAUSE_PRE_DUMP_MIN_MB" >> /tmp/pause.toml
-    fi
+    printf 'pre_dump_min_mb = %d\n' "${PAUSE_PRE_DUMP_MIN_MB:-0}" >> /tmp/pause.toml
     mkdir -p /run/yzd-aenv-ct
     echo "=== server with AENV_FAILPOINTS='$1'" >> "$LOG"
     AENV_FAILPOINTS=$1 AENV_CONFIG_PATH=/tmp/pause.toml API_ADDR=127.0.0.1:$PORT \
@@ -153,6 +152,7 @@ check "work directory removed" test ! -e "$AENV_HOME_PATH/container/sandboxes/$B
 check "cgroup removed" test ! -e "/sys/fs/cgroup/aenv-container/aenv-$B"
 DUMP=$(dump_of "$B")
 check "the CRIU dump is in the artifact root" test -n "$DUMP"
+check "persistent pause skips the pre-dump" test ! -e "$(dirname "$DUMP")/pre"
 check "the sealed rootfs is next to it" test -f "$(dirname "$(dirname "$DUMP")")/rootfs/image.json"
 echo "      artifacts: $(du -sh "$ARTIFACTS/$B" | cut -f1)"
 pause "$B"

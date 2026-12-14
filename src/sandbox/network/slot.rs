@@ -75,6 +75,7 @@ struct NamespaceSetup {
     host_interaction_ip: Ipv4Addr,
     address_plan: NetworkAddressPlan,
     netns_dir: PathBuf,
+    create_tap: bool,
 }
 
 impl Slot {
@@ -126,7 +127,7 @@ impl Slot {
             host_interaction_ip = %self.host_interaction_ip
         )
     )]
-    pub(super) fn create_network(&mut self) -> Result<(), NetworkError> {
+    pub(super) fn create_network(&mut self, create_tap: bool) -> Result<(), NetworkError> {
         // Arm drop cleanup as soon as we begin touching kernel networking state.
         // If setup fails midway, Drop can still perform best-effort cleanup.
         self.cleanup_armed = true;
@@ -142,6 +143,7 @@ impl Slot {
             host_interaction_ip: self.host_interaction_ip,
             address_plan: self.address_plan,
             netns_dir: self.netns_dir.clone(),
+            create_tap,
         };
         let idx = setup.idx;
         let veth_host_ip = setup.veth_host_ip;
@@ -208,6 +210,7 @@ impl Slot {
             host_interaction_ip,
             address_plan,
             netns_dir,
+            create_tap,
         } = setup;
 
         // 1. Create/Open Target Network Namespace
@@ -251,15 +254,11 @@ impl Slot {
             .enable_all()
             .build()
             .context("Failed to build tokio runtime in thread")?;
-        let tap_ip = address_plan.tap_ip();
-        let vm_link_prefix = address_plan.vm_link_prefix();
-
         rt.block_on(Self::configure_namespace_interfaces(
             idx,
             veth_vm_ip,
             veth_host_ip,
-            tap_ip,
-            vm_link_prefix,
+            create_tap.then(|| (address_plan.tap_ip(), address_plan.vm_link_prefix())),
             host_ns_fd,
         ))?;
 
@@ -269,7 +268,9 @@ impl Slot {
             .context("Failed to enable IP forwarding in namespace")?;
 
         // Reduce ARP retransmit delay for faster resume (issue #272)
-        Self::tune_neigh_retrans_time_ms("tap0");
+        if create_tap {
+            Self::tune_neigh_retrans_time_ms("tap0");
+        }
         Self::tune_neigh_retrans_time_ms("vpeer");
 
         // IPTables Setup
@@ -282,7 +283,8 @@ impl Slot {
     }
 
     /// Configures all network interfaces inside the namespace:
-    /// creates veth pair, moves host end back, sets up loopback/vpeer/tap0, and adds default route.
+    /// creates veth pair, moves host end back, sets up loopback/vpeer and
+    /// an optional Firecracker TAP, and adds the default route.
     #[tracing::instrument(
         skip(host_ns_fd),
         fields(
@@ -295,8 +297,7 @@ impl Slot {
         idx: u32,
         veth_vm_ip: Ipv4Addr,
         veth_host_ip: Ipv4Addr,
-        tap_ip: Ipv4Addr,
-        vm_link_prefix: u8,
+        tap: Option<(Ipv4Addr, u8)>,
         host_ns_fd: BorrowedFd<'_>,
     ) -> Result<()> {
         let (connection, handle, _) = new_connection().context("Failed to connect to netlink")?;
@@ -392,7 +393,26 @@ impl Slot {
                 .context("Failed to set vpeer up")?;
         }
 
-        // Create tap0 interface (Tun/Tap)
+        if let Some((ip, prefix)) = tap {
+            Self::configure_tap(&handle, ip, prefix).await?;
+        }
+
+        // Add default route via veth_host_ip (the host side of the veth pair)
+        // Using rtnetlink's RouteMessageBuilder API
+        let route_msg = rtnetlink::RouteMessageBuilder::<std::net::Ipv4Addr>::new()
+            .gateway(veth_host_ip)
+            .build();
+        handle
+            .route()
+            .add(route_msg)
+            .execute()
+            .await
+            .context("Failed to add default route")?;
+
+        Ok(())
+    }
+
+    async fn configure_tap(handle: &Handle, tap_ip: Ipv4Addr, vm_link_prefix: u8) -> Result<()> {
         let status = crate::privileges::run_with_scoped_capabilities(
             &[crate::privileges::CAP_NET_ADMIN],
             || {
@@ -427,18 +447,6 @@ impl Slot {
                 .await
                 .context("Failed to set tap0 up")?;
         }
-
-        // Add default route via veth_host_ip (the host side of the veth pair)
-        // Using rtnetlink's RouteMessageBuilder API
-        let route_msg = rtnetlink::RouteMessageBuilder::<std::net::Ipv4Addr>::new()
-            .gateway(veth_host_ip)
-            .build();
-        handle
-            .route()
-            .add(route_msg)
-            .execute()
-            .await
-            .context("Failed to add default route")?;
 
         Ok(())
     }
@@ -1048,6 +1056,14 @@ mod tests {
             .expect("failed to find an unused high-numbered network test slot")
     }
 
+    impl Slot {
+        pub(crate) fn test_network(create_tap: bool) -> Result<Self, NetworkError> {
+            let mut slot = unused_test_slot();
+            slot.create_network(create_tap)?;
+            Ok(slot)
+        }
+    }
+
     #[test]
     fn test_slot_ip_calculation() {
         let address_plan = NetworkAddressPlan::default();
@@ -1202,7 +1218,7 @@ mod tests {
 
         // 1. Create Network
         // This requires CAP_NET_ADMIN and CAP_SYS_ADMIN.
-        match slot.create_network() {
+        match slot.create_network(true) {
             Ok(_) => {}
             Err(e) => {
                 // If it fails due to permissions, we skip, otherwise fail
@@ -1349,7 +1365,7 @@ mod tests {
 
         crate::logging::init_for_tests();
         let mut slot = unused_test_slot();
-        if let Err(e) = slot.create_network() {
+        if let Err(e) = slot.create_network(true) {
             let err_str = e.to_string();
             if err_str.contains("Operation not permitted") || err_str.contains("EPERM") {
                 println!("Skipping test due to lack of permissions");

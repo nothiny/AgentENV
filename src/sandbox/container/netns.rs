@@ -1,5 +1,5 @@
 //! Network for a container sandbox: a namespace of its own, joined to a
-//! leased slot by a veth pair that takes the place of the slot's `tap0`.
+//! leased slot by a veth pair, replacing the Firecracker TAP on mixed nodes.
 //!
 //! The slot-side end keeps the name `tap0`, so the slot's forwarding,
 //! anti-spoofing and egress rules apply to the container as they do to a VM.
@@ -16,12 +16,27 @@ use anyhow::{anyhow, bail, Context, Result};
 use nix::mount::{mount, umount2, MntFlags, MsFlags};
 use nix::sched::{unshare, CloneFlags};
 
+use crate::sandbox::network::Slot;
+
 /// Guest link addresses, as returned by `Slot::guest_link`.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct GuestLink {
-    pub tap_ip: Ipv4Addr,
-    pub guest_ip: Ipv4Addr,
-    pub prefix: u8,
+    tap_ip: Ipv4Addr,
+    pub(super) guest_ip: Ipv4Addr,
+    prefix: u8,
+    replace_tap: bool,
+}
+
+impl GuestLink {
+    pub(super) fn for_slot(slot: &Slot, replace_tap: bool) -> Self {
+        let (tap_ip, guest_ip, prefix) = slot.guest_link();
+        Self {
+            tap_ip,
+            guest_ip,
+            prefix,
+            replace_tap,
+        }
+    }
 }
 
 /// Creates a persistent network namespace bound at `path`.
@@ -132,7 +147,7 @@ fn ip_batch_in(netns: &Path, commands: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Replaces the slot's `tap0` with a veth pair whose other end becomes `eth0`
+/// Creates a veth pair whose slot end is `tap0` and whose other end is `eth0`
 /// in `guest_netns`, and configures both ends and the guest default route.
 pub(super) fn attach_guest(slot_netns: &Path, guest_netns: &Path, link: GuestLink) -> Result<()> {
     let guest: PathBuf = guest_netns.to_path_buf();
@@ -141,7 +156,9 @@ pub(super) fn attach_guest(slot_netns: &Path, guest_netns: &Path, link: GuestLin
     let addr = format!("{}/{}", link.guest_ip, link.prefix);
     let tap_ip = link.tap_ip.to_string();
 
-    ip_batch_in(slot_netns, &["link del tap0".to_owned()])?;
+    if link.replace_tap {
+        ip_batch_in(slot_netns, &["link del tap0".to_owned()])?;
+    }
     // On its own, as arguments: `ip -batch` would split a netns path with
     // spaces in it (it derives from the state directory).
     ip_in(
@@ -166,4 +183,38 @@ pub(super) fn attach_guest(slot_netns: &Path, guest_netns: &Path, link: GuestLin
             format!("route add default via {tap_ip}"),
         ],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check_guest_link(create_tap: bool) -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let guest = dir.path().join("guest netns");
+        let slot = Slot::test_network(create_tap)?;
+        let ns = slot.namespace_path();
+        assert_eq!(ip_in(&ns, &["link", "show", "tap0"]).is_ok(), create_tap);
+        let link = GuestLink::for_slot(&slot, create_tap);
+        create_netns(&guest)?;
+        let result = attach_guest(&ns, &guest, link)
+            .and_then(|()| ip_in(&guest, &["route", "get", &link.tap_ip.to_string()]))
+            .and_then(|()| ip_in(&ns, &["route", "get", &link.guest_ip.to_string()]));
+        remove_netns(&guest)?;
+        drop(slot);
+        assert!(!ns.exists() && !guest.exists());
+        result
+    }
+
+    #[test]
+    #[ignore = "requires CAP_NET_ADMIN/CAP_SYS_ADMIN and creates network namespaces"]
+    fn container_veth_attaches_without_a_tap() -> Result<()> {
+        check_guest_link(false)
+    }
+
+    #[test]
+    #[ignore = "requires CAP_NET_ADMIN/CAP_SYS_ADMIN and creates network namespaces"]
+    fn container_veth_replaces_a_firecracker_tap() -> Result<()> {
+        check_guest_link(true)
+    }
 }

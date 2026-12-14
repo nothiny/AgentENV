@@ -20,12 +20,13 @@
 //! normal `/init` with that token switches envd over. The child is routed
 //! only after that succeeds.
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use tracing::{info, warn};
 
 use super::dumps::NodeRestores;
@@ -227,14 +228,59 @@ impl ContainerForkCapture {
 #[async_trait]
 impl SandboxForkCapture for ContainerForkCapture {
     async fn spawn(&self, spec: &[SandboxForkSpec]) -> Vec<SandboxForkResult> {
-        // By index: a closure over `&SandboxForkSpec` trips async-trait's
-        // Send check on higher-ranked lifetimes. No more children start than
-        // the node restores at once; each still takes its own turn, shared
-        // with launches and other forks.
-        futures::stream::iter(0..spec.len())
-            .map(|index| self.start_child(&spec[index]))
-            .buffered(self.restores.concurrency)
-            .collect()
-            .await
+        start_children(spec.len(), self.restores.concurrency, |index| {
+            self.start_child(&spec[index])
+        })
+        .await
+    }
+}
+
+/// A slow restore must not hold up the next child once a sibling finishes.
+/// The orchestrator pairs each result (including errors) with its spec by index.
+async fn start_children<F: Future>(
+    count: usize,
+    limit: usize,
+    start: impl Fn(usize) -> F,
+) -> Vec<F::Output> {
+    let mut results = futures::stream::iter(0..count)
+        .map(|index| start(index).map(move |result| (index, result)))
+        .buffer_unordered(limit)
+        .collect::<Vec<_>>()
+        .await;
+    results.sort_unstable_by_key(|(index, _)| *index);
+    results.into_iter().map(|(_, result)| result).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use tokio::sync::Notify;
+
+    #[tokio::test]
+    async fn a_finished_child_frees_its_place_even_when_the_first_is_slow() {
+        let started = Cell::new(0);
+        let gates = [Notify::new(), Notify::new(), Notify::new()];
+        let children = start_children(3, 2, |index| {
+            started.set(started.get() + 1);
+            let gate = &gates[index];
+            async move {
+                gate.notified().await;
+                if index == 1 {
+                    Err(index)
+                } else {
+                    Ok(index)
+                }
+            }
+        });
+        tokio::pin!(children);
+        assert!(futures::poll!(&mut children).is_pending());
+        assert_eq!(started.get(), 2);
+        gates[1].notify_one();
+        assert!(futures::poll!(&mut children).is_pending());
+        assert_eq!(started.get(), 3);
+        gates[2].notify_one();
+        gates[0].notify_one();
+        assert_eq!(children.await, [Ok(0), Err(1), Ok(2)]);
     }
 }

@@ -32,16 +32,16 @@ enabled_backends = ["firecracker"]
 # absolute path. Read only when "container" is in enabled_backends.
 runtime = "runc"
 # Use runc restore --pid-file to avoid repeated runtime state queries.
-restore_pid_file = false
+restore_pid_file = true
 # Restores (launches from snapshots, full fork children, resumes) that may
 # prepare and restore at once; the rest wait their turn.
-restore_concurrency = 8
+restore_concurrency = 16
 # MiB of snapshot dumps kept unpacked for launches to share; idle ones beyond
 # this are removed, least recently used first.
 dump_cache_mb = 16384
-# Pre-dump processes using at least this many MiB of anonymous memory while
-# they still run, so a capture's frozen dump writes only what changes in
-# between. 0 pre-dumps always.
+# Pre-dump processes using at least this many MiB of anonymous memory before
+# a live snapshot or full fork. 0 removes the size threshold. Persistent
+# pauses always skip this pass.
 pre_dump_min_mb = 256
 # How snapshot process dumps are archived: "none" or "zstd".
 dump_compression = "none"

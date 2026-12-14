@@ -49,6 +49,7 @@ struct NetworkManagerConfig {
     pool: PoolConfig,
     address_plan: NetworkAddressPlan,
     netns_dir: PathBuf,
+    create_tap: bool,
 }
 
 pub(crate) struct NetworkManager {
@@ -63,6 +64,9 @@ pub(crate) struct NetworkManager {
 
     /// Directory containing persistent namespace bind mounts.
     netns_dir: PathBuf,
+
+    /// Only nodes that can run Firecracker need a TAP in every warm slot.
+    create_tap: bool,
 
     /// Namespace-local transparent proxy for egress capabilities that require
     /// connection inspection or mediation.
@@ -95,6 +99,7 @@ impl NetworkManager {
                 address_plan: NetworkAddressPlan::from_config(&cfg.network)
                     .expect("validated network.internal config should produce an address plan"),
                 netns_dir: cfg.runtime_path.join("netns"),
+                create_tap: cfg.backend_enabled(crate::types::SandboxBackendKind::Firecracker),
             })
         });
 
@@ -125,6 +130,7 @@ impl NetworkManager {
             },
             address_plan: NetworkAddressPlan::default(),
             netns_dir: std::env::temp_dir().join("aenv-network-tests/netns"),
+            create_tap: true,
         })
     }
 
@@ -135,6 +141,7 @@ impl NetworkManager {
             pool: WarmPool::new(config.pool),
             address_plan: config.address_plan,
             netns_dir: config.netns_dir,
+            create_tap: config.create_tap,
             egress_proxy,
             shutting_down: AtomicBool::new(false),
         };
@@ -284,7 +291,7 @@ impl NetworkManager {
                     Arc::clone(&self.egress_proxy),
                 )
                 .expect("BitSet index within valid range");
-                if let Err(e) = slot.create_network() {
+                if let Err(e) = slot.create_network(self.create_tap) {
                     self.allocated.remove(idx);
                     return Err(anyhow!("Failed to create network: {e}"));
                 }
@@ -852,6 +859,11 @@ pub(crate) struct SlotLease {
 }
 
 impl SlotLease {
+    /// Whether the slot was provisioned with a Firecracker TAP.
+    pub(crate) fn has_tap(&self) -> bool {
+        self.manager.create_tap
+    }
+
     /// Return the slot to the manager, which pools it for reuse when it can.
     pub(crate) fn release(mut self) -> Result<()> {
         let slot = self.slot.take().expect(LEASE_HOLDS_SLOT);

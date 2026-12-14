@@ -157,21 +157,20 @@ pub struct ContainerConfig {
     #[config(default = "runc")]
     pub runtime: String,
     /// Wait for runc's published init PID instead of polling the OCI runtime.
-    #[config(default = false)]
+    #[config(default = true)]
     pub restore_pid_file: bool,
     /// Restores (snapshot launches, full fork children, resumes) that may
     /// prepare and restore at once on this node; the rest wait. Each one
     /// reads its whole dump and fills its memory.
-    #[config(default = 8usize)]
+    #[config(default = 16usize)]
     pub restore_concurrency: usize,
     /// Space for snapshot dumps unpacked on this node, shared by the
     /// sandboxes launched from them. Idle dumps beyond it are removed, least
     /// recently used first.
     #[config(default = 16384u64)]
     pub dump_cache_mb: u64,
-    /// Processes using at least this much anonymous memory are pre-dumped
-    /// while they still run before a capture freezes them, so the frozen
-    /// dump writes only what they change in between. 0 pre-dumps always.
+    /// Pre-dump processes using at least this much anonymous memory before
+    /// live snapshots and full forks. Persistent pauses skip this pass.
     #[config(default = 256u64)]
     pub pre_dump_min_mb: u64,
     /// How snapshot process dumps are archived: `none` or `zstd`.
@@ -2051,9 +2050,24 @@ mod tests {
     }
 
     #[test]
+    fn container_restore_limits_and_pid_polling_can_be_overridden() -> Result<()> {
+        let dir = tempdir()?;
+        let path = dir.path().join("container.toml");
+        std::fs::write(
+            &path,
+            "[container]\nrestore_concurrency = 8\nrestore_pid_file = false\n",
+        )?;
+        let cfg = ConfigManager::new_from_path(&path)?;
+        assert_eq!(cfg.config().container.restore_concurrency, 8);
+        assert!(!cfg.config().container.restore_pid_file);
+        Ok(())
+    }
+
+    #[test]
     fn container_restores_need_at_least_one_turn() {
         let mut config = AppConfig::default();
-        assert_eq!(config.container.restore_concurrency, 8);
+        assert!(config.container.restore_pid_file);
+        assert_eq!(config.container.restore_concurrency, 16);
         assert_eq!(config.container.dump_cache_mb, 16384);
         assert_eq!(config.container.pre_dump_min_mb, 256);
         assert_eq!(config.container.dump_compression, DumpCompression::None);

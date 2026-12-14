@@ -37,6 +37,21 @@ In a multi-node cluster the template records its backend (`backend` on
 `GET /templates/{id}` and `GET /snapshots/{id}`), and the gateway routes each
 launch to a node that runs it.
 
+## Startup and capture
+
+The backend prepares storage and networking concurrently. On container-only
+nodes, the slot's `tap0` is created directly as one end of the container's
+veth pair. On mixed nodes, slots start with a Firecracker TAP and a container
+replaces it with the veth. Both paths use the same forwarding and egress rules.
+
+A live snapshot or full fork can pre-copy memory to shorten the time the
+source is frozen. A persistent pause stops the source after capture, so it
+skips this extra pass. It still uses a shared parent when one is available.
+
+Full fork children share the node's restore limit with snapshot launches and
+resumes. Each completed child makes room for another, and results retain the
+request order even when a child fails.
+
 ## What a restore does not keep
 
 Pause and resume, full fork and launches from a container snapshot restore
@@ -220,7 +235,7 @@ What changes for the processes:
   the memory they inherited by copying.
 
 See the [configuration reference](../../configuration/reference.md) for the
-container keys (`runtime`, `restore_concurrency`, `dump_cache_mb`,
+container keys (`runtime`, `restore_concurrency`, `restore_pid_file`, `dump_cache_mb`,
 `pre_dump_min_mb`, `dump_compression`, `snapshot_dump_layout`, `dump_lazy_fetch`,
 `dump_lazy_fetch_concurrency`, `shared_pages`,
 `shared_pages_discard`, `shared_pages_min_vma_mb`, `dump_flatten_depth`,
