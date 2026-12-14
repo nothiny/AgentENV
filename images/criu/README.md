@@ -125,6 +125,19 @@ lines: `share-pages: pid P priv content N us: mapped …, overlaid … in runs
 read …`, the time spent restoring private memory and how long the runs
 read over the root were.
 
+`patches/0013-batch-resolved-page-extents.patch` lets the restore queue a
+read directly on the local image it found when resolving a run over the
+mapped root. This avoids walking the parent chain twice. Lazy roots keep
+the existing read path.
+
+Both kinds of `merge-images` now collect up to 256 present pages in the
+existing buffer before writing them in output order. Consecutive reads from
+one layer can share a `preadv` even when other layers supply the intervening
+pages. With `--keep-root`, pages left in the root still take no buffer space.
+An unexpected EOF fails the merge and leaves its parent link in place.
+Merging rejects `--auto-dedup` because it can punch holes in input images
+that other sandboxes still use.
+
 ## What it maps
 
 Runs shorter than 64 pages, `MAP_GROWSDOWN`, hugetlb, AIO-ring and shadow-stack VMAs are always read.
@@ -190,9 +203,9 @@ GCs) would see the dump's data.
 With `--share-pages-guard`, the restorer installs a seccomp filter on every
 thread of each task with mapped memory, before the dumped filters are
 restored. It makes `madvise` with `MADV_DONTNEED` or `MADV_DONTNEED_LOCKED`
-fail with `EINVAL` when the address falls in one of the task's runs mapped
-from the images. Memory read into the same VMA between runs is private and
-zeroes as usual. Touching runs are merged.
+fail with `EINVAL` when the requested range overlaps a run mapped from an
+image. This includes pages copied over a mapped root. Anonymous gaps between
+runs still zero as usual. Touching runs are merged.
 
 Past 360 ranges, the closest runs are merged too, covering the private pages
 between them. The restore log counts those pages. Refusing on them keeps
@@ -207,7 +220,8 @@ The program sees the advice refused, and its memory stays as it was:
 
 Limits:
 
-- A call that starts before a mapped run and runs into it is not caught.
+- For lengths of 4 GiB or more the guard conservatively checks every run
+  after the start address.
 - A task in seccomp strict mode gets no guard.
 - The filter is x86-64 only.
 
@@ -268,5 +282,9 @@ binary stays available for baseline runs.
   - a process forked after a restore, and one that takes a restored task's
     pid;
   - every page's contents;
-  - the guard, including memory read between mapped runs.
+  - the guard with root mapping on and off, including pages read over the root.
+- Run `python3 scripts/tests/container-backend-sharedpages/criu-merge.py`
+  with the same `SHARED_CRIU` and capabilities to check both merge modes
+  on synthetic images. It verifies page contents and ordering across batches,
+  short reads, truncated inputs and rejection of `--auto-dedup`.
 - `sharedpages.sh` in the same directory runs it through the server.

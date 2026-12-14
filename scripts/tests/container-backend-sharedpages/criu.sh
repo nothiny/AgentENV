@@ -25,8 +25,8 @@
 #          incrementally too, a second dump of running tasks builds on the
 #          first, and a process that takes a restored task's pid is not
 #          trusted.
-#   gaps   the guard covers only runs mapped from the images, not memory
-#          read between them.
+#   gaps   the guard covers pages copied over the root mapping. With root
+#          mapping disabled the same pages are private anonymous gaps.
 #
 #   docker exec yzd-aenv-ct-dev bash /src/scripts/tests/container-backend-sharedpages/criu.sh
 # SHARED_CRIU (default /state/criu-shared/criu).
@@ -184,12 +184,12 @@ trusts() { grep -q "share-pages: pid $2 trusts" "$1"; }
 # Restores generation $1 of case dir $2 (default chain), shared and
 # stamped. A dump without a share-id gets one first, as the server gives
 # every dump it keeps.
-chain_restore() { # gen [dir] -> sets INIT
+chain_restore() { # gen [dir [restore options...]] -> sets INIT
     local g=$1 d=${2:-$WORK/chain}
     rm -f "$d/g$g.pid"
     [ -s "$d/g$g/share-id" ] || echo "test-g$g-$$" > "$d/g$g/share-id"
     "$CRIU" restore -D "$d/g$g" -d --share-pages --share-pages-guard --share-stamp "$d/stamp" \
-        --pidfile "$d/g$g.pid" -o restore.log -v4 </dev/null >/dev/null 2>&1 || return 1
+        --pidfile "$d/g$g.pid" -o restore.log -v4 "${@:3}" </dev/null >/dev/null 2>&1 || return 1
     INIT=$(cat "$d/g$g.pid")
     PIDS+=("$INIT")
 }
@@ -322,16 +322,15 @@ run_chain() {
     wait_line "$d" 'anon-'
     local filters
     filters=$(awk '/^Seccomp_filters:/{print $2}' "/proc/$kid2/status")
-    if grep -q '^kid guard-intact 22$' "$d/log" && grep -q '^kid anon-zero ' "$d/log" && [ "$filters" = 1 ]; then
+    if grep -q '^kid guard-intact 22$' "$d/log" && grep -q '^kid anon-zero 0$' "$d/log" && [ "$filters" = 1 ]; then
         pass "chain: MADV_DONTNEED fails with EINVAL on shared memory and zeroes private memory ($filters seccomp filters)"
     else
         fail "chain: guard: $(tr '\n' ';' < "$d/log") $filters seccomp filters"
     fi
     kill -9 "$INIT" 2>/dev/null
 }
-# A restore of a dump that interleaves 96-page runs left in its parent with
-# 32-page runs of its own maps the long runs and reads the short ones: the
-# guard covers the mapped runs only.
+# Restore the same interleaved 96-page parent and 32-page child runs both
+# ways. Discarding a copied-over page would expose the root's old data.
 run_gaps() {
     local d=$WORK/gaps
     mkdir -p "$d"
@@ -346,25 +345,30 @@ run_gaps() {
     kill -USR2 "$INIT"
     wait_line "$d" ' rewrote '
     chain_dump 1 0 "" "$d" || { fail "gaps: dump 1 ($(grep -m1 Error "$d/g1/dump.log"))"; return; }
-    chain_restore 1 "$d" || { fail "gaps: restore 1 ($(grep -m1 Error "$d/g1/restore.log"))"; return; }
+    check_gaps "$d" root "gap-data 22"
+    check_gaps "$d" split "gap-zero 0" --no-share-root-map
+}
+check_gaps() {
+    local d=$1 mode=$2 expected=$3
+    chain_restore 1 "$d" "${@:4}" || { fail "gaps/$mode: restore 1 ($(grep -m1 Error "$d/g1/restore.log"))"; return; }
     : > "$d/log"
     ask_all "$d" "$INIT"
     local ok shared
     ok=$(count ' ok ' "$d/log")
     shared=$(dump_backed_mib "$INIT")
     if [ "$ok" = 1 ] && [ "$shared" -ge 40 ]; then
-        pass "gaps: the restore reads every page as written and maps the long runs ($shared MiB)"
+        pass "gaps/$mode: the restore reads every page as written and maps the long runs ($shared MiB)"
     else
-        fail "gaps: $ok ok of 1, $shared MiB mapped (at least 40)"
+        fail "gaps/$mode: $ok ok of 1, $shared MiB mapped (at least 40)"
     fi
     : > "$d/log"
     kill -ALRM "$INIT"
     wait_line "$d" 'run-'
-    if grep -q '^gaps gap-zero 0$' "$d/log" && grep -q '^gaps run-intact 22$' "$d/log" &&
+    if grep -Fxq "gaps $expected" "$d/log" && grep -q '^gaps run-intact 22$' "$d/log" &&
         grep -q '^gaps straddle-intact 22$' "$d/log"; then
-        pass "gaps: MADV_DONTNEED zeroes a page read between runs and is refused on a mapped run, also from before it"
+        pass "gaps/$mode: MADV_DONTNEED reports $expected and protects every overlapping run"
     else
-        fail "gaps: $(tr '\n' ';' < "$d/log")"
+        fail "gaps/$mode: $(tr '\n' ';' < "$d/log")"
     fi
     kill -9 "$INIT" 2>/dev/null
 }
@@ -380,7 +384,7 @@ done
 run_chain
 run_gaps
 # The check of the binary, four cases in two modes, nine chain checks and
-# two gaps checks.
-[ "$REPORTED" = 20 ] || fail "only $REPORTED of 20 checks reported"
+# two gaps checks in each mapping mode.
+[ "$REPORTED" = 22 ] || fail "only $REPORTED of 22 checks reported"
 echo
 if [ "$FAILURES" -eq 0 ]; then echo "criu share-pages: all checks passed"; else echo "criu share-pages: $FAILURES check(s) failed"; exit 1; fi

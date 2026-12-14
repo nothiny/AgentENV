@@ -20,8 +20,8 @@
 //                       "guard <errno> intact|changed|zero") and on a small
 //                       private anonymous one ("anon zero|data")
 //   criucase gaps DIR   one 64 MiB mapping; SIGUSR2 rewrites the first 32 of
-//                       every 128 pages, so a restore of the next dump maps
-//                       96-page runs and reads 32-page gaps; SIGALRM probes
+//                       every 128 pages. Without root mapping this leaves
+//                       96-page runs and 32-page gaps; SIGALRM probes
 //                       MADV_DONTNEED on a gap page ("gap zero|data <errno>")
 //                       and on a mapped page ("run intact|zero <errno>")
 // SIGUSR1 makes every process check its memory and append
@@ -124,8 +124,8 @@ static void chain_step(void) {
         int r = madvise((char *)mem + 100 * 4096ul, 4096, MADV_DONTNEED);
         int err = r ? errno : 0;
         say(mem[100 * WORDS] == pattern(100) ? "guard-intact" : mem[100 * WORDS] == 0 ? "guard-zero" : "guard-changed", err);
-        madvise(small, 4096, MADV_DONTNEED);
-        say(small[0] == 0 ? "anon-zero" : "anon-data", 0);
+        int ret = madvise(small, 4096, MADV_DONTNEED);
+        say(small[0] == 0 ? "anon-zero" : "anon-data", ret ? errno : 0);
     }
 }
 
@@ -306,8 +306,12 @@ int main(int argc, char **argv) {
         /* Kids that exit go at once, freeing their pids for reuse. */
         signal(SIGCHLD, SIG_IGN);
         mem = mmap(0, PAGES * 4096ul, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        small = mmap(0, 16 * 4096ul, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        /* Keep the sub-threshold anonymous range separate even if the
+         * kernel places it next to the large mapping. */
+        small = mmap(0, 18 * 4096ul, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mem == MAP_FAILED || small == MAP_FAILED) return 1;
+        small += 4096;
+        if (mprotect(small, 16 * 4096ul, PROT_READ | PROT_WRITE)) return 1;
         for (size_t p = 0; p < PAGES; p++) fill(p);
         memset(small, 0xab, 16 * 4096ul);
         serve(chain_check, 0);
