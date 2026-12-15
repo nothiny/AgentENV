@@ -8,8 +8,8 @@ shift || true
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
 
-REGCTL=${REGCTL:-$(command -v regctl || echo /var/tmp/i_yinzida/aenv-ct-bench/data/deps/regctl/v0.11.5/regctl)}
-[[ -x "$REGCTL" ]] || { echo "regctl not found: $REGCTL" >&2; exit 2; }
+REGCTL=${REGCTL:-$(command -v regctl || true)}
+[[ -n "$REGCTL" && -x "$REGCTL" ]] || { echo "regctl not found on PATH; install regctl or set REGCTL=/path/to/regctl" >&2; exit 2; }
 
 if (( $# == 0 )); then
     set -- python coding jupyter chromium
