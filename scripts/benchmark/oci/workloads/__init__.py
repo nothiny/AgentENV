@@ -96,6 +96,7 @@ class WorkloadSpec:
     probe_cmd: Callable[[bool], str]
     start_timeout_s: int = 180
     probe_timeout_s: int = 180
+    shared_pages_discard: str | None = None
 
 
 def inspect_tree_cmd() -> str:

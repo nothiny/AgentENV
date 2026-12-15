@@ -162,7 +162,12 @@ for t in tabs:
     try:
         raw = cdp_eval(t["webSocketDebuggerUrl"], f"window.__probe({str(mutate).lower()})", await_promise=True)
     except Exception as e:
-        raise SystemExit(f"CDP probe failed on {t.get('url')} (mutate={mutate}): {type(e).__name__}: {e}")
+        log_tail = ""
+        try:
+            log_tail = "\n--- chromium.log ---\n" + "\n".join(Path("/root/probe/chromium.log").read_text(errors="replace").splitlines()[-25:])
+        except Exception:
+            pass
+        raise SystemExit(f"CDP probe failed on {t.get('url')} (mutate={mutate}): {type(e).__name__}: {e}{log_tail}")
     tab_results.append(json.loads(raw))
 
 gens = {int(r["generation"]) for r in tab_results}
@@ -232,4 +237,8 @@ python3 /root/probe/cdp_probe.py wait"""
         probe_cmd=probe_cmd,
         start_timeout_s=240,
         probe_timeout_s=180,
+        # Chromium PartitionAlloc asserts PA_PCHECK(madvise(MADV_DONTNEED) == 0)
+        # on advisory page discard (while using mmap(MAP_FIXED|MAP_ANONYMOUS)
+        # for zeroed decommit), so --share-pages-guard's EINVAL crashes renderers.
+        shared_pages_discard="reread",
     )

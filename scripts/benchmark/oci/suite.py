@@ -69,7 +69,14 @@ class WorkloadTrial:
         self.node = None
         (directory / "tmp").mkdir(mode=0o700, exist_ok=True)
         seed_deps(args.deps_cache, directory / "deps")
-        (directory / "server.toml").write_text(config(profile, args))
+        server_cfg = config(profile, args)
+        if profile == "shared" and workload.shared_pages_discard:
+            server_cfg = server_cfg.replace(
+                "shared_pages = true\n",
+                f'shared_pages = true\nshared_pages_discard = "{workload.shared_pages_discard}"\n',
+                1,
+            )
+        (directory / "server.toml").write_text(server_cfg)
         self.credentials = directory / "aenv/credentials"
         self.credentials.parent.mkdir(mode=0o700, exist_ok=True)
         self.credentials.write_text(f'url = "{self.url}"\napi_key = "{self.key}"\n')

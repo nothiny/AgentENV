@@ -183,6 +183,10 @@ def serve(root: Path, volume: Path, total_mib: int,
         workers.append((os.fdopen(c2w_w, "w", buffering=1),
                         os.fdopen(w2c_r, "r", buffering=1)))
 
+    # Offset the coordinator's post-fork mmap addresses by one PROT_NONE page so
+    # its [start, end] VMA ranges do not accidentally coincide with forked
+    # workers (which would otherwise trip CRIU's check_cow_vmas() heuristic).
+    _coord_va_anchor = mmap.mmap(-1, (64 << 20) + PAGE_SIZE, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS, prot=PROT_NONE)
     # Coordinator holds its own slice as worker 0.
     regions = alloc_distinct_vmas(bytes_per_proc, rw_vmas)
     ping_threads = start_worker_threads(threads_per_proc - 1)
