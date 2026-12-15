@@ -124,3 +124,44 @@ sample per round. At five rounds p95 is the largest batch observation.
 Use more rounds for tail claims, vary profile order between runs and report
 host CPU, RAM, disk, kernel and image digest. These are local restores with
 warm caches. They do not measure a fresh node fetching from remote storage.
+
+## Multi-process and real-agent workload suite
+
+To evaluate CRIU scaling across process count, threads, VMAs, open FDs, and
+real agent process trees (shell + LSP + pytest workers, Jupyter + ipykernel,
+and headless Chromium), build the pinned local OCI workload images and run
+`suite.py`:
+
+```sh
+python3 -m unittest discover -s scripts/benchmark/oci -v
+scripts/benchmark/oci/images/build.sh /var/tmp/aenv-bench-images
+python3 scripts/benchmark/oci/suite.py \
+    --sudo \
+    --bin "${CARGO_TARGET_DIR:-target}/release" \
+    --criu "$build/criu" \
+    --image-dir /var/tmp/aenv-bench-images \
+    --workloads T1-single,T2-medium,T3-large,T4-extreme,W1-coding,W2-jupyter,W3-chromium \
+    --profiles firecracker,copy,shared \
+    --tree-mib 512 --count 4 --rounds 3 \
+    --chromium-extra-flags="--js-flags=--no-memory-protection-keys" \
+    --out /var/tmp/ae-mp
+```
+
+Workloads:
+
+- `T1-single`..`T4-extreme` (4 GiB RAM / 4 vCPU, 512 MiB total anonymous data):
+  controlled scaling sweep across 1, 16, 64, and 128 Python processes with
+  guard-separated distinct VMAs, barrier-verified threads, pipes, epoll FDs,
+  and open sentinel files.
+- `W1-coding` (4 GiB RAM / 4 vCPU): persistent `bash`, live `pylsp` language
+  server verified via LSP `hover`/`didChange`, and 8 persistent Python/pytest
+  workers.
+- `W2-jupyter` (4 GiB RAM / 4 vCPU): `jupyter-server` + live `ipykernel` (ZMQ,
+  256 MiB NumPy array) + 4 helper workers, verified over fresh WebSocket
+  connections executing new cells without re-running initialization.
+- `W3-chromium` (8 GiB RAM / 4 vCPU): headless Chromium with 6 active tabs
+  (16 MiB `Uint8Array` + live timer each), verified over fresh CDP connections.
+  On hosts with Intel PKU, pass `--chromium-extra-flags="--js-flags=--no-memory-protection-keys"`
+  because CRIU 4.1.1 does not preserve VMA protection keys across restore.
+
+`report.py <out>/results.json` renders the Markdown summary tables.

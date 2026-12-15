@@ -1,0 +1,49 @@
+FROM python:3.12-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      bash coreutils procps git \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir \
+      "python-lsp-server==1.12.2" \
+      "pytest==8.3.5" \
+      "pytest-xdist==3.6.1"
+
+# Create a realistic multi-module Python workspace for LSP indexing and parallel pytest.
+RUN python3 - <<'PY'
+from pathlib import Path
+root = Path("/workspace")
+pkg = root / "app_pkg"
+tests = root / "tests"
+pkg.mkdir(parents=True)
+tests.mkdir(parents=True)
+(pkg / "__init__.py").write_text('"""Benchmark package."""\n')
+
+for i in range(40):
+    prev = f"from .mod_{i-1:02d} import compute_{i-1:02d}\n" if i > 0 else ""
+    body = f'''"""Module {i:02d} for coding-agent benchmark."""
+{prev}
+GENERATION = 0
+
+
+class WorkerEngine{i:02d}:
+    """Stateful helper indexed by the language server."""
+
+    def __init__(self, scale: int = {i + 1}) -> None:
+        self.scale = scale
+
+    def transform(self, value: int) -> int:
+        return value * self.scale + GENERATION
+
+
+def compute_{i:02d}(x: int) -> int:
+    """Compute transformed value for module {i:02d}."""
+    eng = WorkerEngine{i:02d}()
+    return eng.transform(x)
+'''
+    (pkg / f"mod_{i:02d}.py").write_text(body)
+    (tests / f"test_mod_{i:02d}.py").write_text(f'''from app_pkg.mod_{i:02d} import compute_{i:02d}
+
+def test_compute_{i:02d}():
+    assert compute_{i:02d}(3) == 3 * {i + 1}
+''')
+PY

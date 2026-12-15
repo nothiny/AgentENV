@@ -1,0 +1,11 @@
+FROM python:3.12-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      bash coreutils procps \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir \
+      "jupyter-server==2.15.0" \
+      "ipykernel==6.29.5" \
+      "jupyter-client==8.6.3" \
+      "websocket-client==1.8.0" \
+      "numpy==2.2.4"

@@ -64,14 +64,26 @@ def pss_mib(ids, profile, log):
     if not all(groups) or len(pids) != sum(map(len, groups)):
         raise RuntimeError("incomplete or overlapping sandbox PID sets")
     if profile == "shared":
-        images = [set.union(*(page_images(Path(f"/proc/{pid}/maps").read_text())
-                              for pid in group)) for group in groups]
+        images = []
+        for group in groups:
+            group_imgs = set()
+            for pid in group:
+                try:
+                    group_imgs |= page_images(Path(f"/proc/{pid}/maps").read_text())
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+            images.append(group_imgs)
         if not set.intersection(*images):
             raise RuntimeError("no common CRIU page image mapped across launches")
     total = 0
     for pid in pids:
-        text = Path(f"/proc/{pid}/smaps_rollup").read_text()
-        total += int(re.search(r"^Pss:\s+(\d+) kB$", text, re.M)[1])
+        try:
+            text = Path(f"/proc/{pid}/smaps_rollup").read_text()
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        match = re.search(r"^Pss:\s+(\d+) kB$", text, re.M)
+        if match:
+            total += int(match[1])
     return total / 1024
 
 
