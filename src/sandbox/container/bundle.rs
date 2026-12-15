@@ -347,6 +347,14 @@ pub(super) const CRIU_CONFIG: &str = "criu.conf";
 /// The CRIU option that dumps without locking the network.
 const NETWORK_LOCK_SKIP: &str = "network-lock skip\n";
 
+/// Overrides runc's hardcoded `-v4` CRIU debug verbosity over RPC.
+/// CRIU declares `--verbosity` with `optional_argument`, so the config file
+/// parser must receive an attached `=` form (`verbosity=1`) rather than a
+/// space-separated argument (which getopt_long treats as a bare increment).
+/// Level 1 (`LOG_ERROR`) eliminates multi-process `restore.log` lock contention
+/// while preserving `Error (...)` diagnostics for `criu_errors()`.
+const CRIU_VERBOSITY: &str = "verbosity=1\n";
+
 /// The patched CRIU's options for a container whose memory maps its dump.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SharePages {
@@ -408,15 +416,14 @@ fn criu_config(
 /// The bundle's CRIU options file, if it needs one: a restore's options,
 /// and `network-lock skip` for the dumps of any container.
 fn criu_options(spec: &BundleSpec<'_>) -> Option<String> {
-    let mut options = if spec.restore {
-        criu_config(spec.cgroups_path, spec.share_pages, spec.userns)
-    } else {
-        String::new()
-    };
+    let mut options = String::from(CRIU_VERBOSITY);
+    if spec.restore {
+        options.push_str(&criu_config(spec.cgroups_path, spec.share_pages, spec.userns));
+    }
     if spec.network_lock_skip {
         options.push_str(NETWORK_LOCK_SKIP);
     }
-    (!options.is_empty()).then_some(options)
+    Some(options)
 }
 
 /// Writes `init.sh`, the /etc files and `config.json` into the work directory.
@@ -628,7 +635,7 @@ mod tests {
         })?;
         assert_eq!(
             fs::read_to_string(temp.path().join(CRIU_CONFIG))?,
-            "network-lock skip\n"
+            "verbosity=1\nnetwork-lock skip\n"
         );
         let config: Value = serde_json::from_slice(&fs::read(temp.path().join("config.json"))?)?;
         assert_eq!(
@@ -644,7 +651,7 @@ mod tests {
         })?;
         assert_eq!(
             fs::read_to_string(temp.path().join(CRIU_CONFIG))?,
-            "tcp-close\ncgroup-root /aenv-container/aenv-x\nnetwork-lock skip\n"
+            "verbosity=1\ntcp-close\ncgroup-root /aenv-container/aenv-x\nnetwork-lock skip\n"
         );
         Ok(())
     }
@@ -745,7 +752,7 @@ mod tests {
         })?;
         assert_eq!(
             fs::read_to_string(temp.path().join(CRIU_CONFIG))?,
-            "tcp-close\ncgroup-root /aenv-container/aenv-x\nuserns-base 268500992\n"
+            "verbosity=1\ntcp-close\ncgroup-root /aenv-container/aenv-x\nuserns-base 268500992\n"
         );
         Ok(())
     }
@@ -898,8 +905,14 @@ mod tests {
         );
         let config: Value = serde_json::from_slice(&fs::read(temp.path().join("config.json"))?)?;
         assert_eq!(config["hostname"], "instance");
-        assert!(config.get("annotations").is_none());
-        assert!(!temp.path().join(CRIU_CONFIG).exists());
+        assert_eq!(
+            config["annotations"]["org.criu.config"],
+            temp.path().join(CRIU_CONFIG).display().to_string()
+        );
+        assert_eq!(
+            fs::read_to_string(temp.path().join(CRIU_CONFIG))?,
+            "verbosity=1\n"
+        );
         assert!(temp.path().join(AUTH_DIR).is_dir());
         Ok(())
     }
@@ -913,7 +926,7 @@ mod tests {
         })?;
         assert_eq!(
             fs::read_to_string(temp.path().join(CRIU_CONFIG))?,
-            "tcp-close\ncgroup-root /aenv-container/aenv-x\n"
+            "verbosity=1\ntcp-close\ncgroup-root /aenv-container/aenv-x\n"
         );
         let share = SharePages {
             stamp: PathBuf::from("/w/criu-share.stamp"),
@@ -930,7 +943,7 @@ mod tests {
         })?;
         assert_eq!(
             fs::read_to_string(temp.path().join(CRIU_CONFIG))?,
-            "tcp-close\ncgroup-root /aenv-container/aenv-x\nshare-pages\nshare-pages-guard\n\
+            "verbosity=1\ntcp-close\ncgroup-root /aenv-container/aenv-x\nshare-pages\nshare-pages-guard\n\
              share-pages-min-vma 256\nshare-upper-map\nshare-images-root /home/container\n\
              share-stamp /w/criu-share.stamp\n"
         );
@@ -947,7 +960,7 @@ mod tests {
         })?;
         assert_eq!(
             fs::read_to_string(temp.path().join(CRIU_CONFIG))?,
-            "tcp-close\ncgroup-root /aenv-container/aenv-x\nshare-pages\nno-share-root-map\n\
+            "verbosity=1\ntcp-close\ncgroup-root /aenv-container/aenv-x\nshare-pages\nno-share-root-map\n\
              share-images-root /home/container\nshare-stamp /w/criu-share.stamp\n"
         );
         let config: Value = serde_json::from_slice(&fs::read(temp.path().join("config.json"))?)?;
