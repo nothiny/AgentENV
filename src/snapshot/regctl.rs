@@ -6,10 +6,12 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
 use tokio::io::AsyncWriteExt;
 use tracing::warn;
 
+use crate::cfg::{AppConfig, ImageResolverConfig};
 use crate::image::oci_image::{
     regctl_command, regctl_retry_delay, regctl_stderr_is_not_found, run_regctl,
 };
@@ -21,18 +23,39 @@ use crate::snapshot::acr::OCI_IMAGE_MANIFEST_MEDIA_TYPE;
 #[derive(Clone)]
 pub(crate) struct Regctl {
     binary: PathBuf,
+    metadata_timeout: Duration,
+    blob_timeout: Duration,
 }
 
 impl Regctl {
+    /// Uses the default timeouts; production code uses [`Self::from_config`].
     pub(crate) fn new(binary: impl Into<PathBuf>) -> Self {
+        let defaults = ImageResolverConfig::default();
         Self {
             binary: binary.into(),
+            metadata_timeout: defaults.regctl_timeout(),
+            blob_timeout: defaults.regctl_blob_timeout(),
+        }
+    }
+
+    pub(crate) fn from_config(config: &AppConfig) -> Self {
+        Self {
+            binary: config.resolved_regctl_binary(),
+            metadata_timeout: config.image.resolver.regctl_timeout(),
+            blob_timeout: config.image.resolver.regctl_blob_timeout(),
         }
     }
 
     /// Digest published at `image_ref`, or `None` when the ref does not exist.
     pub(crate) async fn manifest_head(&self, image_ref: &str) -> RepositoryResult<Option<String>> {
-        match run_regctl(&self.binary, &["manifest", "head", image_ref], None).await {
+        match run_regctl(
+            &self.binary,
+            &["manifest", "head", image_ref],
+            None,
+            self.metadata_timeout,
+        )
+        .await
+        {
             Ok(output) => Ok(Some(
                 String::from_utf8_lossy(&output.stdout).trim().to_string(),
             )),
@@ -59,6 +82,7 @@ impl Regctl {
             ],
             manifest,
             &format!("manifest put {image_ref}"),
+            self.metadata_timeout,
         )
         .await
     }
@@ -77,7 +101,7 @@ impl Regctl {
             "--format",
             "{{.GetDescriptor.Size}}",
         ];
-        match run_regctl(&self.binary, &args, None).await {
+        match run_regctl(&self.binary, &args, None, self.metadata_timeout).await {
             Ok(output) => String::from_utf8_lossy(&output.stdout)
                 .trim()
                 .parse::<u64>()
@@ -117,6 +141,7 @@ impl Regctl {
             &["blob", "put", repository, "--digest", digest],
             payload,
             &format!("blob put {repository} --digest {digest}"),
+            self.blob_timeout,
         )
         .await
     }
@@ -133,6 +158,7 @@ impl Regctl {
             &self.binary,
             &["blob", "copy", source, target, digest],
             None,
+            self.blob_timeout,
         )
         .await
         .map_err(|error| match error {
@@ -162,7 +188,18 @@ impl Regctl {
         let mut attempt = 0;
         loop {
             attempt += 1;
-            let failure = match self.spawn_blob_pipe(source, target, digest).await? {
+            let failure = match tokio::time::timeout(
+                self.blob_timeout,
+                self.spawn_blob_pipe(source, target, digest),
+            )
+            .await
+            .map_err(|_| RepositoryError::Backend {
+                message: format!(
+                    "regctl {description} timed out after {:?}",
+                    self.blob_timeout
+                ),
+                source: None,
+            })?? {
                 Ok(()) => return Ok(()),
                 Err(summary) => summary,
             };
@@ -186,6 +223,7 @@ impl Regctl {
         args: &[&str],
         payload: &Path,
         description: &str,
+        timeout: Duration,
     ) -> RepositoryResult<()> {
         let mut attempt = 0;
         loop {
@@ -193,12 +231,19 @@ impl Regctl {
             let stdin = std::fs::File::open(payload).map_err(|e| {
                 RepositoryError::backend(format!("open regctl {description} payload"), e)
             })?;
-            let output = regctl_command(&self.binary, None)
-                .args(args)
-                .stdin(Stdio::from(stdin))
-                .output()
-                .await
-                .map_err(|e| RepositoryError::backend(format!("run regctl {description}"), e))?;
+            let output = tokio::time::timeout(
+                timeout,
+                regctl_command(&self.binary, None)
+                    .args(args)
+                    .stdin(Stdio::from(stdin))
+                    .output(),
+            )
+            .await
+            .map_err(|_| RepositoryError::Backend {
+                message: format!("regctl {description} timed out after {timeout:?}"),
+                source: None,
+            })?
+            .map_err(|e| RepositoryError::backend(format!("run regctl {description}"), e))?;
             if output.status.success() {
                 return Ok(());
             }
@@ -311,10 +356,10 @@ pub(crate) mod fixture {
     //! `{dir}/state`. No registry HTTP server runs.
 
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
 
     use crate::digest;
+    use crate::image::oci_image::install_fake_regctl_script;
     use crate::layer::{LayerRef, ManagedLayerRef};
 
     const FAKE_REGCTL_SCRIPT: &str = r#"#!/usr/bin/env bash
@@ -334,10 +379,7 @@ esac
 "#;
 
     pub(crate) fn install_fake_regctl(dir: &Path) -> PathBuf {
-        let binary = dir.join("regctl");
-        fs::write(&binary, FAKE_REGCTL_SCRIPT).expect("write fake regctl");
-        fs::set_permissions(&binary, PermissionsExt::from_mode(0o755)).expect("chmod fake regctl");
-        binary
+        install_fake_regctl_script(dir, FAKE_REGCTL_SCRIPT)
     }
 
     pub(crate) fn external_ref(bytes: &[u8], repo_blob_url: &str) -> LayerRef {
@@ -398,5 +440,26 @@ esac
             .lines()
             .map(str::to_string)
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::Regctl;
+    use crate::image::oci_image::install_fake_regctl_script;
+
+    #[tokio::test]
+    async fn blob_pipe_fails_fast_when_it_hangs() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = install_fake_regctl_script(dir.path(), "#!/bin/sh\nexec sleep 30\n");
+        let mut regctl = Regctl::new(binary);
+        regctl.blob_timeout = Duration::from_secs(1);
+        let error = regctl
+            .blob_pipe("src.example.com/repo", "dst.example.com/repo", "sha256:abc")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("timed out after 1s"), "{error}");
     }
 }
