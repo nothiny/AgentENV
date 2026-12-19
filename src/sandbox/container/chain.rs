@@ -9,6 +9,9 @@
 //! by hard-linking the parent's files under it ([`materialize_parent`]):
 //! images are never written after a dump, so the links cost no space, keep
 //! the page cache shared, and survive the parent's eviction or a restart.
+//!
+//! Ordering convention: [`levels`] walks downward **`[top (newest), ..., root (oldest)]`**,
+//! whereas persisted snapshot `dump_layers` lists **`[root (oldest), ..., top (newest)]`**.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -155,7 +158,10 @@ pub(super) fn assemble_onto(levels: &[&Path], base: &Path, dst: &Path) -> Result
 
 /// Keep merge scheduling and reuse in the same scope as the source images.
 /// The on-disk `share-id` used by CRIU stays unchanged.
-pub(super) fn merge_keys(levels: &[PathBuf], scope: Option<&str>) -> Vec<Option<String>> {
+pub(super) fn merge_keys(
+    levels: &[PathBuf],
+    scope: Option<&super::dumps::DumpScope>,
+) -> Vec<Option<String>> {
     levels
         .iter()
         .map(|level| share_id(level).map(|id| super::dumps::scoped(scope, &id)))

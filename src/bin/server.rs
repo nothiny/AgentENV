@@ -108,6 +108,7 @@ async fn main() -> anyhow::Result<()> {
     // previous ublk daemon cannot exit until they are gone: clear them before
     // spawning a new daemon. Container sandboxes do not survive a restart.
     let container_factory = if config.backend_enabled(SandboxBackendKind::Container) {
+        agentenv::setup::check_container_runtime(config)?;
         let container = ContainerSandboxFactory::from_config(config);
         if let Err(err) = container.reconcile().await {
             warn!(target: "agentenv", error = %format_args!("{err:#}"), "container reconciliation incomplete");

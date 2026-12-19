@@ -1,15 +1,17 @@
-//! What restores on one node share: a bound on how many run at once, and
-//! the snapshot dumps they restore from, unpacked once.
+//! Node-wide restore concurrency gate and unpacked CRIU dump cache.
 //!
 //! Each restore reads its whole dump and fills its memory from it. Launched
-//! without a bound, a batch of them mostly contends: at 32 at once, each
-//! unpacking its own copy of a 1 GiB dump, the node spends its time
-//! throttled on writeback of files that are deleted right after. So
-//! restores take a permit of the node's [`NodeRestores::gate`] until the
-//! runtime reports their container running, and launches from one snapshot
-//! share one unpacked dump in the [`DumpCache`]: CRIU only reads the images
-//! (its logs go to each sandbox's own work path), as the children of one full
-//! fork already share their capture.
+//! without a bound, a batch of restores mostly contends on writeback of
+//! duplicate unpacked files. Restores therefore acquire a permit of
+//! [`NodeRestores::gate`] until the runtime reports their container running,
+//! and launches from one snapshot share one unpacked dump in [`DumpCache`].
+//! Background chain merges are coordinated by [`super::merge::MergeScheduler`].
+//!
+//! Ordering convention across chain APIs:
+//! - [`DumpCache::acquire_chain`] receives `layers` ordered **`[root, ..., top]`**
+//!   (oldest base dump first, matching `ContainerSnapshotSection::dump_layers`);
+//! - [`super::chain::levels`] and [`DumpCache::relink`] walk **`[top, ..., root]`**
+//!   (newest leaf dump first, following `parent` links downward).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -17,34 +19,73 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
-use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
+use serde::{Deserialize, Serialize};
+use tokio::sync::{OnceCell, Semaphore};
 use tracing::{info, warn};
 
 use super::chain::MergeKind;
+use super::merge::MergeScheduler;
 use crate::cfg::ContainerConfig;
+use crate::snapshot::DumpLayerBinding;
 
-/// The node's restore bound and dump cache.
+/// Hashed tenant scope (`t<16-hex>`) isolating unpacked snapshot dumps,
+/// FUSE lazy levels, and background chain merges across tenants.
+///
+/// Wrapping the pre-hashed token prevents raw metadata strings (which may
+/// contain `-`, `/`, or whitespace) from being passed as on-disk cache keys.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(super) struct DumpScope(String);
+
+impl DumpScope {
+    /// Derives the fixed-format `t<16-hex>` scope from a raw `dump_share_label` value.
+    pub(super) fn from_share_label(value: &str) -> Self {
+        use sha2::Digest;
+        let digest = hex::encode(sha2::Sha256::digest(value.as_bytes()));
+        Self(format!("t{}", &digest[..16]))
+    }
+
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+///Lazy-fetch parameters captured from [`ContainerConfig`] when [`DumpCache`] is built.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct LazyCacheConfig {
+    pub fetch_concurrency: usize,
+    pub hotset: bool,
+    pub hotset_remap: bool,
+}
+
+impl Default for LazyCacheConfig {
+    fn default() -> Self {
+        Self {
+            fetch_concurrency: 4,
+            hotset: true,
+            hotset_remap: false,
+        }
+    }
+}
+
+impl From<&ContainerConfig> for LazyCacheConfig {
+    fn from(config: &ContainerConfig) -> Self {
+        Self {
+            fetch_concurrency: config.dump_lazy_fetch_concurrency,
+            hotset: config.dump_lazy_hotset,
+            hotset_remap: config.dump_lazy_hotset_remap,
+        }
+    }
+}
+
+/// The node's restore concurrency gate, dump cache, and background merge scheduler.
 pub(super) struct NodeRestores {
     /// One permit per restore preparing or restoring.
     pub gate: Arc<Semaphore>,
     /// How many permits the gate has.
     pub concurrency: usize,
     pub dumps: Arc<DumpCache>,
-    /// Merges of sandboxes' dump chains ([`DumpCache::flatten`]). They
-    /// outlive the sandbox that started them: a pause ends it, and the
-    /// sandbox resumed from the pause's dump builds on the merge.
-    merges: Mutex<Merges>,
-    merges_kept: usize,
-    merge_gate: Arc<Semaphore>,
-    full_merge_gate: Arc<Semaphore>,
-}
-
-/// Completed and running merges keyed by the dump's scoped `share-id`.
-#[derive(Default)]
-struct Merges {
-    done: Vec<(u64, String, DumpLease)>,
-    running: Vec<String>,
-    count: u64,
+    pub(super) merges: MergeScheduler,
 }
 
 impl NodeRestores {
@@ -54,118 +95,34 @@ impl NodeRestores {
         Arc::new(Self {
             gate: Arc::new(Semaphore::new(concurrency)),
             concurrency,
-            dumps: Arc::new(DumpCache::new(dump_root, dump_capacity)),
-            merges: Mutex::new(Merges::default()),
-            merges_kept: config.dump_merges_kept,
-            merge_gate: Arc::new(Semaphore::new(config.dump_merge_concurrency)),
-            full_merge_gate: Arc::new(Semaphore::new(1)),
+            dumps: Arc::new(DumpCache::new(
+                dump_root,
+                dump_capacity,
+                LazyCacheConfig::from(config),
+            )),
+            merges: MergeScheduler::new(config),
         })
     }
 
-    /// A full merge must wait for its own turn first, leaving the other
-    /// slots available to merges that only write the upper levels.
-    async fn merge_permits(
-        &self,
-        kind: MergeKind,
-    ) -> (OwnedSemaphorePermit, Option<OwnedSemaphorePermit>) {
-        // Both gates are private and never closed.
-        let full = if kind == MergeKind::Full {
-            Some(
-                Arc::clone(&self.full_merge_gate)
-                    .acquire_owned()
-                    .await
-                    .unwrap(),
-            )
-        } else {
-            None
-        };
-        let slot = Arc::clone(&self.merge_gate).acquire_owned().await.unwrap();
-        (slot, full)
-    }
-
-    /// Keep the source leased while queued. Wait outside the blocking pool,
-    /// then let the worker hold both the input and permits until CRIU exits.
     pub(super) async fn merge(
         &self,
         criu: PathBuf,
         source: DumpLease,
         kind: MergeKind,
     ) -> Result<(DumpLease, Duration)> {
-        let queued = Instant::now();
-        let permits = self.merge_permits(kind).await;
-        let waited = queued.elapsed();
-        let merged = tokio::task::spawn_blocking(move || {
-            let _permits = permits;
-            source.cache.flatten(&criu, source.path(), kind)
-        })
-        .await
-        .context("dump chain merge task failed")??;
-        Ok((merged, waited))
+        self.merges.run(criu, source, kind).await
     }
 
-    /// The newest merge of a dump among the levels of a chain, by their
-    /// names (top first): the level's index, the merge's number (a later
-    /// merge has a larger one) and a lease on it.
     pub(super) fn merge_of(&self, names: &[Option<String>]) -> Option<(usize, u64, DumpLease)> {
-        let merges = self.merges.lock().unwrap();
-        names.iter().enumerate().find_map(|(index, name)| {
-            let name = name.as_deref()?;
-            merges
-                .done
-                .iter()
-                .rev()
-                .find(|(_, merged, _)| merged == name)
-                .map(|(number, _, lease)| (index, *number, lease.hold()))
-        })
+        self.merges.find(names)
     }
 
-    /// Claims the merge of the chain whose levels have these names (top
-    /// first): false if a merge of it, or of a chain below it, is running,
-    /// whose result the chain can build on once written.
     pub(super) fn begin_merge(&self, names: &[Option<String>]) -> bool {
-        let Some(Some(top)) = names.first() else {
-            return false;
-        };
-        let mut merges = self.merges.lock().unwrap();
-        if names
-            .iter()
-            .flatten()
-            .any(|name| merges.running.contains(name))
-        {
-            return false;
-        }
-        merges.running.push(top.clone());
-        true
+        self.merges.begin(names)
     }
 
-    /// Ends the merge [`Self::begin_merge`] claimed for the chain whose
-    /// levels have these names, keeping what it wrote. Merges of dumps in
-    /// that chain are dropped: the new one holds their pages, under a later
-    /// name. Past the retention limit, the oldest goes too.
     pub(super) fn end_merge(&self, names: &[Option<String>], merged: Option<DumpLease>) -> u64 {
-        let Some(Some(top)) = names.first() else {
-            return 0;
-        };
-        let (number, dropped) = {
-            let mut merges = self.merges.lock().unwrap();
-            merges.running.retain(|name| name != top);
-            let Some(lease) = merged else {
-                return 0;
-            };
-            let (kept, mut dropped): (Vec<_>, Vec<_>) = std::mem::take(&mut merges.done)
-                .into_iter()
-                .partition(|(_, name, _)| !names.iter().flatten().any(|level| level == name));
-            merges.done = kept;
-            merges.count += 1;
-            let number = merges.count;
-            merges.done.push((number, top.clone(), lease));
-            let excess = merges.done.len().saturating_sub(self.merges_kept);
-            dropped.extend(merges.done.drain(..excess));
-            (number, dropped)
-        };
-        // Released outside the lock: dropping a lease may evict its files.
-        drop(dropped);
-        number
+        self.merges.finish(names, merged)
     }
 }
 
@@ -196,20 +153,26 @@ pub(super) struct DumpCache {
     root: PathBuf,
     /// Bytes of idle dumps to keep; dumps in use are never removed.
     capacity: u64,
+    lazy_cfg: LazyCacheConfig,
     entries: Mutex<HashMap<String, Arc<Entry>>>,
     /// Levels fetched as they are read, once a launch needs one.
     lazy: Mutex<Option<Arc<super::lazy::LazyStore>>>,
 }
 
 struct Entry {
-    /// The unpacked directory and its size, once unpacked. A failed unpack
-    /// leaves it empty for the next launch to retry.
-    dump: OnceCell<(PathBuf, u64)>,
+    /// The unpacked directory, its size, and the lazily fetched levels its
+    /// files link to (published atomically together once unpacked). A failed
+    /// unpack leaves it empty for the next launch to retry.
+    dump: OnceCell<Unpacked>,
     usage: Mutex<Usage>,
-    /// Made by [`DumpCache::link`] for one sandbox: removed once idle.
+    /// Made by [`DumpCache::link`] / [`DumpCache::relink`] / merge: removed once idle.
     linked: bool,
-    /// The lazily fetched levels its files link to, served while it is.
-    pins: std::sync::OnceLock<Vec<Arc<super::lazy::LazyLevel>>>,
+}
+
+pub(super) struct Unpacked {
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub pins: Vec<Arc<super::lazy::LazyLevel>>,
 }
 
 struct Usage {
@@ -233,38 +196,38 @@ impl DumpLease {
         &self.path
     }
 
+    pub(super) fn cache(&self) -> &Arc<DumpCache> {
+        &self.cache
+    }
+
     pub(super) fn source(&self) -> DumpSource {
         self.source
     }
 
-    /// Bytes of the lazily fetched levels it links to fetched since it was
-    /// taken.
+    /// Bytes of the lazily fetched levels it links to fetched since it was taken.
     pub(super) fn lazy_fetched(&self) -> u64 {
         self.lazy_total().saturating_sub(self.lazy_base)
     }
 
-    /// Bytes of the lazily fetched levels it links to fetched for waiting
-    /// reads since it was taken.
+    /// Bytes of the lazily fetched levels it links to fetched for waiting reads since taken.
     pub(super) fn lazy_demand(&self) -> u64 {
         self.lazy_demand_total()
             .saturating_sub(self.lazy_demand_base)
     }
 
     fn lazy_total(&self) -> u64 {
-        self.entry
-            .pins
-            .get()
-            .map_or(0, |levels| levels.iter().map(|level| level.fetched()).sum())
+        self.entry.dump.get().map_or(0, |unpacked| {
+            unpacked.pins.iter().map(|level| level.fetched()).sum()
+        })
     }
 
     fn lazy_demand_total(&self) -> u64 {
-        self.entry
-            .pins
-            .get()
-            .map_or(0, |levels| levels.iter().map(|level| level.demand()).sum())
+        self.entry.dump.get().map_or(0, |unpacked| {
+            unpacked.pins.iter().map(|level| level.demand()).sum()
+        })
     }
 
-    /// Another lease on the same dump.
+    /// Clones another lease onto the same cached dump entry.
     pub(super) fn hold(&self) -> DumpLease {
         self.entry.usage.lock().unwrap().holders += 1;
         DumpLease {
@@ -277,16 +240,15 @@ impl DumpLease {
         }
     }
 
-    /// Whether some level of its chain is fetched as it is read: merging
-    /// such a chain would fetch all of it.
+    /// Whether some level of its chain is fetched on demand over FUSE: merging
+    /// such a chain in the background would force-fetch every page.
     pub(super) fn has_lazy_levels(&self) -> bool {
         self.entry
-            .pins
+            .dump
             .get()
-            .is_some_and(|levels| !levels.is_empty())
+            .is_some_and(|unpacked| !unpacked.pins.is_empty())
     }
 
-    /// Counts its lazily fetched bytes from now.
     fn counted_from_now(mut self) -> Self {
         self.lazy_base = self.lazy_total();
         self.lazy_demand_base = self.lazy_demand_total();
@@ -305,23 +267,90 @@ impl Drop for DumpLease {
     }
 }
 
-/// Removes the entry's hold if acquiring fails before a lease exists.
-struct Hold<'a>(&'a Entry);
+/// Decrements `entry.usage.holders` if acquiring fails before a [`DumpLease`] is built.
+struct HoldGuard(Option<Arc<Entry>>);
 
-impl Drop for Hold<'_> {
+impl HoldGuard {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for HoldGuard {
     fn drop(&mut self) {
-        self.0.usage.lock().unwrap().holders -= 1;
+        if let Some(entry) = self.0.take() {
+            entry.usage.lock().unwrap().holders -= 1;
+        }
+    }
+}
+
+/// Temporary directory `<root>/<prefix>.tmp-<uuid>` that deletes itself on drop
+/// unless [`Self::commit`] atomically renames it to its final destination.
+pub(super) struct StagingDir {
+    path: Option<PathBuf>,
+}
+
+impl StagingDir {
+    pub(super) fn new_in(root: &Path, prefix: &str) -> Result<Self> {
+        std::fs::create_dir_all(root).with_context(|| format!("create {}", root.display()))?;
+        let path = root.join(format!("{prefix}.tmp-{}", uuid::Uuid::now_v7().simple()));
+        std::fs::create_dir(&path).with_context(|| format!("create {}", path.display()))?;
+        Ok(Self { path: Some(path) })
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        self.path.as_deref().expect("staging dir is active")
+    }
+
+    pub(super) fn commit(mut self, target: &Path) -> Result<()> {
+        let staging = self.path.take().expect("staging dir is active");
+        if let Err(err) = remove_dir(target) {
+            let _ = remove_dir(&staging);
+            return Err(err);
+        }
+        if let Err(err) = std::fs::rename(&staging, target)
+            .with_context(|| format!("move {} to {}", staging.display(), target.display()))
+        {
+            if let Err(cleanup) = remove_dir(&staging) {
+                warn!(
+                    dump = %staging.display(),
+                    error = %format_args!("{cleanup:#}"),
+                    "failed to remove staging dump directory"
+                );
+            }
+            return Err(err);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for StagingDir {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            if let Err(cleanup) = remove_dir(&path) {
+                warn!(
+                    dump = %path.display(),
+                    error = %format_args!("{cleanup:#}"),
+                    "failed to remove staging dump directory"
+                );
+            }
+        }
     }
 }
 
 impl DumpCache {
-    pub(super) fn new(root: PathBuf, capacity: u64) -> Self {
+    pub(super) fn new(root: PathBuf, capacity: u64, lazy_cfg: LazyCacheConfig) -> Self {
         Self {
             root,
             capacity,
+            lazy_cfg,
             entries: Mutex::new(HashMap::new()),
             lazy: Mutex::new(None),
         }
+    }
+
+    pub(super) fn root(&self) -> &Path {
+        &self.root
     }
 
     /// The node's lazily fetched levels, set up on first use.
@@ -330,16 +359,15 @@ impl DumpCache {
         if let Some(store) = lazy.as_ref() {
             return Ok(Arc::clone(store));
         }
-        let workers = crate::cfg::ConfigManager::global_config()
-            .container
-            .dump_lazy_fetch_concurrency;
-        let store = Arc::new(super::lazy::LazyStore::new(&self.root, workers)?);
+        let store = Arc::new(super::lazy::LazyStore::new(
+            &self.root,
+            self.lazy_cfg.fetch_concurrency,
+        )?);
         *lazy = Some(Arc::clone(&store));
         Ok(store)
     }
 
-    /// The lazily fetched levels links in the dump at `dir` lead to; none
-    /// if this node fetches nothing lazily.
+    /// The lazily fetched levels that symlinks in `dir` point to; empty if none.
     fn linked_levels(&self, dir: &Path) -> Result<Vec<Arc<super::lazy::LazyLevel>>> {
         match self.lazy.lock().unwrap().clone() {
             Some(store) => store.linked_levels(dir),
@@ -347,8 +375,8 @@ impl DumpCache {
         }
     }
 
-    /// Makes the dump at `dir` stand without this node's lazily fetched
-    /// levels: links to their page images become the files, once fetched.
+    /// Makes the dump at `dir` stand without this node's FUSE mount: symlinks
+    /// to lazy page images are replaced with materialized regular files.
     pub(super) async fn materialize_lazy(&self, dir: &Path) -> Result<()> {
         let Some(store) = self.lazy.lock().unwrap().clone() else {
             return Ok(());
@@ -368,44 +396,46 @@ impl DumpCache {
         Ok(())
     }
 
-    /// The dump of snapshot `key`, unpacked from `archive` unless it is
-    /// already. Concurrent launches of one snapshot unpack it once.
+    /// The dump of snapshot `key`, unpacked from `archive` once across concurrent launches.
     pub(super) async fn acquire(self: &Arc<Self>, key: &str, archive: &Path) -> Result<DumpLease> {
         check_key(key)?;
-        self.lease(key, false, || self.unpack(key, archive, true))
-            .await
+        self.lease(key, false, || async {
+            let (path, bytes) = self.unpack(key, archive, true).await?;
+            Ok(Unpacked {
+                path,
+                bytes,
+                pins: Vec::new(),
+            })
+        })
+        .await
     }
 
-    /// The dump `key` if this node has it, unpacked or kept from its
-    /// capture.
+    /// Returns a lease on `key` if already present (unpacked or adopted).
     pub(super) fn existing(self: &Arc<Self>, key: &str) -> Option<DumpLease> {
         let entries = self.entries.lock().unwrap();
         let entry = entries.get(key)?;
-        let (path, _) = entry.dump.get()?;
+        let unpacked = entry.dump.get()?;
         entry.usage.lock().unwrap().holders += 1;
         Some(DumpLease {
             cache: Arc::clone(self),
             entry: Arc::clone(entry),
-            path: path.clone(),
+            path: unpacked.path.clone(),
             source: DumpSource::Hit,
             lazy_base: 0,
             lazy_demand_base: 0,
         })
     }
 
-    /// The dump whose chain is `layers`, the full dump first, each fetched
-    /// to its `path`. Each level is unpacked once on this node, as an entry
-    /// of its own that every chain with it shares; the lease is on a
-    /// self-contained dump of hard links to them, so launches of every
-    /// snapshot of one lineage share their files and page cache.
+    /// Assembles a chain-referenced snapshot dump from `layers` (`[root, ..., top]`).
     ///
-    /// With a `scope`, the chain and its levels are entries of that scope
-    /// only (see [`scoped`]).
+    /// Each level is unpacked (or registered with FUSE when lazy) once under
+    /// `[scope-]layer-<hex>`, and the assembled chain `[scope-]chain-<top_hex>`
+    /// links them together via hard links (`[top, ..., root]`).
     pub(super) async fn acquire_chain(
         self: &Arc<Self>,
         layers: &[crate::snapshot::DumpLayerRef],
         hot: &[crate::snapshot::HotRuns],
-        scope: Option<&str>,
+        scope: Option<&DumpScope>,
     ) -> Result<DumpLease> {
         let top = layers.last().context("a chain has at least one level")?;
         let key = scoped(scope, &format!("chain-{}", top.hex()));
@@ -413,121 +443,67 @@ impl DumpCache {
         if let Some(lease) = self.existing(&key) {
             return Ok(lease.counted_from_now());
         }
-        let mut levels = Vec::with_capacity(layers.len());
+        let mut level_leases = Vec::with_capacity(layers.len());
         let mut source = DumpSource::Hit;
         let mut pins = Vec::new();
-        let mut served = Vec::new();
+        let mut newly_served_levels = Vec::new();
         for layer in layers.iter().rev() {
-            let level = scoped(scope, &format!("layer-{}", layer.hex()));
-            check_key(&level)?;
-            let lease = if layer.source.is_some() {
-                let store = self.lazy()?;
-                let new = Mutex::new(None);
-                let lease = self
-                    .lease(&level, false, || async {
-                        let (dir, bytes, lazy) =
-                            self.fetch_lazy(&level, layer, &store, scope).await?;
-                        *new.lock().unwrap() = lazy;
-                        Ok((dir, bytes))
-                    })
-                    .await?;
-                if let Some(lazy) = new.into_inner().unwrap() {
-                    let _ = lease.entry.pins.set(vec![Arc::clone(&lazy)]);
-                    served.push((lazy, layer.digest.clone()));
+            let level_key = scoped(scope, &format!("layer-{}", layer.hex()));
+            check_key(&level_key)?;
+            let lease = match &layer.binding {
+                Some(DumpLayerBinding::LazyRange(_)) => {
+                    let store = self.lazy()?;
+                    let created_level = Mutex::new(None);
+                    let lease = self
+                        .lease(&level_key, false, || async {
+                            let (path, bytes, lazy) =
+                                self.fetch_lazy(&level_key, layer, &store, scope).await?;
+                            let pins = lazy.iter().cloned().collect();
+                            *created_level.lock().unwrap() = lazy;
+                            Ok(Unpacked { path, bytes, pins })
+                        })
+                        .await?;
+                    if let Some(lazy) = created_level.into_inner().unwrap() {
+                        newly_served_levels.push((lazy, layer.digest.clone()));
+                    }
+                    lease
                 }
-                lease
-            } else {
-                let archive = layer
-                    .path
-                    .as_deref()
-                    .with_context(|| format!("dump layer {} was not fetched", layer.digest))?;
-                self.lease(&level, false, || async {
-                    let unpacked = self.unpack(&level, archive, false).await?;
-                    record_layer(&unpacked.0, layer)?;
-                    Ok(unpacked)
-                })
-                .await?
+                Some(DumpLayerBinding::Archive(archive)) => {
+                    self.lease(&level_key, false, || async {
+                        let (path, bytes) = self.unpack(&level_key, archive, false).await?;
+                        record_layer(&path, layer)?;
+                        Ok(Unpacked {
+                            path,
+                            bytes,
+                            pins: Vec::new(),
+                        })
+                    })
+                    .await?
+                }
+                Some(DumpLayerBinding::UnpackedDir(_)) | None => {
+                    bail!("dump layer {} was not fetched", layer.digest);
+                }
             };
             if lease.source() == DumpSource::Miss {
                 source = DumpSource::Miss;
             }
-            pins.extend(lease.entry.pins.get().cloned().unwrap_or_default());
-            levels.push(lease);
-        }
-        if !served.is_empty() {
-            let config = &crate::cfg::ConfigManager::global_config().container;
-            let root_layer = &layers[0];
-            let mut matched_runs = 0;
-            let mut non_lazy_runs = 0;
-            let mut dropped_runs = 0;
-            for file_runs in hot {
-                let Some((layer, file)) = layers
-                    .iter()
-                    .find(|layer| layer.digest == file_runs.digest)
-                    .and_then(|layer| {
-                        layer
-                            .files
-                            .iter()
-                            .find(|file| file.name == file_runs.file)
-                            .map(|file| (layer, file))
-                    })
-                else {
-                    dropped_runs += file_runs.runs.len();
-                    continue;
-                };
-                for &(first, count) in &file_runs.runs {
-                    if count == 0 || first.saturating_add(count) > file.size / 4096 {
-                        dropped_runs += 1;
-                    } else if layer.digest == root_layer.digest && layer.source.is_some() {
-                        matched_runs += 1;
-                    } else {
-                        non_lazy_runs += 1;
-                    }
-                }
+            if let Some(unpacked) = lease.entry.dump.get() {
+                pins.extend(unpacked.pins.iter().cloned());
             }
-            info!(
-                dump = %top.digest,
-                hot_enabled = config.dump_lazy_hotset,
-                matched_runs,
-                non_lazy_runs,
-                dropped_runs,
-                "lazy dump hot runs classified"
-            );
-            let mapped_hot;
-            let hot = if !config.dump_lazy_hotset {
-                &[][..]
-            } else if config.dump_lazy_hotset_remap {
-                mapped_hot = hot
-                    .iter()
-                    .filter(|entry| entry.digest == root_layer.digest)
-                    .cloned()
-                    .collect::<Vec<_>>();
-                &mapped_hot
-            } else {
-                hot
-            };
-            let root = (layers.len() > 1).then(|| root_layer.hex());
-            self.lazy()?.prefetch(&served, hot, top.hex(), root);
+            level_leases.push(lease);
+        }
+        if !newly_served_levels.is_empty() {
+            self.schedule_lazy_prefetch(layers, top, hot, &newly_served_levels)?;
         }
         let mut lease = self
             .lease(&key, true, || async {
                 let started = Instant::now();
                 let dir = self.root.join(&key);
-                let staging = self
-                    .root
-                    .join(format!("{key}.tmp-{}", uuid::Uuid::now_v7().simple()));
-                remove_dir(&dir)?;
-                let paths: Vec<&Path> = levels.iter().map(DumpLease::path).collect();
-                let assembled = super::chain::assemble(&paths, &staging).and_then(|()| {
-                    std::fs::rename(&staging, &dir)
-                        .with_context(|| format!("move {} to {}", staging.display(), dir.display()))
-                });
-                if let Err(err) = assembled {
-                    if let Err(cleanup) = remove_dir(&staging) {
-                        warn!(dump = %staging.display(), error = %format_args!("{cleanup:#}"), "failed to remove a partly assembled dump");
-                    }
-                    return Err(err.context("assemble the dump chain"));
-                }
+                let staging = StagingDir::new_in(&self.root, &key)?;
+                let paths: Vec<&Path> = level_leases.iter().map(DumpLease::path).collect();
+                super::chain::assemble(&paths, staging.path())
+                    .and_then(|()| staging.commit(&dir))
+                    .context("assemble the dump chain")?;
                 info!(
                     dump = key,
                     levels = paths.len(),
@@ -535,60 +511,123 @@ impl DumpCache {
                     "dump chain assembled"
                 );
                 // Its bytes are its levels': it takes no room of its own.
-                Ok((dir, 0))
+                // Publish `pins` atomically with `dir` so concurrent readers
+                // keep the lazily fetched levels alive while the chain exists.
+                Ok(Unpacked {
+                    path: dir,
+                    bytes: 0,
+                    pins,
+                })
             })
             .await?;
-        // Its links lead to these levels: they are served while it exists.
-        let _ = lease.entry.pins.set(pins);
         lease.source = source;
         Ok(lease.counted_from_now())
     }
 
-    /// Makes the level `key` of `layer` with what a restore reads first:
-    /// its small images, fetched, and links to its page images, served as
-    /// they are read ([`super::lazy`]). Returns its directory, its size and
-    /// the level served, if it has page images.
+    fn schedule_lazy_prefetch(
+        &self,
+        layers: &[crate::snapshot::DumpLayerRef],
+        top: &crate::snapshot::DumpLayerRef,
+        hot: &[crate::snapshot::HotRuns],
+        newly_served_levels: &[(Arc<super::lazy::LazyLevel>, String)],
+    ) -> Result<()> {
+        let root_layer = &layers[0];
+        let mut matched_runs = 0;
+        let mut non_lazy_runs = 0;
+        let mut dropped_runs = 0;
+        for file_runs in hot {
+            let Some((layer, file)) = layers
+                .iter()
+                .find(|layer| layer.digest == file_runs.digest)
+                .and_then(|layer| {
+                    layer
+                        .files
+                        .iter()
+                        .find(|file| file.name == file_runs.file)
+                        .map(|file| (layer, file))
+                })
+            else {
+                dropped_runs += file_runs.runs.len();
+                continue;
+            };
+            for &(first, count) in &file_runs.runs {
+                if count == 0 || first.saturating_add(count) > file.size / 4096 {
+                    dropped_runs += 1;
+                } else if layer.digest == root_layer.digest && layer.lazy_source().is_some() {
+                    matched_runs += 1;
+                } else {
+                    non_lazy_runs += 1;
+                }
+            }
+        }
+        info!(
+            dump = %top.digest,
+            hot_enabled = self.lazy_cfg.hotset,
+            matched_runs,
+            non_lazy_runs,
+            dropped_runs,
+            "lazy dump hot runs classified"
+        );
+        let mapped_hot;
+        let hot_to_prefetch = if !self.lazy_cfg.hotset {
+            &[][..]
+        } else if self.lazy_cfg.hotset_remap {
+            mapped_hot = hot
+                .iter()
+                .filter(|entry| entry.digest == root_layer.digest)
+                .cloned()
+                .collect::<Vec<_>>();
+            &mapped_hot
+        } else {
+            hot
+        };
+        let root_digest = (layers.len() > 1).then_some(root_layer.digest.as_str());
+        self.lazy()?.prefetch(
+            newly_served_levels,
+            hot_to_prefetch,
+            &top.digest,
+            root_digest,
+        );
+        Ok(())
+    }
+
+    /// Fetches a lazy level's small CRIU metadata images via coalesced ranged
+    /// reads and symlinks its `pages-*.img` files into the FUSE mount.
     async fn fetch_lazy(
         &self,
         key: &str,
         layer: &crate::snapshot::DumpLayerRef,
         store: &super::lazy::LazyStore,
-        scope: Option<&str>,
+        scope: Option<&DumpScope>,
     ) -> Result<(PathBuf, u64, Option<Arc<super::lazy::LazyLevel>>)> {
         let started = Instant::now();
         let source = layer
-            .source
-            .clone()
+            .lazy_source()
+            .cloned()
             .context("a lazy level needs its source")?;
-        let served = scoped(scope, layer.hex());
-        let lazy = store.register(layer, &served)?;
+        let scoped_level_name = scoped(scope, layer.hex());
+        let lazy_level = store.register(layer, &scoped_level_name)?;
         let dir = self.root.join(key);
-        let staging = self
-            .root
-            .join(format!("{key}.tmp-{}", uuid::Uuid::now_v7().simple()));
-        remove_dir(&dir)?;
-        std::fs::create_dir_all(&staging)
-            .with_context(|| format!("create {}", staging.display()))?;
+        let staging = StagingDir::new_in(&self.root, key)?;
         let mut files = layer.files.clone();
         files.sort_by_key(|file| file.offset);
-        // Runs of small images, each one ranged read.
         let mut fetched = 0u64;
         let mut groups: Vec<Vec<&crate::snapshot::DumpLayerFile>> = Vec::new();
-        let mut open = false;
+        let mut group_open = false;
         for file in &files {
-            if lazy.is_some() && super::lazy::is_page_image(&file.name) {
-                // Relative: CRIU opens it from the images' directory, in the
-                // restored container's mount namespace.
-                let link = staging.join(&file.name);
-                let target = super::chain::relative(&dir, &store.file_path(&served, &file.name))?;
+            if lazy_level.is_some() && super::lazy::is_page_image(&file.name) {
+                // Relative symlink so CRIU resolves it inside the container's mount namespace.
+                let link = staging.path().join(&file.name);
+                let target =
+                    super::chain::relative(&dir, &store.file_path(&scoped_level_name, &file.name))?;
                 std::os::unix::fs::symlink(&target, &link)
                     .with_context(|| format!("link {}", link.display()))?;
-                open = false;
+                group_open = false;
                 continue;
             }
-            if !open {
+            if !group_open {
                 groups.push(Vec::new());
-                open = true;
+                group_open = true;
             }
             groups.last_mut().unwrap().push(file);
         }
@@ -609,31 +648,29 @@ impl DumpCache {
             fetched += len;
             for file in group {
                 let at = (file.offset - first.offset) as usize;
-                let path = staging.join(&file.name);
+                let path = staging.path().join(&file.name);
                 std::fs::write(&path, &bytes[at..at + file.size as usize])
                     .with_context(|| format!("write {}", path.display()))?;
             }
         }
-        std::fs::rename(&staging, &dir)
-            .with_context(|| format!("move {} to {}", staging.display(), dir.display()))?;
-        record_layer(&dir, layer)?;
+        record_layer(staging.path(), layer)?;
+        staging.commit(&dir)?;
         info!(
             level = key,
-            lazy = lazy.is_some(),
+            lazy = lazy_level.is_some(),
             fetched_bytes = fetched,
             layer_bytes = layer.bytes,
             elapsed_ms = started.elapsed().as_millis() as u64,
             "dump level images fetched"
         );
-        Ok((dir, layer.bytes, lazy))
+        Ok((dir, layer.bytes, lazy_level))
     }
 
-    /// A lease on entry `key`, made by `init` unless it exists. Concurrent
-    /// callers wait for one `init`.
+    /// Acquires a lease on entry `key`, initializing it via `init` once across concurrent callers.
     async fn lease<F, Fut>(self: &Arc<Self>, key: &str, linked: bool, init: F) -> Result<DumpLease>
     where
         F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<(PathBuf, u64)>>,
+        Fut: std::future::Future<Output = Result<Unpacked>>,
     {
         let entry = {
             let mut entries = self.entries.lock().unwrap();
@@ -645,31 +682,28 @@ impl DumpCache {
                         last_used: Instant::now(),
                     }),
                     linked,
-                    pins: std::sync::OnceLock::new(),
                 })
             }));
-            // Under the map's lock, so eviction never sees it idle.
+            // Increment under the map lock so eviction never observes it idle.
             entry.usage.lock().unwrap().holders += 1;
             entry
         };
-        let hold = Hold(&entry);
+        let mut hold = HoldGuard(Some(Arc::clone(&entry)));
         let mut source = if entry.dump.initialized() {
             DumpSource::Hit
         } else {
             DumpSource::Shared
         };
-        let made = entry
+        let path = entry
             .dump
             .get_or_try_init(|| {
                 source = DumpSource::Miss;
                 init()
             })
-            .await;
-        let path = match made {
-            Ok((path, _)) => path.clone(),
-            Err(err) => return Err(err),
-        };
-        std::mem::forget(hold);
+            .await?
+            .path
+            .clone();
+        hold.disarm();
         let lease = DumpLease {
             cache: Arc::clone(self),
             entry,
@@ -684,30 +718,25 @@ impl DumpCache {
         Ok(lease)
     }
 
-    /// Unpacks `archive` as entry `key`; `name` gives a dump without a
-    /// [`SHARE_ID`] one (a level of a chain keeps exactly its own files).
-    async fn unpack(&self, key: &str, archive: &Path, name: bool) -> Result<(PathBuf, u64)> {
+    /// Unpacks `archive` as entry `key`; `assign_share_id` gives a standalone
+    /// dump a [`SHARE_ID`] (whereas a chain level keeps only its own files).
+    async fn unpack(
+        &self,
+        key: &str,
+        archive: &Path,
+        assign_share_id: bool,
+    ) -> Result<(PathBuf, u64)> {
         let started = Instant::now();
         let size = std::fs::metadata(archive)
             .with_context(|| format!("read {}", archive.display()))?
             .len();
         let dir = self.root.join(key);
-        let staging = self
-            .root
-            .join(format!("{key}.tmp-{}", uuid::Uuid::now_v7().simple()));
-        // A dump left by an earlier entry whose removal failed.
-        remove_dir(&dir)?;
-        if let Err(err) = super::snapshot::unpack(archive.to_path_buf(), staging.clone()).await {
-            if let Err(cleanup) = remove_dir(&staging) {
-                warn!(dump = %staging.display(), error = %format_args!("{cleanup:#}"), "failed to remove a partly unpacked dump");
-            }
-            return Err(err);
+        let staging = StagingDir::new_in(&self.root, key)?;
+        super::snapshot::unpack(archive.to_path_buf(), staging.path().to_path_buf()).await?;
+        if assign_share_id {
+            ensure_share_id(staging.path())?;
         }
-        if name {
-            ensure_share_id(&staging)?;
-        }
-        std::fs::rename(&staging, &dir)
-            .with_context(|| format!("move {} to {}", staging.display(), dir.display()))?;
+        staging.commit(&dir)?;
         let bytes = super::snapshot::dir_bytes(&dir)?;
         info!(
             snapshot = key,
@@ -719,8 +748,8 @@ impl DumpCache {
         Ok((dir, bytes))
     }
 
-    /// Takes the unpacked dump `dir` (moved, on the same file system) as
-    /// the dump of `key`, unused until a launch acquires it.
+    /// Adopts an already-unpacked capture directory `dir` (moved on the same
+    /// filesystem) under `key`, idle until a launch acquires it.
     pub(super) fn adopt(&self, key: &str, dir: &Path) -> Result<()> {
         check_key(key)?;
         std::fs::create_dir_all(&self.root)
@@ -728,8 +757,6 @@ impl DumpCache {
         let target = self.root.join(key);
         remove_dir(&target)?;
         ensure_share_id(dir)?;
-        // Its links to lazily fetched pages: kept served, and re-aimed for
-        // the depth it moves to.
         let pins = self.linked_levels(dir)?;
         let root = std::fs::canonicalize(&self.root)
             .with_context(|| format!("resolve {}", self.root.display()))?;
@@ -738,13 +765,16 @@ impl DumpCache {
             .with_context(|| format!("move {} to {}", dir.display(), target.display()))?;
         let bytes = super::snapshot::dir_bytes(&target)?;
         let entry = Arc::new(Entry {
-            dump: OnceCell::new_with(Some((target, bytes))),
+            dump: OnceCell::new_with(Some(Unpacked {
+                path: target,
+                bytes,
+                pins,
+            })),
             usage: Mutex::new(Usage {
                 holders: 0,
                 last_used: Instant::now(),
             }),
             linked: false,
-            pins: std::sync::OnceLock::from(pins),
         });
         self.entries.lock().unwrap().insert(key.to_owned(), entry);
         info!(snapshot = key, bytes, "snapshot dump kept from its capture");
@@ -752,11 +782,8 @@ impl DumpCache {
         Ok(())
     }
 
-    /// A lease on a new entry whose files are hard links to the dump `dir`
-    /// (a pause's, a fork's), for one sandbox that maps its pages: the
-    /// sandbox's later dumps name it as their parent, so it stays while the
-    /// sandbox does, and goes when the sandbox does. Links take no space,
-    /// and launches that map the same files share their page cache.
+    /// Hard-links `dir` (a pause's or fork's dump) into a single-consumer
+    /// cache entry that vanishes when its lease drops.
     pub(super) fn link(self: &Arc<Self>, dir: &Path) -> Result<DumpLease> {
         let lease = self
             .linked_entry(|staging| {
@@ -768,11 +795,7 @@ impl DumpCache {
         Ok(lease)
     }
 
-    /// A lease on a new entry holding the upper `levels` of a dump chain
-    /// (top first) on the dump `base` instead of the levels they had below:
-    /// `base` is a merge of those levels ([`Self::flatten`]), so the chain
-    /// has the same pages with fewer levels. Hard links, like
-    /// [`Self::link`].
+    /// Hard-links upper `levels` (`[top, ..., mid]`) onto a merged `base` dump.
     pub(super) fn relink(self: &Arc<Self>, levels: &[&Path], base: &Path) -> Result<DumpLease> {
         let lease = self
             .linked_entry(|staging| super::chain::assemble_onto(levels, base, staging))
@@ -781,188 +804,70 @@ impl DumpCache {
         Ok(lease)
     }
 
-    /// A lease on a new linked entry whose files `build` links into the
-    /// directory it is given; nothing is left if it fails.
     fn linked_entry(
         self: &Arc<Self>,
         build: impl FnOnce(&Path) -> Result<()>,
     ) -> Result<DumpLease> {
         let key = format!("linked-{}", uuid::Uuid::now_v7().simple());
-        let staging = self.root.join(format!("{key}.tmp"));
         let target = self.root.join(&key);
-        let linked = std::fs::create_dir_all(&self.root)
-            .with_context(|| format!("create {}", self.root.display()))
-            .and_then(|()| build(&staging))
-            .and_then(|()| {
-                std::fs::rename(&staging, &target)
-                    .with_context(|| format!("move {} to {}", staging.display(), target.display()))
-            })
-            // Its links to lazily fetched pages, re-aimed from the staging
-            // directory beside it, stay served while it exists.
-            .and_then(|()| self.linked_levels(&target));
-        let pins = match linked {
+        let staging = StagingDir::new_in(&self.root, &key)?;
+        build(staging.path())?;
+        staging.commit(&target)?;
+        let pins = match self.linked_levels(&target) {
             Ok(pins) => pins,
             Err(err) => {
-                for dir in [&staging, &target] {
-                    if let Err(cleanup) = remove_dir(dir) {
-                        warn!(dump = %dir.display(), error = %format_args!("{cleanup:#}"), "failed to remove a partly linked dump");
-                    }
-                }
+                let _ = remove_dir(&target);
                 return Err(err);
             }
         };
-        // Its bytes are the linked dump's: it takes no room from others.
+        Ok(self.insert_linked(
+            key,
+            Unpacked {
+                path: target,
+                bytes: 0,
+                pins,
+            },
+        ))
+    }
+
+    pub(super) fn insert_linked(self: &Arc<Self>, key: String, unpacked: Unpacked) -> DumpLease {
+        let path = unpacked.path.clone();
         let entry = Arc::new(Entry {
-            dump: OnceCell::new_with(Some((target.clone(), 0))),
+            dump: OnceCell::new_with(Some(unpacked)),
             usage: Mutex::new(Usage {
                 holders: 1,
                 last_used: Instant::now(),
             }),
             linked: true,
-            pins: std::sync::OnceLock::from(pins),
         });
-        self.entries
-            .lock()
-            .unwrap()
-            .insert(key.clone(), Arc::clone(&entry));
-        Ok(DumpLease {
+        self.entries.lock().unwrap().insert(key, Arc::clone(&entry));
+        DumpLease {
             cache: Arc::clone(self),
             entry,
-            path: target,
+            path,
             source: DumpSource::Hit,
             lazy_base: 0,
             lazy_demand_base: 0,
-        })
-    }
-
-    /// A lease on a new entry holding the dump chain at `dir` merged into
-    /// one dump by `criu merge-images` (images/criu's patch 0005): the
-    /// newest copy of every page, the top level's other images, no parent.
-    /// It keeps `dir`'s name (`share-id`), so processes stamped against
-    /// `dir` trust their soft-dirty bits against it too, and a dump built on
-    /// it holds only what they wrote since. It is a new layer: the record of
-    /// the layer `dir` was packed into is not carried over. With
-    /// [`MergeKind::Upper`], only the levels above the chain's root are
-    /// merged, and the new level's parent is the root, hard linked: the
-    /// very files the sandbox maps, and their layer record. Called on a
-    /// blocking worker by [`NodeRestores::merge`].
-    fn flatten(self: &Arc<Self>, criu: &Path, dir: &Path, kind: MergeKind) -> Result<DumpLease> {
-        let key = format!("linked-{}", uuid::Uuid::now_v7().simple());
-        let staging = self.root.join(format!("{key}.tmp"));
-        let target = self.root.join(&key);
-        let log = self.root.join(format!("{key}.merge.log"));
-        let merged = (|| -> Result<u64> {
-            let source =
-                std::fs::canonicalize(dir).with_context(|| format!("resolve {}", dir.display()))?;
-            let root = match kind {
-                MergeKind::Upper => {
-                    let mut levels = super::chain::levels(&source);
-                    anyhow::ensure!(levels.len() > 1, "{} has no parent", source.display());
-                    levels.pop()
-                }
-                MergeKind::Full => None,
-            };
-            std::fs::create_dir_all(&self.root)
-                .with_context(|| format!("create {}", self.root.display()))?;
-            std::fs::create_dir(&staging)
-                .with_context(|| format!("create {}", staging.display()))?;
-            std::os::unix::fs::symlink(&source, staging.join(super::chain::PARENT_LINK))
-                .with_context(|| format!("link {} to {}", staging.display(), source.display()))?;
-            let mut command = std::process::Command::new(criu);
-            command.arg("merge-images").arg("-D").arg(&staging);
-            if root.is_some() {
-                command.arg("--keep-root");
-            }
-            let output = command
-                .arg("-o")
-                .arg(&log)
-                .output()
-                .with_context(|| format!("run {} merge-images", criu.display()))?;
-            if !output.status.success() {
-                bail!(
-                    "criu merge-images ({}): {}",
-                    output.status,
-                    super::runtime::criu_errors(&log)
-                );
-            }
-            if staging.join(super::chain::PARENT_LINK).exists() {
-                bail!("criu merge-images left the parent link");
-            }
-            match std::fs::remove_file(staging.join(crate::snapshot::dump_layer::LAYER_FILE)) {
-                Ok(()) => {}
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => return Err(err).context("drop the merged dump's layer record"),
-            }
-            ensure_share_id(&staging)?;
-            // What the merge wrote: the root's files are already counted.
-            let bytes = super::snapshot::dir_bytes(&staging)?;
-            if let Some(root) = &root {
-                super::chain::link_parent(&staging, root)?;
-            }
-            std::fs::rename(&staging, &target)
-                .with_context(|| format!("move {} to {}", staging.display(), target.display()))?;
-            Ok(bytes)
-        })();
-        if let Err(err) = std::fs::remove_file(&log) {
-            if err.kind() != std::io::ErrorKind::NotFound {
-                warn!(log = %log.display(), error = %err, "failed to remove a merge log");
-            }
         }
-        let bytes = match merged {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                if let Err(cleanup) = remove_dir(&staging) {
-                    warn!(dump = %staging.display(), error = %format_args!("{cleanup:#}"), "failed to remove a partly merged dump");
-                }
-                return Err(err.context(format!("merge the dump chain {}", dir.display())));
-            }
-        };
-        let entry = Arc::new(Entry {
-            dump: OnceCell::new_with(Some((target.clone(), bytes))),
-            usage: Mutex::new(Usage {
-                holders: 1,
-                last_used: Instant::now(),
-            }),
-            linked: true,
-            pins: std::sync::OnceLock::new(),
-        });
-        self.entries
-            .lock()
-            .unwrap()
-            .insert(key.clone(), Arc::clone(&entry));
-        info!(dump = %dir.display(), key, bytes, "dump chain merged into the cache");
-        self.evict();
-        Ok(DumpLease {
-            cache: Arc::clone(self),
-            entry,
-            path: target,
-            source: DumpSource::Hit,
-            lazy_base: 0,
-            lazy_demand_base: 0,
-        })
     }
 
-    /// Removes idle linked dumps, then idle dumps least recently used first
-    /// until the rest fit.
-    fn evict(&self) {
+    /// Removes idle linked dumps immediately, then evicts idle snapshot dumps
+    /// least-recently-used first until total idle+active bytes fit `capacity`.
+    pub(super) fn evict(&self) {
         let removed = {
             let mut entries = self.entries.lock().unwrap();
             let mut total = 0;
             let mut idle = Vec::new();
             for (key, entry) in entries.iter() {
-                let Some((_, size)) = entry.dump.get() else {
+                let Some(unpacked) = entry.dump.get() else {
                     continue;
                 };
-                total += size;
+                total += unpacked.bytes;
                 let usage = entry.usage.lock().unwrap();
                 if usage.holders == 0 {
-                    // Linked ones first: nothing acquires them again.
-                    let last_used = if entry.linked {
-                        None
-                    } else {
-                        Some(usage.last_used)
-                    };
-                    idle.push((last_used, key.clone(), *size, entry.linked));
+                    // Linked entries get `None` so they sort ahead of all `Some(Instant)`.
+                    let last_used = (!entry.linked).then_some(usage.last_used);
+                    idle.push((last_used, key.clone(), unpacked.bytes, entry.linked));
                 }
             }
             idle.sort();
@@ -973,17 +878,16 @@ impl DumpCache {
                 }
                 if let Some(entry) = entries.remove(&key) {
                     total -= size;
-                    if let Some((path, _)) = entry.dump.get() {
-                        // Out of the way under the lock: once it is released,
-                        // a launch may unpack this snapshot again at the
-                        // same path, which a late removal would delete.
+                    if let Some(unpacked) = entry.dump.get() {
+                        // Rename aside under the map lock so a concurrent launch
+                        // re-unpacking `key` at the same path cannot collide with deletion.
                         let doomed = self
                             .root
                             .join(format!(".evicted-{}", uuid::Uuid::now_v7().simple()));
-                        match std::fs::rename(path, &doomed) {
+                        match std::fs::rename(&unpacked.path, &doomed) {
                             Ok(()) => removed.push(doomed),
                             Err(err) => {
-                                warn!(dump = %path.display(), error = %err, "failed to move an evicted snapshot dump aside; it stays until the server restarts")
+                                warn!(dump = %unpacked.path.display(), error = %err, "failed to move an evicted snapshot dump aside; it stays until the server restarts")
                             }
                         }
                     }
@@ -1002,7 +906,7 @@ impl DumpCache {
     }
 
     #[cfg(test)]
-    fn cached(&self) -> Vec<String> {
+    pub(super) fn cached_for_test(&self) -> Vec<String> {
         let entries = self.entries.lock().unwrap();
         let mut keys: Vec<_> = entries
             .iter()
@@ -1012,11 +916,19 @@ impl DumpCache {
         keys.sort();
         keys
     }
+
+    #[cfg(test)]
+    pub(super) fn entry_sizes_for_test(&self) -> Vec<u64> {
+        self.entries
+            .lock()
+            .unwrap()
+            .values()
+            .filter_map(|entry| entry.dump.get().map(|unpacked| unpacked.bytes))
+            .collect()
+    }
 }
 
-/// Names the dump in `dir`, if CRIU has not: a restore stamps its
-/// processes against this name, and a later dump trusts their soft-dirty
-/// bits only against a parent of that name (images/criu/README.md).
+/// Ensures `dir/share-id` exists so CRIU can stamp soft-dirty tracking against it.
 pub(super) fn ensure_share_id(dir: &Path) -> Result<()> {
     let path = dir.join(SHARE_ID);
     if path.exists() {
@@ -1029,16 +941,13 @@ pub(super) fn ensure_share_id(dir: &Path) -> Result<()> {
 /// CRIU's name for a dump's content (`share-stamp`).
 pub(super) const SHARE_ID: &str = "share-id";
 
-/// The layer the level `dir` was packed into or unpacked from, if it says.
+/// Reads `layer.json` from `dir` if present.
 pub(super) fn recorded_layer(dir: &Path) -> Option<crate::snapshot::DumpLayerRef> {
     let bytes = std::fs::read(dir.join(crate::snapshot::dump_layer::LAYER_FILE)).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
-/// Records in the level `dir` the layer it was packed into or unpacked
-/// from, unless it has a record: a later capture whose chain has it then
-/// names the layer without packing it again. Written once, since the file
-/// may be a hard link shared with other chains.
+/// Atomically writes `layer.json` in `dir` once (safe across hard-linked chains).
 pub(super) fn record_layer(dir: &Path, layer: &crate::snapshot::DumpLayerRef) -> Result<()> {
     let path = dir.join(crate::snapshot::dump_layer::LAYER_FILE);
     if path.exists() {
@@ -1054,25 +963,16 @@ pub(super) fn record_layer(dir: &Path, layer: &crate::snapshot::DumpLayerRef) ->
     std::fs::rename(&staging, &path).with_context(|| format!("write {}", path.display()))
 }
 
-/// The scope of launches whose share-scope value is `value`: a short hash,
-/// so the value itself names nothing on disk.
-pub(super) fn scope_name(value: &str) -> String {
-    use sha2::Digest;
-    let digest = hex::encode(sha2::Sha256::digest(value.as_bytes()));
-    format!("t{}", &digest[..16])
-}
-
-/// `key` within `scope`: entries of different scopes are different
-/// directories, files and page cache.
-pub(super) fn scoped(scope: Option<&str>, key: &str) -> String {
+/// Prefixes `key` with the hashed tenant `scope` (`t<16-hex>-<key>`), or leaves
+/// `key` unscoped when `dump_share_label` is disabled.
+pub(super) fn scoped(scope: Option<&DumpScope>, key: &str) -> String {
     match scope {
-        Some(scope) => format!("{scope}-{key}"),
+        Some(scope) => format!("{}-{key}", scope.as_str()),
         None => key.to_owned(),
     }
 }
 
-/// The digest hex of a lazily served level, from its name under `lazy/`
-/// (`[scope-]hex`).
+/// Extracts the layer digest hex from a `lazy/` directory name (`[t<16hex>-]<hex>`).
 pub(super) fn lazy_digest_hex(name: &str) -> &str {
     name.rsplit('-').next().unwrap_or(name)
 }
@@ -1100,7 +1000,6 @@ fn remove_dir(path: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// An archive of a dump with one `size`-byte file.
     async fn archive(dir: &Path, name: &str, size: usize) -> Result<PathBuf> {
         let images = dir.join(format!("{name}-images"));
         std::fs::create_dir_all(&images)?;
@@ -1112,187 +1011,11 @@ mod tests {
     }
 
     fn cache(dir: &Path, capacity: u64) -> Arc<DumpCache> {
-        Arc::new(DumpCache::new(dir.join("cache"), capacity))
-    }
-
-    /// A stand-in for `criu merge-images -D DIR [--keep-root] -o LOG`: links
-    /// DIR/parent's files into DIR, writes a merged page image (saying
-    /// whether it kept the root), removes the link; with `fail`, writes a
-    /// CRIU error to the log and exits 1.
-    fn fake_criu(dir: &Path, fail: bool) -> Result<PathBuf> {
-        use std::os::unix::fs::PermissionsExt;
-        let path = dir.join(if fail { "criu-fail" } else { "criu" });
-        let body = if fail {
-            "eval log=\\${$#}; \
-             echo '(00.000001) Error (criu/cr-merge.c:1): merge-images: boom' > \"$log\"; exit 1"
-        } else {
-            "for f in \"$3\"/parent/*; do [ -f \"$f\" ] && ln \"$f\" \"$3\"/; done; \
-             k=; [ \"$4\" = --keep-root ] && k=' keep-root'; \
-             rm \"$3\"/pages-*.img; echo \"merged$k\" > \"$3\"/pages-1.img; rm \"$3\"/parent"
-        };
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n"))?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
-        Ok(path)
-    }
-
-    #[test]
-    fn flatten_keeps_the_name_and_drops_the_layer_record() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let cache = cache(temp.path(), u64::MAX);
-        let top = temp.path().join("top");
-        std::fs::create_dir_all(&top)?;
-        std::fs::write(top.join("pages-1.img"), "top")?;
-        std::fs::write(top.join("pstree.img"), "tree")?;
-        std::fs::write(top.join(SHARE_ID), "abc\n")?;
-        std::fs::write(top.join(crate::snapshot::dump_layer::LAYER_FILE), "{}")?;
-
-        let lease = cache.flatten(&fake_criu(temp.path(), false)?, &top, MergeKind::Full)?;
-        let merged = lease.path();
-        assert_eq!(
-            std::fs::read_to_string(merged.join("pages-1.img"))?,
-            "merged\n"
-        );
-        assert_eq!(std::fs::read_to_string(merged.join("pstree.img"))?, "tree");
-        assert_eq!(std::fs::read_to_string(merged.join(SHARE_ID))?, "abc\n");
-        assert!(!merged
-            .join(crate::snapshot::dump_layer::LAYER_FILE)
-            .exists());
-        assert!(!merged.join(super::super::chain::PARENT_LINK).exists());
-        // The source is untouched.
-        assert_eq!(std::fs::read_to_string(top.join("pages-1.img"))?, "top");
-        assert!(top.join(crate::snapshot::dump_layer::LAYER_FILE).exists());
-        // The merged entry goes with its lease.
-        let path = merged.to_path_buf();
-        drop(lease);
-        assert!(!path.exists());
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn upper_merges_share_slots_but_full_merges_serialize() -> Result<()> {
-        use MergeKind::{Full, Upper};
-        let temp = tempfile::tempdir()?;
-        let config = ContainerConfig {
-            dump_merge_concurrency: 2,
-            ..Default::default()
-        };
-        let node = NodeRestores::new(&config, temp.path().join("cache"));
-        let full = node.merge_permits(Full).await;
-        let second_full = node.merge_permits(Full);
-        tokio::pin!(second_full);
-        assert!(futures::poll!(&mut second_full).is_pending());
-        // A queued full merge must leave the other slot free.
-        let upper = node.merge_permits(Upper);
-        tokio::pin!(upper);
-        let std::task::Poll::Ready(first_upper) = futures::poll!(&mut upper) else {
-            panic!("a queued full merge took the remaining slot");
-        };
-        let second_upper = node.merge_permits(Upper);
-        tokio::pin!(second_upper);
-        assert!(futures::poll!(&mut second_upper).is_pending());
-        assert_eq!(node.gate.available_permits(), config.restore_concurrency);
-        drop(full);
-        let std::task::Poll::Ready(second_upper) = futures::poll!(&mut second_upper) else {
-            panic!("two upper merges should be able to run together");
-        };
-        assert!(futures::poll!(&mut second_full).is_pending());
-        drop(first_upper);
-        assert!(futures::poll!(&mut second_full).is_ready());
-        drop(second_upper);
-        assert_eq!(node.merge_gate.available_permits(), 2);
-        Ok(())
-    }
-
-    #[test]
-    fn merges_are_scheduled_and_reused_within_a_share_scope() -> Result<()> {
-        use super::super::chain::{levels, merge_keys};
-        let temp = tempfile::tempdir()?;
-        let node = NodeRestores::new(&ContainerConfig::default(), temp.path().join("cache"));
-        let dump = temp.path().join("dump");
-        std::fs::create_dir(&dump)?;
-        std::fs::write(dump.join(SHARE_ID), "shared-id")?;
-        let levels = levels(&dump);
-        let a = merge_keys(&levels, Some(&scope_name("a")));
-        let b = merge_keys(&levels, Some(&scope_name("b")));
-        assert!(node.begin_merge(&a));
-        assert!(!node.begin_merge(&a));
-        assert!(node.begin_merge(&b));
-        node.end_merge(&a, Some(node.dumps.link(&dump)?));
-        assert!(node.merge_of(&a).is_some());
-        assert!(node.merge_of(&b).is_none());
-        node.end_merge(&b, None);
-        assert_eq!(merge_keys(&levels, None), [Some("shared-id".to_owned())]);
-        Ok(())
-    }
-
-    #[test]
-    fn dropping_an_old_merge_keeps_an_adopted_dump_alive() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let config = ContainerConfig {
-            dump_merges_kept: 1,
-            ..Default::default()
-        };
-        let node = NodeRestores::new(&config, temp.path().join("cache"));
-        let publish = |name: &str| -> Result<_> {
-            let dir = temp.path().join(name);
-            std::fs::create_dir(&dir)?;
-            std::fs::write(dir.join(SHARE_ID), name)?;
-            let names = [Some(name.to_owned())];
-            assert!(node.begin_merge(&names));
-            node.end_merge(&names, Some(node.dumps.link(&dir)?));
-            Ok(names)
-        };
-        let first = publish("first")?;
-        let (_, _, adopted) = node.merge_of(&first).unwrap();
-        let path = adopted.path().to_owned();
-        let second = publish("second")?;
-        assert!(node.merge_of(&first).is_none());
-        assert!(node.merge_of(&second).is_some());
-        assert!(path.join(SHARE_ID).exists());
-        drop(adopted);
-        assert!(!path.exists());
-        Ok(())
-    }
-
-    #[test]
-    fn merges_are_found_by_name_and_replaced_by_later_ones() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let restores = NodeRestores::new(&ContainerConfig::default(), temp.path().join("cache"));
-        let merge = |name: &str| -> Result<DumpLease> {
-            let dir = temp.path().join(name);
-            std::fs::create_dir_all(&dir)?;
-            std::fs::write(dir.join(SHARE_ID), format!("{name}\n"))?;
-            restores.dumps.link(&dir)
-        };
-        let names = |list: &[&str]| -> Vec<Option<String>> {
-            list.iter().map(|name| Some(name.to_string())).collect()
-        };
-        let first = names(&["c", "b", "a"]);
-        assert!(restores.begin_merge(&first));
-        // Not twice, nor above a chain being merged.
-        assert!(!restores.begin_merge(&first));
-        assert!(!restores.begin_merge(&names(&["d", "c"])));
-        assert_eq!(restores.end_merge(&first, Some(merge("c")?)), 1);
-        let (index, number, found) = restores.merge_of(&names(&["e", "c", "b"])).unwrap();
-        assert_eq!((index, number), (1, 1));
-        assert!(found.path().join(SHARE_ID).exists());
-        drop(found);
-        assert!(restores.merge_of(&names(&["e", "b"])).is_none());
-
-        // A merge of a chain holding c replaces c's.
-        let second = names(&["f", "e", "c"]);
-        assert!(restores.begin_merge(&second));
-        assert_eq!(restores.end_merge(&second, Some(merge("f")?)), 2);
-        assert!(restores.merge_of(&names(&["c"])).is_none());
-        let found = restores.merge_of(&names(&["g", "f"]));
-        assert_eq!(found.map(|(at, number, _)| (at, number)), Some((1, 2)));
-
-        // A failed merge frees the chain for another.
-        let third = names(&["h", "g"]);
-        assert!(restores.begin_merge(&third));
-        assert_eq!(restores.end_merge(&third, None), 0);
-        assert!(restores.begin_merge(&third));
-        Ok(())
+        Arc::new(DumpCache::new(
+            dir.join("cache"),
+            capacity,
+            LazyCacheConfig::default(),
+        ))
     }
 
     #[test]
@@ -1320,95 +1043,12 @@ mod tests {
         drop(lease);
         assert!(!path.exists());
 
-        // A base that is not there leaves nothing behind.
         let gone = temp.path().join("gone");
         assert!(cache.relink(&[top.as_path()], &gone).is_err());
         let left: Vec<_> = std::fs::read_dir(temp.path().join("cache"))?
             .map(|entry| entry.map(|entry| entry.file_name()))
             .collect::<std::io::Result<_>>()?;
         assert!(left.is_empty(), "{left:?}");
-        Ok(())
-    }
-
-    #[test]
-    fn an_upper_flatten_keeps_the_root_as_its_parent() -> Result<()> {
-        use std::os::unix::fs::MetadataExt;
-        let temp = tempfile::tempdir()?;
-        let cache = cache(temp.path(), u64::MAX);
-        // top -> mid -> root, linked as a materialized chain is.
-        let top = temp.path().join("top");
-        let mid = top.join(".parent");
-        let root = mid.join(".parent");
-        std::fs::create_dir_all(&root)?;
-        std::os::unix::fs::symlink(".parent", top.join("parent"))?;
-        std::os::unix::fs::symlink(".parent", mid.join("parent"))?;
-        std::fs::write(top.join("pages-1.img"), "top")?;
-        std::fs::write(top.join("pstree.img"), "tree")?;
-        std::fs::write(top.join(SHARE_ID), "abc\n")?;
-        std::fs::write(mid.join("pages-1.img"), "mid")?;
-        std::fs::write(root.join("pages-1.img"), "root")?;
-        std::fs::write(root.join(crate::snapshot::dump_layer::LAYER_FILE), "{}")?;
-
-        let lease = cache.flatten(&fake_criu(temp.path(), false)?, &top, MergeKind::Upper)?;
-        let merged = lease.path();
-        assert_eq!(
-            std::fs::read_to_string(merged.join("pages-1.img"))?,
-            "merged keep-root\n"
-        );
-        assert_eq!(std::fs::read_to_string(merged.join(SHARE_ID))?, "abc\n");
-        let levels = super::super::chain::levels(merged);
-        assert_eq!(levels.len(), 2);
-        // The root's very files, and its layer record.
-        assert_eq!(
-            std::fs::metadata(levels[1].join("pages-1.img"))?.ino(),
-            std::fs::metadata(root.join("pages-1.img"))?.ino()
-        );
-        assert!(levels[1]
-            .join(crate::snapshot::dump_layer::LAYER_FILE)
-            .exists());
-        assert!(!merged
-            .join(crate::snapshot::dump_layer::LAYER_FILE)
-            .exists());
-        // Only what the merge wrote counts against the cache.
-        let bytes: Vec<u64> = cache
-            .entries
-            .lock()
-            .unwrap()
-            .values()
-            .filter_map(|entry| entry.dump.get().map(|(_, bytes)| *bytes))
-            .collect();
-        let written = "merged keep-root\n".len() + "tree".len() + "abc\n".len();
-        assert_eq!(bytes, vec![written as u64]);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_failed_flatten_leaves_nothing_and_says_why() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let node = NodeRestores::new(&ContainerConfig::default(), temp.path().join("cache"));
-        let top = temp.path().join("top");
-        std::fs::create_dir_all(&top)?;
-        std::fs::write(top.join("pages-1.img"), "top")?;
-        let source = node.dumps.link(&top)?;
-        let path = source.path().to_owned();
-        let busy = node.merge_permits(MergeKind::Upper).await;
-        let merge = node.merge(fake_criu(temp.path(), true)?, source, MergeKind::Full);
-        tokio::pin!(merge);
-        assert!(futures::poll!(&mut merge).is_pending());
-        assert!(path.join("pages-1.img").exists());
-        assert_eq!(node.full_merge_gate.available_permits(), 0);
-        drop(busy);
-        let Err(err) = merge.await else {
-            panic!("the merge succeeded");
-        };
-        assert!(format!("{err:#}").contains("boom"), "{err:#}");
-        assert_eq!(node.merge_gate.available_permits(), 1);
-        assert_eq!(node.full_merge_gate.available_permits(), 1);
-        let left: Vec<_> = std::fs::read_dir(temp.path().join("cache"))?
-            .map(|entry| entry.map(|entry| entry.file_name()))
-            .collect::<std::io::Result<_>>()?;
-        assert!(left.is_empty(), "{left:?}");
-        assert!(node.dumps.cached().is_empty());
         Ok(())
     }
 
@@ -1433,7 +1073,6 @@ mod tests {
         drop(leases);
         let again = cache.acquire("snap_a", &archive).await?;
         assert_eq!(again.source(), DumpSource::Hit);
-        // Nothing but the dump itself is left in the cache directory.
         let names: Vec<_> = std::fs::read_dir(temp.path().join("cache"))?
             .map(|entry| entry.unwrap().file_name())
             .collect();
@@ -1447,7 +1086,7 @@ mod tests {
         let cache = cache(temp.path(), u64::MAX);
         let missing = temp.path().join("b.tar");
         assert!(cache.acquire("snap_b", &missing).await.is_err());
-        assert!(cache.cached().is_empty());
+        assert!(cache.cached_for_test().is_empty());
         let archive = archive(temp.path(), "b", 4096).await?;
         let lease = cache.acquire("snap_b", &archive).await?;
         assert_eq!(lease.source(), DumpSource::Miss);
@@ -1461,15 +1100,13 @@ mod tests {
         let b = archive(temp.path(), "b", 1 << 20).await?;
         let c = archive(temp.path(), "c", 1 << 20).await?;
         let size = std::fs::metadata(&a)?.len();
-        // Room for two.
         let cache = cache(temp.path(), 2 * size + 1);
         let lease_a = cache.acquire("a", &a).await?;
         let path_a = lease_a.path().to_path_buf();
         drop(cache.acquire("b", &b).await?);
         drop(lease_a);
-        // b was used before a; c pushes it out.
         let lease_c = cache.acquire("c", &c).await?;
-        assert_eq!(cache.cached(), ["a", "c"]);
+        assert_eq!(cache.cached_for_test(), ["a", "c"]);
         assert!(path_a.exists());
         assert!(!temp.path().join("cache/b").exists());
         drop(lease_c);
@@ -1484,13 +1121,12 @@ mod tests {
         let cache = cache(temp.path(), 0);
         let lease_a = cache.acquire("a", &a).await?;
         let lease_b = cache.acquire("b", &b).await?;
-        assert_eq!(cache.cached(), ["a", "b"]);
+        assert_eq!(cache.cached_for_test(), ["a", "b"]);
         assert!(lease_a.path().exists() && lease_b.path().exists());
-        // Released, each goes.
         drop(lease_a);
-        assert_eq!(cache.cached(), ["b"]);
+        assert_eq!(cache.cached_for_test(), ["b"]);
         drop(lease_b);
-        assert!(cache.cached().is_empty());
+        assert!(cache.cached_for_test().is_empty());
         Ok(())
     }
 
@@ -1498,12 +1134,9 @@ mod tests {
     async fn a_kept_dump_still_reaches_the_pages_its_links_lead_out_to() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = std::fs::canonicalize(temp.path())?;
-        // As lazily fetched pages are served beside the cache's entries.
         let served = root.join("cache/lazy/abc");
         std::fs::create_dir_all(&served)?;
         std::fs::write(served.join("pages-1.img"), b"pages")?;
-        // A capture deeper than the cache's entries, its parent's pages
-        // linked relatively, as `chain::materialize_parent` leaves them.
         let captured = root.join("sandboxes/x/captures/c/criu");
         let parent = captured.join(".parent");
         std::fs::create_dir_all(&parent)?;
@@ -1529,7 +1162,6 @@ mod tests {
         std::fs::create_dir_all(&captured)?;
         std::fs::write(captured.join("pages-1.img"), vec![1u8; 1 << 20])?;
         let other = archive(temp.path(), "other", 1 << 20).await?;
-        // Room for one, with its share-id.
         let cache = cache(temp.path(), (1 << 20) + 4096);
         cache.adopt("kept", &captured)?;
         assert!(!captured.exists());
@@ -1540,9 +1172,8 @@ mod tests {
             1 << 20
         );
         drop(lease);
-        // Room for one: another snapshot's dump pushes the idle one out.
         drop(cache.acquire("other", &other).await?);
-        assert_eq!(cache.cached(), ["other"]);
+        assert_eq!(cache.cached_for_test(), ["other"]);
         assert!(!temp.path().join("cache/kept").exists());
         Ok(())
     }
@@ -1553,8 +1184,7 @@ mod tests {
         let a = archive(temp.path(), "a", 1 << 20).await?;
         let cache = cache(temp.path(), 0);
         drop(cache.acquire("a", &a).await?);
-        assert!(cache.cached().is_empty());
-        // Unpacked again where the evicted one was; nothing else is left.
+        assert!(cache.cached_for_test().is_empty());
         let lease = cache.acquire("a", &a).await?;
         assert_eq!(lease.source(), DumpSource::Miss);
         assert!(lease.path().join("pages-1.img").exists());
@@ -1573,7 +1203,6 @@ mod tests {
         std::fs::create_dir_all(&paused)?;
         std::fs::write(paused.join("pages-1.img"), vec![1u8; 1 << 20])?;
         let kept = archive(temp.path(), "kept", 1 << 20).await?;
-        // Room for one dump: the linked one takes none of it.
         let cache = cache(temp.path(), 2 << 20);
         drop(cache.acquire("kept", &kept).await?);
         let lease = cache.link(&paused)?;
@@ -1581,10 +1210,10 @@ mod tests {
             std::fs::metadata(lease.path().join("pages-1.img"))?.nlink(),
             2
         );
-        assert_eq!(cache.cached().len(), 2);
+        assert_eq!(cache.cached_for_test().len(), 2);
         let path = lease.path().to_path_buf();
         drop(lease);
-        assert_eq!(cache.cached(), ["kept"]);
+        assert_eq!(cache.cached_for_test(), ["kept"]);
         assert!(!path.exists());
         assert!(paused.join("pages-1.img").exists());
         Ok(())
@@ -1619,7 +1248,7 @@ mod tests {
         Ok(())
     }
 
-    /// Packs `levels` (name, page byte) as a chain, the full dump first.
+    /// Packs `levels` (name, page byte) as a chain, the full dump first (`[root, ..., top]`).
     async fn chain(
         dir: &Path,
         levels: &[(&str, u8)],
@@ -1636,7 +1265,7 @@ mod tests {
                 digest: packed.digest,
                 bytes: packed.bytes,
                 compressed: false,
-                path: Some(archive),
+                binding: Some(DumpLayerBinding::Archive(archive)),
                 ..crate::snapshot::DumpLayerRef::default()
             });
         }
@@ -1658,22 +1287,25 @@ mod tests {
                 recorded_layer(level).map(|l| l.digest),
                 Some(layer.digest.clone())
             );
-            // Its own files only: no share-id is made up for a level.
             assert!(!level.join(SHARE_ID).exists());
         }
-        // A shorter chain of the same lineage unpacks nothing again, and
-        // its levels are the same files.
         let short = cache.acquire_chain(&layers[..2], &[], None).await?;
         assert_eq!(short.source(), DumpSource::Hit);
         use std::os::unix::fs::MetadataExt;
         let a = std::fs::metadata(levels[1].join("pages-1.img"))?.ino();
         let b = std::fs::metadata(short.path().join("pages-1.img"))?.ino();
         assert_eq!(a, b);
-        // A chain dump outlives the eviction of its levels.
         drop(short);
-        let small = Arc::new(DumpCache::new(temp.path().join("other"), 0));
+        let small = Arc::new(DumpCache::new(
+            temp.path().join("other"),
+            0,
+            LazyCacheConfig::default(),
+        ));
         let held = small.acquire_chain(&layers, &[], None).await?;
-        assert!(small.cached().iter().all(|key| key.starts_with("chain-")));
+        assert!(small
+            .cached_for_test()
+            .iter()
+            .all(|key| key.starts_with("chain-")));
         assert_eq!(
             std::fs::read(super::super::chain::levels(held.path())[2].join("pages-1.img"))?,
             vec![1u8; 4096]
@@ -1686,9 +1318,12 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let cache = cache(temp.path(), u64::MAX);
         let layers = chain(temp.path(), &[("root", 1), ("top", 2)]).await?;
-        let (a, b) = (scope_name("tenant-a"), scope_name("tenant-b"));
+        let (a, b) = (
+            DumpScope::from_share_label("tenant-a"),
+            DumpScope::from_share_label("tenant-b"),
+        );
         assert_ne!(a, b);
-        assert_eq!(a, scope_name("tenant-a"));
+        assert_eq!(a, DumpScope::from_share_label("tenant-a"));
         let first = cache.acquire_chain(&layers, &[], Some(&a)).await?;
         let other = cache.acquire_chain(&layers, &[], Some(&b)).await?;
         assert_eq!(other.source(), DumpSource::Miss);
@@ -1697,7 +1332,6 @@ mod tests {
             std::fs::metadata(lease.path().join("pages-1.img")).map(|m| m.ino())
         };
         assert_ne!(ino(&first)?, ino(&other)?);
-        // The same scope shares, and no scope keys as before.
         let again = cache.acquire_chain(&layers, &[], Some(&a)).await?;
         assert_eq!(again.source(), DumpSource::Hit);
         assert_eq!(ino(&first)?, ino(&again)?);
@@ -1718,6 +1352,56 @@ mod tests {
         cache.adopt("dump_a", &dump)?;
         let lease = cache.existing("dump_a").expect("adopted");
         assert_eq!(lease.path(), temp.path().join("cache/dump_a"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn concurrent_leases_publish_lazy_pins_atomically() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cache = Arc::new(DumpCache::new(
+            temp.path().join("cache"),
+            0,
+            LazyCacheConfig::default(),
+        ));
+        let pin = super::super::lazy::tests::unmounted_test_level(temp.path())?;
+        let weak = Arc::downgrade(&pin);
+
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let c1 = Arc::clone(&cache);
+        let b1 = Arc::clone(&barrier);
+        let t1 = tokio::spawn(async move {
+            let dir = c1.root.join("chain_shared");
+            c1.lease("chain_shared", true, || async move {
+                b1.wait().await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                std::fs::create_dir_all(&dir)?;
+                Ok(Unpacked {
+                    path: dir,
+                    bytes: 0,
+                    pins: vec![pin],
+                })
+            })
+            .await
+        });
+
+        let c2 = Arc::clone(&cache);
+        let b2 = Arc::clone(&barrier);
+        let t2 = tokio::spawn(async move {
+            b2.wait().await;
+            c2.lease("chain_shared", true, || async {
+                unreachable!("waiter must share the first initializer")
+            })
+            .await
+        });
+
+        let first = t1.await.unwrap()?;
+        let second = t2.await.unwrap()?;
+        assert!(first.has_lazy_levels());
+        assert!(second.has_lazy_levels());
+        drop(first);
+        assert!(weak.upgrade().is_some());
+        drop(second);
+        assert!(weak.upgrade().is_none());
         Ok(())
     }
 }

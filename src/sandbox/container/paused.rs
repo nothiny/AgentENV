@@ -18,6 +18,7 @@ use serde_json::Value;
 
 use super::super::backend::PausedSandboxState;
 use super::super::SandboxNetworkPolicy;
+use super::dumps::DumpScope;
 use crate::snapshot::CommandContext;
 use crate::types::{
     CustomExtensionParams, ExtraDrive, RuntimeArtifactSet, SandboxBackendKind, SandboxResources,
@@ -61,6 +62,10 @@ pub(super) struct ContainerPausedState {
     /// does too. Absent from containers paused before it existed.
     #[serde(default)]
     pub user_namespace: bool,
+    /// Hashed tenant dump-cache scope (`t<16-hex>`), so snapshots and background
+    /// chain merges taken after resuming stay isolated to the same tenant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dump_scope: Option<DumpScope>,
 }
 
 impl ContainerPausedState {
@@ -168,6 +173,7 @@ mod tests {
             envd_port: 49983,
             auth_mount: true,
             user_namespace: false,
+            dump_scope: None,
         }
     }
 
@@ -232,6 +238,23 @@ mod tests {
         let mut encoded = state(temp.path()).encode()?;
         encoded["version"] = Value::from(STATE_VERSION + 1);
         assert!(ContainerPausedState::decode(encoded).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn preserves_dump_scope_and_defaults_legacy_records_to_none() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        write_artifacts(temp.path());
+        let mut scoped = state(temp.path());
+        scoped.dump_scope = Some(DumpScope::from_share_label("tenant-a"));
+        let encoded = scoped.encode()?;
+        assert!(encoded.get("dumpScope").is_some());
+        let decoded = ContainerPausedState::decode(encoded.clone())?;
+        assert_eq!(decoded.dump_scope, scoped.dump_scope);
+
+        let mut legacy = encoded;
+        legacy.as_object_mut().unwrap().remove("dumpScope");
+        assert_eq!(ContainerPausedState::decode(legacy)?.dump_scope, None);
         Ok(())
     }
 }

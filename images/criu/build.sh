@@ -31,7 +31,7 @@ docker run --rm -e OWNER="$(id -u)" -e GROUP="$(id -g)" \
     set -e
     apt-get update -qq
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-        build-essential pkg-config python3 python3-protobuf protobuf-compiler \
+        build-essential git pkg-config python3 python3-protobuf protobuf-compiler \
         protobuf-c-compiler libprotobuf-dev libprotobuf-c-dev libcap-dev \
         libnl-3-dev libnet1-dev libbsd-dev libnftables-dev libgnutls28-dev \
         uuid-dev >/dev/null

@@ -30,7 +30,7 @@ use crate::repository::{
     managed_layer_config, BlobKey, BlobLocation, LayerRole, Repository, RepositoryError,
     RepositoryResult, SnapshotFile,
 };
-use crate::snapshot::{DumpLayerRef, SandboxSnapshotManifest};
+use crate::snapshot::{DumpLayerBinding, DumpLayerRef, SandboxSnapshotManifest};
 
 const LAYER_EXISTS_CONCURRENCY: usize = 16;
 
@@ -314,16 +314,18 @@ impl RepositoryRuntimeResolver {
                 } else {
                     p2p::DumpLayerPeer::lookup(self.p2p_transport.as_ref(), layer).await
                 };
-                layer.source = Some(DumpLayerSource(Arc::new(RepositoryRange {
-                    repository: Arc::clone(&self.repository),
-                    key,
-                    peer,
-                    peer_failed: AtomicBool::new(false),
-                })));
+                layer.binding = Some(DumpLayerBinding::LazyRange(DumpLayerSource(Arc::new(
+                    RepositoryRange {
+                        repository: Arc::clone(&self.repository),
+                        key,
+                        peer,
+                        peer_failed: AtomicBool::new(false),
+                    },
+                ))));
                 continue;
             }
             if let Some(path) = local_path {
-                layer.path = Some(path);
+                layer.binding = Some(DumpLayerBinding::Archive(path));
                 continue;
             }
             let cache_key = format!("dump-layers/{}", layer.hex());
@@ -334,7 +336,7 @@ impl RepositoryRuntimeResolver {
                 .map_err(|error| RepositoryError::ArtifactNotFound {
                     artifact: format!("dump layer {} of snapshot '{id}': {error}", layer.digest),
                 })?;
-            layer.path = Some(handle.path().to_path_buf());
+            layer.binding = Some(DumpLayerBinding::Archive(handle.path().to_path_buf()));
             handles.push(handle);
         }
         Ok(())
@@ -796,8 +798,8 @@ mod tests {
             .await
             .unwrap();
         let resolved_lazy = &lazy_manifest.container.as_ref().unwrap().dump_layers[0];
-        assert!(resolved_lazy.path.is_none());
-        let reader = resolved_lazy.source.as_ref().expect("lazy source");
+        assert!(resolved_lazy.archive_path().is_none());
+        let reader = resolved_lazy.lazy_source().expect("lazy source");
         assert_eq!(reader.0.read(128, 64).await.unwrap(), vec![7u8; 64]);
         assert_eq!(mock.lookup_count.load(Ordering::Relaxed), 0);
 
@@ -812,8 +814,8 @@ mod tests {
             .await
             .unwrap();
         let resolved_eager = &eager_manifest.container.as_ref().unwrap().dump_layers[0];
-        assert_eq!(resolved_eager.path.as_deref(), Some(blob_path.as_path()));
-        assert!(resolved_eager.source.is_none());
+        assert_eq!(resolved_eager.archive_path(), Some(blob_path.as_path()));
+        assert!(resolved_eager.lazy_source().is_none());
     }
 
     fn digest(index: usize) -> String {

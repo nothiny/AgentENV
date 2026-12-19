@@ -17,6 +17,10 @@ BASE=/src/scripts/tests/container-backend-c0/c0.toml
 SERVER=/target/debug/server
 GOBIN=/target/go-bin
 IMAGE=${C6_IMAGE:-docker.io/library/ubuntu:22.04}
+CRIU=${C6_CRIU:-}
+if [ -z "$CRIU" ] && [ -x /state/criu-shared/criu ]; then
+    CRIU=/state/criu-shared/criu
+fi
 NODE_PORT=18000
 STUB_PORT=18010
 GATEWAY_PORT=18080
@@ -43,7 +47,7 @@ wait_for() { # url label
 mkdir -p "$LOGDIR" "$GOBIN" /run/yzd-aenv-ct
 rm -f -- "$LOGDIR"/*.log
 for bin in scheduler:./scheduler/cmd gateway:./gateway/cmd stubnode:./scheduler/e2e/stubnode; do
-    (cd /src/services && go build -o "$GOBIN/${bin%%:*}" "${bin#*:}") || { echo "go build ${bin%%:*} failed"; exit 1; }
+    (cd /src/services && go build -buildvcs=false -o "$GOBIN/${bin%%:*}" "${bin#*:}") || { echo "go build ${bin%%:*} failed"; exit 1; }
 done
 
 cat > /tmp/c6-services.json <<EOF
@@ -80,6 +84,7 @@ sed -e 's/^enabled_backends = .*/enabled_backends = ["container"]/' \
 # Turn on the scheduler report (the first `enabled` after its section).
 awk '/^\[observability.scheduler_report\]/{s=1} s&&/^enabled = /{sub(/false/,"true");s=0} {print}' \
     /tmp/c6.toml > /tmp/c6.toml.new && mv /tmp/c6.toml.new /tmp/c6.toml
+[ -n "$CRIU" ] && printf '\n[container]\ncriu_path = "%s"\n' "$CRIU" >> /tmp/c6.toml
 grep -q '^scheduler_endpoint' /tmp/c6.toml || { echo "c6.toml: scheduler_endpoint not set"; exit 1; }
 AENV_CONFIG_PATH=/tmp/c6.toml API_ADDR=127.0.0.1:$NODE_PORT "$SERVER" > "$LOGDIR/node-ct.log" 2>&1 &
 PIDS+=($!)

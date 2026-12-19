@@ -176,9 +176,19 @@ check "A and B answer exec (envd over the slot)" test "$(in_box "$B" 'echo up')"
 # --- 5. io limits -----------------------------------------------------------------
 check "A's cgroup caps writes to its rootfs" \
     grep -q "wbps=$IO_WRITE_BPS" "$CGROUPS/aenv-$A/io.max"
+io_wbytes() {
+    awk '{for (i = 2; i <= NF; i++) if ($i ~ /^wbytes=/) {sub(/^wbytes=/, "", $i); s += $i}} END {print s + 0}' \
+        "$CGROUPS/aenv-$A/io.stat" 2>/dev/null
+}
+WBYTES_BEFORE=$(io_wbytes)
 START=$(date +%s%N)
-in_box "$A" 'dd if=/dev/zero of=/root/io-test bs=1M count=60 oflag=direct 2>&1; rm -f /root/io-test' >/dev/null
+DD_OUT=$(in_box "$A" 'dd if=/dev/zero of=/root/io-test bs=1M count=60 oflag=direct && rm -f /root/io-test')
+DD_RC=$?
 IO_MS=$((($(date +%s%N) - START) / 1000000))
+WBYTES_DELTA=$(( $(io_wbytes) - WBYTES_BEFORE ))
+[ "$DD_RC" = 0 ] || echo "      dd failed (rc=$DD_RC): $DD_OUT"
+check "direct write of 60 MiB succeeds and charges io.stat (${WBYTES_DELTA} bytes)" \
+    test "$DD_RC" = 0 -a "$WBYTES_DELTA" -ge $((60 * 1024 * 1024))
 check "writing 60 MiB direct takes at least 2.5 s at 20 MiB/s (${IO_MS} ms)" test "$IO_MS" -ge 2500
 
 # --- 6. dump sharing by tenant --------------------------------------------------------

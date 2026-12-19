@@ -418,7 +418,11 @@ fn criu_config(
 fn criu_options(spec: &BundleSpec<'_>) -> Option<String> {
     let mut options = String::from(CRIU_VERBOSITY);
     if spec.restore {
-        options.push_str(&criu_config(spec.cgroups_path, spec.share_pages, spec.userns));
+        options.push_str(&criu_config(
+            spec.cgroups_path,
+            spec.share_pages,
+            spec.userns,
+        ));
     }
     if spec.network_lock_skip {
         options.push_str(NETWORK_LOCK_SKIP);

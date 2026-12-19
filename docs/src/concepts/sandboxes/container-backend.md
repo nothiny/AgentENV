@@ -21,7 +21,10 @@ no backend use Firecracker.
 
 A container node that cannot checkpoint (no CRIU, or `runsc`) deletes
 container sandboxes on timeout instead of pausing them, and refuses fork,
-snapshot and template builds with `400`.
+snapshot and template builds with `400`. On Linux 6.16 and newer kernels,
+CRIU 4.3 or later is required to dump containers with open sockets (set
+`container.criu_path` to a binary built by `images/criu/build.sh` when the
+packaged CRIU is older).
 
 ## Snapshots do not cross backends
 

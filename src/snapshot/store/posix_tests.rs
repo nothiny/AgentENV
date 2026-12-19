@@ -420,7 +420,7 @@ async fn dump_level(
         digest: packed.digest,
         bytes: packed.bytes,
         compressed: true,
-        path: Some(archive),
+        binding: Some(crate::snapshot::DumpLayerBinding::Archive(archive)),
         ..crate::snapshot::DumpLayerRef::default()
     };
     (layer, images)
@@ -475,10 +475,9 @@ async fn publish_serves_both_captured_and_repacked_dump_levels_after_commit() {
     let (_, _, manifest) = write_mock_built_artifacts(&dir.join("local")).unwrap();
     let (mut root, images) = dump_level(dir, "root", 1).await;
     let (top, _) = dump_level(dir, "top", 2).await;
-    let root_bytes = fs::read(root.path.as_ref().unwrap()).unwrap();
-    root.path = None;
-    root.dir = Some(images);
-    let top_bytes = fs::read(top.path.as_ref().unwrap()).unwrap();
+    let root_bytes = fs::read(root.archive_path().unwrap()).unwrap();
+    root.binding = Some(crate::snapshot::DumpLayerBinding::UnpackedDir(images));
+    let top_bytes = fs::read(top.archive_path().unwrap()).unwrap();
     let manifest = with_dump_layers(manifest, vec![root.clone(), top.clone()]);
     manager
         .publish(metadata(&SnapshotId::generate()), manifest, None)
@@ -513,8 +512,9 @@ async fn a_dump_chain_stores_only_the_levels_the_repository_lacks() {
     // keeps the stored one; its new level is stored.
     let (next, _) = dump_level(tempdir.path(), "next", 3).await;
     let recorded = crate::snapshot::DumpLayerRef {
-        path: None,
-        dir: Some(root_dir.clone()),
+        binding: Some(crate::snapshot::DumpLayerBinding::UnpackedDir(
+            root_dir.clone(),
+        )),
         ..root.clone()
     };
     let second = with_dump_layers(manifest.clone(), vec![recorded.clone(), next.clone()]);
@@ -534,8 +534,7 @@ async fn a_dump_chain_stores_only_the_levels_the_repository_lacks() {
 
     // One that is neither stored nor here is refused.
     let lost = crate::snapshot::DumpLayerRef {
-        path: None,
-        dir: None,
+        binding: None,
         ..top
     };
     let fresh = test_repository(&tempdir.path().join("fresh"));

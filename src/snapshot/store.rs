@@ -240,11 +240,11 @@ impl<'a, R: Repository + ?Sized> LayerStore<'a, R> {
                 shared += 1;
                 continue;
             }
-            let path = match (&layer.path, &layer.dir) {
-                (Some(path), _) => path.clone(),
+            let path = match &layer.binding {
+                Some(crate::snapshot::DumpLayerBinding::Archive(path)) => path.clone(),
                 // A level an earlier capture packed, whose snapshot was never
                 // stored: pack it again.
-                (None, Some(dir)) => {
+                Some(crate::snapshot::DumpLayerBinding::UnpackedDir(dir)) => {
                     let staged = self.repository.staging_file()?;
                     let packed =
                         pack_level(dir.clone(), staged.path().to_path_buf(), layer.compressed)
@@ -271,7 +271,7 @@ impl<'a, R: Repository + ?Sized> LayerStore<'a, R> {
                         .insert(layer.digest.clone(), staged.into_temp_path());
                     path
                 }
-                (None, None) => {
+                Some(crate::snapshot::DumpLayerBinding::LazyRange(_)) | None => {
                     return Err(RepositoryError::InvalidRequest {
                         reason: format!(
                             "dump layer {} is neither stored nor on this node",

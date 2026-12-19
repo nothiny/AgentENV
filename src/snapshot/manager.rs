@@ -175,7 +175,7 @@ impl SnapshotManager {
             for layer in &container.dump_layers {
                 // Reuse packed bytes only. A shared ancestor already in the
                 // repository need not be downloaded or packed just to seed P2P.
-                let path = layer.path.as_deref().or_else(|| {
+                let path = layer.archive_path().or_else(|| {
                     publication
                         .repacked_dumps
                         .get(&layer.digest)

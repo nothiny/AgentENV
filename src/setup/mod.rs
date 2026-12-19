@@ -160,7 +160,7 @@ pub async fn ensure_environment(
 /// The container backend runs rootful OCI containers, which need root and the
 /// full capability set, and drives them with the runtime CLI, `nsenter` and
 /// `ip`.
-fn check_container_runtime(config: &AppConfig) -> Result<()> {
+pub fn check_container_runtime(config: &AppConfig) -> Result<()> {
     if !nix::unistd::Uid::effective().is_root() {
         anyhow::bail!(
             "the container backend requires the server to run as root, as the Docker deployment does; \

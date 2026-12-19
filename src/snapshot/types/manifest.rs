@@ -127,9 +127,23 @@ pub struct DumpLayerFile {
     pub size: u64,
 }
 
+/// Runtime location of a [`DumpLayerRef`]'s bytes on the current node during
+/// capture, publication, or launch resolution (never serialized).
+#[derive(Clone, Debug)]
+pub enum DumpLayerBinding {
+    /// A packed `.tar` or `.tar.zst` archive on local disk (newly packed by a
+    /// capture, located in a local repository, or fetched into the cache).
+    Archive(PathBuf),
+    /// An unpacked CRIU level directory whose `layer.json` matched an earlier
+    /// capture; repacked by the store only if the repository lacks the digest.
+    UnpackedDir(PathBuf),
+    /// A ranged reader left in the repository/peer for FUSE lazy fetching.
+    LazyRange(crate::snapshot::dump_layer::DumpLayerSource),
+}
+
 /// One level of a dump chain: the CRIU images of one dump, without its
 /// parent, as a tar (zstd-compressed with the node's `dump_compression`).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DumpLayerRef {
     /// `sha256:<hex>` of the archive.
@@ -143,25 +157,43 @@ pub struct DumpLayerRef {
     /// one without the rest. Empty for a compressed one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<DumpLayerFile>,
-    /// Where a launch reads the layer's ranges from, when its resolver
-    /// leaves it in the repository to be fetched as it is read. Not stored.
+    /// Where this node reads or uploads the layer's bytes during capture,
+    /// publication, or restore. Not stored in manifests or `layer.json`.
     #[serde(skip)]
-    pub source: Option<crate::snapshot::dump_layer::DumpLayerSource>,
-    /// The archive on this node: where a capture packed it, or where a
-    /// launch's resolver fetched it. Not stored.
-    #[serde(skip)]
-    pub path: Option<PathBuf>,
-    /// For a level a capture found already packed: its images on this
-    /// node, which the store packs again (to the same digest) only if the
-    /// repository lacks the layer. Not stored.
-    #[serde(skip)]
-    pub dir: Option<PathBuf>,
+    pub binding: Option<DumpLayerBinding>,
 }
+
+impl PartialEq for DumpLayerRef {
+    fn eq(&self, other: &Self) -> bool {
+        self.digest == other.digest
+            && self.bytes == other.bytes
+            && self.compressed == other.compressed
+            && self.files == other.files
+    }
+}
+
+impl Eq for DumpLayerRef {}
 
 impl DumpLayerRef {
     /// The digest's hex part, which names the level on a node.
     pub fn hex(&self) -> &str {
         self.digest.strip_prefix("sha256:").unwrap_or(&self.digest)
+    }
+
+    /// Local packed archive path when bound to [`DumpLayerBinding::Archive`].
+    pub fn archive_path(&self) -> Option<&Path> {
+        match &self.binding {
+            Some(DumpLayerBinding::Archive(path)) => Some(path.as_path()),
+            _ => None,
+        }
+    }
+
+    /// Ranged reader when bound to [`DumpLayerBinding::LazyRange`].
+    pub fn lazy_source(&self) -> Option<&crate::snapshot::dump_layer::DumpLayerSource> {
+        match &self.binding {
+            Some(DumpLayerBinding::LazyRange(source)) => Some(source),
+            _ => None,
+        }
     }
 }
 

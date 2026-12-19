@@ -45,7 +45,7 @@ pub trait LayerRangeReader: Send + Sync {
 }
 
 /// A launch's way to a layer left in the repository (see
-/// [`crate::snapshot::DumpLayerRef::source`]).
+/// [`crate::snapshot::DumpLayerBinding::LazyRange`]).
 #[derive(Clone)]
 pub struct DumpLayerSource(pub Arc<dyn LayerRangeReader>);
 
@@ -54,15 +54,6 @@ impl std::fmt::Debug for DumpLayerSource {
         f.write_str("DumpLayerSource")
     }
 }
-
-/// Sources are not part of what a layer is.
-impl PartialEq for DumpLayerSource {
-    fn eq(&self, _other: &Self) -> bool {
-        true
-    }
-}
-
-impl Eq for DumpLayerSource {}
 
 /// Packs the level in `dir` into `archive`: a tar of its regular files in
 /// name order, zstd-compressed if `compressed`.

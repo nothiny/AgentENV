@@ -16,8 +16,7 @@ use crate::types::{SandboxBackendKind, SandboxId};
 /// The orchestrator holds a single factory; the registry is that factory and
 /// forwards each call by backend: fresh builds by
 /// [`FreshSandboxBuildSpec::backend`], snapshot launches by the manifest's
-/// `backend`, and paused sandboxes to Firecracker, the only backend that
-/// pauses.
+/// `backend`, and paused sandboxes by the paused state's `backend`.
 #[derive(Default)]
 pub struct BackendRegistry {
     firecracker: Option<Box<dyn SandboxBackendFactory>>,

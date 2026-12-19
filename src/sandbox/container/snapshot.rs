@@ -29,7 +29,9 @@ use anyhow::{bail, Context, Result};
 
 use crate::cfg::DumpCompression;
 use crate::snapshot::dump_layer::pack_level;
-use crate::snapshot::{ContainerSnapshotMount, ContainerSnapshotSection, DumpLayerRef};
+use crate::snapshot::{
+    ContainerSnapshotMount, ContainerSnapshotSection, DumpLayerBinding, DumpLayerRef,
+};
 use crate::types::ExtraDrive;
 
 /// The file in a tools image that names its release.
@@ -106,7 +108,7 @@ pub(super) async fn dump_layers(
                 let linked = capture.join(format!("level-{index}"));
                 super::chain::link_level(level, &linked)?;
                 DumpLayerRef {
-                    dir: Some(linked),
+                    binding: Some(DumpLayerBinding::UnpackedDir(linked)),
                     ..recorded
                 }
             }
@@ -120,8 +122,7 @@ pub(super) async fn dump_layers(
                     bytes: packed.bytes,
                     compressed,
                     files: packed.files,
-                    path: Some(archive),
-                    ..DumpLayerRef::default()
+                    binding: Some(DumpLayerBinding::Archive(archive)),
                 };
                 super::dumps::record_layer(level, &layer)?;
                 layer

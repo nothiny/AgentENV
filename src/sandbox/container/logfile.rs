@@ -115,6 +115,15 @@ mod tests {
                 .await
                 .unwrap();
         }
+        // Tokio may still be completing the last write on its blocking pool.
+        log.lock()
+            .await
+            .file
+            .as_mut()
+            .unwrap()
+            .flush()
+            .await
+            .unwrap();
         let current = std::fs::read_to_string(&path).unwrap();
         let previous = std::fs::read_to_string(rotated(&path)).unwrap();
         assert!(current.len() <= 100 && previous.len() <= 100);

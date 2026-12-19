@@ -29,10 +29,10 @@ use async_trait::async_trait;
 use futures::{FutureExt, StreamExt};
 use tracing::{info, warn};
 
-use super::dumps::NodeRestores;
+use super::caps::ContainerNodeContext;
+use super::dumps::DumpScope;
 use super::layers::LayerRefs;
-use super::runtime::OciRuntime;
-use super::{ContainerPaths, ContainerSandbox, Restore};
+use super::{ContainerSandbox, RestoreSpec, RestoreTools, SandboxProfile, StartMode};
 use crate::sandbox::backend::{
     SandboxBackend, SandboxForkCapture, SandboxForkResult, SandboxForkSpec, UnstoppedForkChild,
 };
@@ -98,17 +98,14 @@ pub(super) struct ContainerForkCapture {
     /// Whether the source ran in a user namespace, as its children do.
     pub user_namespace: bool,
     /// The source's dump share scope, which its children's snapshots keep.
-    pub dump_scope: Option<String>,
+    pub dump_scope: Option<DumpScope>,
     pub drives: Vec<CapturedDrive>,
     pub build_spec: FreshSandboxBuildSpec,
     pub snapshot_id: String,
     pub env_vars: Option<std::collections::HashMap<String, String>>,
     pub network: Option<SandboxNetworkPolicy>,
     pub custom_extension_params: Option<CustomExtensionParams>,
-    pub runtime: OciRuntime,
-    pub paths: ContainerPaths,
-    /// The node's restore bound, which every child takes a turn of.
-    pub restores: Arc<NodeRestores>,
+    pub node: Arc<ContainerNodeContext>,
 }
 
 impl Drop for ContainerForkCapture {
@@ -172,29 +169,32 @@ impl ContainerForkCapture {
             ..Default::default()
         };
         let layers = self.layers.lock().unwrap().inherit();
-        let mut child = ContainerSandbox::new(
+        let profile = SandboxProfile {
             build_spec,
             launch,
-            self.runtime.clone(),
-            &self.paths,
-            Arc::clone(&self.restores),
-            layers,
-        );
-        child.restore = Some(Restore {
+            auth_mount: self.auth_mount,
+            user_namespace: self.user_namespace,
+            dump_scope: self.dump_scope.clone(),
+        };
+        let mode = StartMode::Restore(Box::new(RestoreSpec {
             criu_dir: self.criu_dir.clone(),
-            tools: super::RestoreTools::Config(self.tools_image_config.clone()),
+            tools: RestoreTools::Config(self.tools_image_config.clone()),
             rootfs_virtual_size: self.rootfs_virtual_size,
             envd_port: self.envd_port,
-            dump: None,
-        });
-        child.auth_mount = self.auth_mount;
-        child.user_namespace = self.user_namespace;
-        child.dump_scope = self.dump_scope.clone();
-        child.new_identity = true;
+            snapshot_dump: None,
+            new_identity: true,
+            snapshot_hold: None,
+        }));
         // Children map the capture's pages, sharing them, and their own
         // dumps build on it (see `chain`).
-        child.shared_pages = crate::types::container_shared_pages();
-        Ok(child)
+        let shared_pages = self.node.caps.shared_pages;
+        Ok(ContainerSandbox::from_profile(
+            Arc::clone(&self.node),
+            profile,
+            mode,
+            shared_pages,
+            layers,
+        ))
     }
 
     async fn start_child(&self, spec: &SandboxForkSpec) -> SandboxForkResult {
@@ -228,7 +228,7 @@ impl ContainerForkCapture {
 #[async_trait]
 impl SandboxForkCapture for ContainerForkCapture {
     async fn spawn(&self, spec: &[SandboxForkSpec]) -> Vec<SandboxForkResult> {
-        start_children(spec.len(), self.restores.concurrency, |index| {
+        start_children(spec.len(), self.node.restores.concurrency, |index| {
             self.start_child(&spec[index])
         })
         .await

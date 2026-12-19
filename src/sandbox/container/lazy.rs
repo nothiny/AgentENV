@@ -26,7 +26,7 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -78,12 +78,14 @@ struct Shared {
     queued: Condvar,
     runtime: tokio::runtime::Handle,
     delay: Duration,
+    live_workers: AtomicUsize,
 }
 
 #[derive(Default)]
 struct Queue {
     jobs: BinaryHeap<Job>,
     seq: u64,
+    closed: bool,
 }
 
 /// A background fetch of `[from, to)` of a level's archive; the lowest
@@ -173,6 +175,7 @@ impl LazyStore {
                 queued: Condvar::new(),
                 runtime,
                 delay,
+                live_workers: AtomicUsize::new(0),
             }),
             mount,
             session: Mutex::new(None),
@@ -207,17 +210,22 @@ impl LazyStore {
                 format!("mount the lazy dump levels at {}", self.mount.display())
             })?,
         );
+        self.start_workers();
+        info!(mount = %self.mount.display(), workers = self.workers, "lazy dump levels mounted");
+        Ok(())
+    }
+
+    fn start_workers(&self) {
         self.started.call_once(|| {
             for index in 0..self.workers {
                 let shared = Arc::clone(&self.shared);
+                shared.live_workers.fetch_add(1, Ordering::AcqRel);
                 std::thread::Builder::new()
                     .name(format!("dump-fetch-{index}"))
                     .spawn(move || fetch_jobs(&shared))
                     .expect("spawn a dump fetcher");
             }
         });
-        info!(mount = %self.mount.display(), workers = self.workers, "lazy dump levels mounted");
-        Ok(())
     }
 
     /// Where the page image `name` of level `hex` is served.
@@ -235,8 +243,8 @@ impl LazyStore {
         name: &str,
     ) -> Result<Option<Arc<LazyLevel>>> {
         let source = layer
-            .source
-            .clone()
+            .lazy_source()
+            .cloned()
             .context("a lazy dump level needs its source")?;
         let files: Vec<_> = layer
             .files
@@ -316,8 +324,8 @@ impl LazyStore {
         &self,
         levels: &[(Arc<LazyLevel>, String)],
         hot: &[HotRuns],
-        top: &str,
-        root: Option<&str>,
+        top_digest: &str,
+        root_digest: Option<&str>,
     ) {
         let mut queue = self.shared.queue.lock().unwrap();
         let push = |queue: &mut Queue, job: Job| {
@@ -351,8 +359,8 @@ impl LazyStore {
             }
         }
         for (level, digest) in levels {
-            let priority = if root.is_some_and(|r| !digest.ends_with(r)) {
-                if digest.ends_with(top) {
+            let priority = if root_digest.is_some_and(|root| digest != root) {
+                if digest == top_digest {
                     0
                 } else {
                     1
@@ -510,6 +518,12 @@ fn linked_hexes(
 
 impl Drop for LazyStore {
     fn drop(&mut self) {
+        {
+            let mut queue = self.shared.queue.lock().unwrap();
+            queue.closed = true;
+            queue.jobs.clear();
+        }
+        self.shared.queued.notify_all();
         // The session unmounts as it goes.
         self.session.lock().unwrap().take();
     }
@@ -655,12 +669,22 @@ impl Drop for LazyLevel {
     }
 }
 
-/// A background fetcher: takes jobs, the most urgent first.
+/// A background fetcher: takes jobs, the most urgent first, until the store drops.
 fn fetch_jobs(shared: &Shared) {
+    struct WorkerGuard<'a>(&'a AtomicUsize);
+    impl Drop for WorkerGuard<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+    let _guard = WorkerGuard(&shared.live_workers);
     loop {
         let job = {
             let mut queue = shared.queue.lock().unwrap();
             loop {
+                if queue.closed {
+                    return;
+                }
                 if let Some(job) = queue.jobs.pop() {
                     break job;
                 }
@@ -893,8 +917,9 @@ impl fuser::Filesystem for Fs {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+    use crate::snapshot::DumpLayerBinding;
 
     struct Bytes(Vec<u8>, AtomicU64);
 
@@ -919,7 +944,7 @@ mod tests {
                     size: *size,
                 })
                 .collect(),
-            source: Some(DumpLayerSource(source.clone())),
+            binding: Some(DumpLayerBinding::LazyRange(DumpLayerSource(source.clone()))),
             ..DumpLayerRef::default()
         };
         (layer, source)
@@ -927,6 +952,12 @@ mod tests {
 
     /// A level of 3 MiB of page images after 1 KiB of other files, served
     /// without a mount.
+    pub(in super::super) fn unmounted_test_level(root: &Path) -> Result<Arc<LazyLevel>> {
+        let store = LazyStore::new(root, 1)?;
+        let (layer, _) = layer(vec![0u8; 8192], &[("pages-1.img", 0, 8192)]);
+        Ok(served(&store, &layer))
+    }
+
     fn served(store: &LazyStore, layer: &DumpLayerRef) -> Arc<LazyLevel> {
         let mut tree = store.shared.tree.lock().unwrap();
         let files: Vec<_> = layer
@@ -954,7 +985,7 @@ mod tests {
         tree.next_ino += 1 + files.len() as u64;
         let level = Arc::new(LazyLevel {
             hex: hex.into(),
-            source: layer.source.clone().unwrap(),
+            source: layer.lazy_source().cloned().unwrap(),
             data,
             data_path,
             files,
@@ -1031,11 +1062,13 @@ mod tests {
             vec![17; 3 * CHUNK as usize],
             &[("pages-1.img", 0, 3 * CHUNK)],
         );
-        layer.source = Some(DumpLayerSource(Arc::new(FailFirstRange {
-            bytes,
-            offset: 0,
-            failed: AtomicBool::new(false),
-        })));
+        layer.binding = Some(DumpLayerBinding::LazyRange(DumpLayerSource(Arc::new(
+            FailFirstRange {
+                bytes,
+                offset: 0,
+                failed: AtomicBool::new(false),
+            },
+        ))));
         let level = served(&store, &layer);
         tokio::task::spawn_blocking(move || -> Result<()> {
             // Keep the middle chunk cached so a full fetch claims two
@@ -1072,7 +1105,7 @@ mod tests {
         store.prefetch(
             &[(Arc::clone(&level), "sha256:abc".into())],
             &hot,
-            "abc",
+            "sha256:abc",
             None,
         );
         let mut queue = store.shared.queue.lock().unwrap();
@@ -1095,8 +1128,8 @@ mod tests {
                 (Arc::clone(&level), "sha256:abc".into()),
             ],
             &hot,
-            "def",
-            Some("abc"),
+            "sha256:def",
+            Some("sha256:abc"),
         );
         let mut queue = store.shared.queue.lock().unwrap();
         let first = queue.jobs.pop().unwrap();
@@ -1138,6 +1171,25 @@ mod tests {
         drop(level);
         assert!(!data.exists());
         assert!(store.shared.tree.lock().unwrap().levels.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn dropping_store_stops_background_fetch_workers() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = LazyStore::new(temp.path(), 2)?;
+        store.start_workers();
+        assert_eq!(store.shared.live_workers.load(Ordering::Acquire), 2);
+        let weak_shared = Arc::downgrade(&store.shared);
+        drop(store);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while weak_shared.upgrade().is_some() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(
+            weak_shared.upgrade().is_none(),
+            "dump-fetch worker threads kept Shared alive after LazyStore dropped"
+        );
         Ok(())
     }
 
