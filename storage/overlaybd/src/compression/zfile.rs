@@ -2465,9 +2465,7 @@ mod tests {
 
     async fn new_local_vfile() -> Arc<dyn VirtualFile> {
         let tmp = NamedTempFile::new().expect("create temp file");
-        let path = tmp.path().to_path_buf();
-        drop(tmp);
-        Arc::new(LocalFile::new(path).expect("create local vfile"))
+        Arc::new(LocalFile::new(tmp.path()).expect("create local vfile"))
     }
 
     fn sample_data(size: usize) -> Vec<u8> {
@@ -2762,9 +2760,7 @@ mod tests {
         // A LocalFile destination commits the >4 KiB batch with one
         // synchronous pwrite instead of 4 KiB slices.
         let tmp = NamedTempFile::new().expect("create temp file");
-        let path = tmp.path().to_path_buf();
-        drop(tmp);
-        let local = Arc::new(LocalFile::new(&path).expect("create local file"));
+        let local = Arc::new(LocalFile::new(tmp.path()).expect("create local file"));
         let mut builder = ZFileBuilder::new(local.clone(), &args)
             .await
             .expect("create builder over local file");

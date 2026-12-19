@@ -1,8 +1,10 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use anyhow::{Context, Result};
+use futures::TryStreamExt;
 use overlaybd::config::load_image_config as load_overlaybd_image_config;
 use overlaybd::layer_metadata::read_overlaybd_layer_uuid;
 use tracing::{debug, warn};
@@ -12,9 +14,10 @@ use bytes::Bytes;
 
 use crate::overlaybd::{layer_key_from_digest, layer_key_from_uuid, LayerMetadata};
 use crate::p2p::{
-    P2pArtifactKey, P2pPublishMode, P2pPublishRequest, P2pPublishSource, P2pTransport,
+    P2pArtifactDescriptor, P2pArtifactKey, P2pPublishMode, P2pPublishRequest, P2pPublishSource,
+    P2pTransport,
 };
-use crate::snapshot::SnapshotId;
+use crate::snapshot::{DumpLayerRef, SnapshotId};
 
 const SNAPSHOT_P2P_KEY_PREFIX: &str = "snapshot/v1";
 
@@ -51,6 +54,15 @@ impl SnapshotP2pArtifact {
             source: P2pPublishSource::Bytes(source.into()),
             publish_mode: P2pPublishMode::Copy,
             metadata: serde_json::Value::Null,
+        }
+    }
+
+    pub(crate) fn dump_layer(layer: &DumpLayerRef, source: &Path) -> Self {
+        Self {
+            key: dump_layer_key(layer),
+            source: P2pPublishSource::Path(source.to_owned()),
+            publish_mode: P2pPublishMode::Copy,
+            metadata: serde_json::json!({ "size": layer.bytes }),
         }
     }
 
@@ -222,6 +234,81 @@ pub(crate) fn fixed_artifact_key(
         "{SNAPSHOT_P2P_KEY_PREFIX}/artifacts/{snapshot_id}/{}",
         name.as_ref()
     )
+}
+
+fn dump_layer_key(layer: &DumpLayerRef) -> P2pArtifactKey {
+    format!("{SNAPSHOT_P2P_KEY_PREFIX}/dump-layers/{}", layer.digest)
+}
+
+/// One catalog lookup per dump level, including when it is read in ranges.
+pub(super) struct DumpLayerPeer {
+    transport: Arc<dyn P2pTransport>,
+    descriptor: P2pArtifactDescriptor,
+}
+
+impl DumpLayerPeer {
+    pub(super) async fn lookup(
+        transport: Option<&Arc<dyn P2pTransport>>,
+        layer: &DumpLayerRef,
+    ) -> Option<Self> {
+        let transport = transport?;
+        let key = dump_layer_key(layer);
+        let started = Instant::now();
+        let result = transport.lookup(&key).await;
+        debug!(%key, lookup_ms = started.elapsed().as_millis() as u64, "looked up P2P dump layer");
+        match result {
+            Ok(Some(descriptor))
+                if descriptor.key == key
+                    && descriptor.metadata["size"].as_u64() == Some(layer.bytes) =>
+            {
+                Some(Self {
+                    transport: Arc::clone(transport),
+                    descriptor,
+                })
+            }
+            result => {
+                debug!(%key, error = ?result.err(), "no matching P2P dump layer; using repository fallback");
+                None
+            }
+        }
+    }
+
+    pub(super) async fn fetch(&self, layer: &DumpLayerRef, destination: &Path) -> Result<u64> {
+        // The cache treats an existing path as ready. Keep unverified bytes
+        // out of both the cache and the local peer catalog.
+        let temp =
+            tempfile::NamedTempFile::new_in(destination.parent().context("cache directory")?)?
+                .into_temp_path();
+        let started = Instant::now();
+        let actual = self
+            .transport
+            .fetch_unadvertised_with_digest(&self.descriptor, &temp)
+            .await?;
+        anyhow::ensure!(
+            actual.size == layer.bytes && actual.sha256 == layer.digest,
+            "P2P dump layer size or digest mismatch"
+        );
+        temp.persist(destination)?;
+        debug!(key = %self.descriptor.key, size = actual.size, fetch_and_verify_ms = started.elapsed().as_millis() as u64,
+            "fetched snapshot dump layer from P2P");
+        Ok(actual.size)
+    }
+
+    pub(super) async fn read(&self, offset: u64, len: u64) -> Result<Vec<u8>> {
+        let len = usize::try_from(len)?;
+        let mut stream = self
+            .transport
+            .fetch_byte_range(&self.descriptor, offset, len)
+            .await?;
+        let mut data = Vec::with_capacity(len);
+        while let Some(chunk) = stream.try_next().await? {
+            anyhow::ensure!(chunk.len() <= len - data.len(), "oversized P2P dump range");
+            data.extend_from_slice(&chunk);
+        }
+        anyhow::ensure!(data.len() == len, "short P2P dump range");
+        debug!(key = %self.descriptor.key, offset, len, "fetched snapshot dump range from P2P");
+        Ok(data)
+    }
 }
 
 pub(crate) async fn fetch_artifact(

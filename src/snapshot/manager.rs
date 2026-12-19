@@ -171,6 +171,22 @@ impl SnapshotManager {
             ),
         ];
 
+        if let Some(container) = &manifest.container {
+            for layer in &container.dump_layers {
+                // Reuse packed bytes only. A shared ancestor already in the
+                // repository need not be downloaded or packed just to seed P2P.
+                let path = layer.path.as_deref().or_else(|| {
+                    publication
+                        .repacked_dumps
+                        .get(&layer.digest)
+                        .map(AsRef::as_ref)
+                });
+                if let Some(path) = path {
+                    artifacts.push(SnapshotP2pArtifact::dump_layer(layer, path));
+                }
+            }
+        }
+
         // Uploaded descriptors describe the committed bytes, including compressed
         // and dense-exported layers. Keep their files alive until P2P copies finish.
         artifacts.extend(publication.local_layers.iter().map(|layer| {
@@ -189,13 +205,15 @@ impl SnapshotManager {
             &rootfs_digests,
             &rootfs_uuids,
         ));
-        let memory_uuids = managed_layer_uuids_from_managed(&committed.memory_layers);
-        let memory_digests = committed_memory_layer_digests(&committed.memory_layers);
-        artifacts.extend(SnapshotP2pArtifact::local_overlaybd_layers(
-            &manifest.memory.image_config_path,
-            &memory_digests,
-            &memory_uuids,
-        ));
+        if manifest.has_memory_image() {
+            let memory_uuids = managed_layer_uuids_from_managed(&committed.memory_layers);
+            let memory_digests = committed_memory_layer_digests(&committed.memory_layers);
+            artifacts.extend(SnapshotP2pArtifact::local_overlaybd_layers(
+                &manifest.memory.image_config_path,
+                &memory_digests,
+                &memory_uuids,
+            ));
+        }
         for drive in &manifest.attached_drives {
             let (drive_digests, drive_uuids) = committed
                 .attached_drives

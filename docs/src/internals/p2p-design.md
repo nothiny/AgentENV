@@ -37,13 +37,18 @@ pub trait P2pTransport: Send + Sync {
         hints: &[P2pArtifactProviderHint],
     ) -> Result<Option<P2pArtifactDescriptor>>;
     async fn fetch(&self, descriptor: &P2pArtifactDescriptor, destination: &Path) -> Result<u64>;
+    async fn fetch_unadvertised_with_digest(
+        &self,
+        descriptor: &P2pArtifactDescriptor,
+        destination: &Path,
+    ) -> Result<FileDigest>;
     async fn fetch_bytes(&self, descriptor: &P2pArtifactDescriptor) -> Result<Bytes>;
     async fn fetch_byte_range(
         &self,
         descriptor: &P2pArtifactDescriptor,
         offset: u64,
         len: usize,
-    ) -> Result<Bytes>;
+    ) -> Result<P2pByteStream>;
     async fn publish(&self, request: &P2pPublishRequest) -> Result<()>;
     async fn unpublish(&self, key: &P2pArtifactKey) -> Result<bool>;
     fn local_endpoint(&self) -> Option<P2pEndpoint>;
@@ -91,7 +96,7 @@ The backend uses one local catalog:
 
 - Published catalog: artifact key to the descriptor this node can serve. The in-memory map is loaded from RocksDB on startup; each RocksDB value is a compact JSON descriptor.
 
-Lookup first checks the local published catalog, then asks scheduler for nodes indexed under the artifact key, and finally falls back to discovered peers over the AgentENV catalog ALPN in hint/discovery order. Scheduler-indexed and fallback candidates are still verified by querying each node's catalog; scheduler never stores locators or metadata. The descriptor carries the iroh blob hash in its backend locator, so `fetch` does not depend on prior in-process lookup state.
+Lookup first checks the local published catalog, then asks scheduler for nodes indexed under the artifact key, and finally falls back to discovered peers over the AgentENV catalog ALPN in hint/discovery order. The fallback skips endpoints already tried for this lookup. A new endpoint for the same node remains eligible. Candidates are verified by querying each node's catalog. The descriptor carries the iroh blob hash in its backend locator, so `fetch` does not depend on prior in-process lookup state.
 
 Fetch parses the descriptor's backend locator as an iroh blob hash, passes all descriptor providers to `iroh-blobs`, downloads that blob into the local `FsStore`, and exports it to the requested destination. Iroh's content-addressed blob transfer validates bytes against that hash. If any descriptor provider is local node, fetch exports directly from the local store.
 
@@ -136,6 +141,7 @@ Snapshot publication advertises:
 - Fixed Firecracker artifacts under `snapshot/v1/artifacts/{snapshot_id}/{relative_path}`:
   - `vm_state.bin` is published from its local file path.
   - `firecracker-manifest.json` is serialized from the committed manifest and published as bytes.
+- Each locally packed CRIU dump level in a container snapshot chain uses `snapshot/v1/dump-layers/sha256:<digest>`. The digest identifies the exact archive, including compression, across snapshots. Repacked parents remain available until publication finishes. An ancestor already stored in the repository needs no extra download or repacking to seed P2P.
 - Overlaybd layers referenced by the snapshot's rootfs, memory, and attached-drive image configs. These are not published under a snapshot-specific key. They reuse the overlaybd layer artifact protocol owned by `src/overlaybd/p2p/artifact.rs`, with keys like `overlaybd-layer/v1/sha256:<digest>` and `LayerMetadata` understood by the overlaybd HTTP facade.
 
 The OSS repository returns the committed record together with the prepared local layer uploads. The manager publishes their existing digest/size descriptors without computing SHA256 again, and keeps compressed or dense-exported temporary files alive until the post-commit P2P copies finish. These local paths never enter the durable record. UUID publication from the runtime image configs remains available; duplicate digest keys are published once.
@@ -144,10 +150,14 @@ Digest-keyed publication from runtime image configs is still guarded against the
 
 That split is important. Snapshot fixed artifacts are scoped to one snapshot ID and are only consumed by snapshot runtime resolvers. Overlaybd commit layers are content-addressed and may be consumed by any overlaybd runtime path, including foreground range reads through `/p2p-http/{origin}`. Do not add a second snapshot-specific key format for overlaybd layers; doing so publishes bytes that overlaybd cannot discover.
 
-OSS snapshot resolution consumes fixed artifacts through P2P first:
+OSS snapshot resolution fetches the two fixed artifacts concurrently and tries P2P first for both fixed artifacts and CRIU dump levels.
 
 - `vm_state.bin` is fetched into the node-local `LocalArtifactCache` from P2P, falling back to OSS on miss or fetch failure.
 - `firecracker-manifest.json` is fetched with `fetch_bytes` from P2P, parsed in memory, and falls back to OSS on miss, fetch failure, or parse failure.
+- On a dump layer cache miss, the resolver calls `fetch_unadvertised_with_digest`. With one remote provider, iroh streams verified Bao leaves into a staging file and computes SHA-256 as it writes. This avoids an extra copy in `FsStore` and a second read for hashing. Local and multi-provider transfers retain the usual export and retry behavior. The resolver checks size and SHA-256 before atomically installing the file in the snapshot cache. A miss, timeout, transfer error, or mismatch falls back to OSS.
+- With `container.dump_lazy_fetch`, indexed uncompressed levels use one peer lookup per level and exact range reads. If a range fails, the resolver discards partial bytes and reads that range and subsequent ranges of the level from OSS. Range reads rely on the transport's content verification and do not download the entire archive to compute SHA-256.
+
+The resolver logs `resolve_ms` at debug level. The fixed artifact timings `vm_state_ms` and `manifest_ms` overlap. The resolver then measures `dump_layers_ms` and `materialize_ms`. For a streamed layer, `stream_ms` includes connection setup, download, verification and file writes. With lazy fetching, page reads can continue during CRIU restore.
 
 POSIX snapshot resolution does not consume P2P. A POSIX repository is already a directly accessible committed artifact store; if a required file is missing, the resolver returns `ArtifactNotFound` instead of repairing the repository from peers. Overlaybd layer acceleration for runtime block reads remains the responsibility of the overlaybd P2P facade, not the POSIX snapshot resolver.
 

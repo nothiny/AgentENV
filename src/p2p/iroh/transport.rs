@@ -5,10 +5,11 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use async_trait::async_trait;
+use bao_tree::io::BaoContentItem;
 use bytes::Bytes;
 use futures::{stream, StreamExt};
 use iroh::address_lookup::memory::MemoryLookup;
@@ -19,10 +20,13 @@ use iroh_blobs::api::blobs::{AddPathOptions, ImportMode};
 use iroh_blobs::api::downloader::Downloader;
 use iroh_blobs::api::proto::ExportRangesItem;
 use iroh_blobs::api::TempTag;
+use iroh_blobs::get::request::{get_blob, GetBlobItem};
 use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt, GetRequest};
 use iroh_blobs::store::fs::{options::Options as FsStoreOptions, FsStore};
 use iroh_blobs::store::{GcConfig, ProtectOutcome};
 use iroh_blobs::{BlobFormat, BlobsProtocol, HashAndFormat};
+use sha2::{Digest, Sha256};
+use tokio::io::AsyncWriteExt;
 use tracing::{debug, info, instrument, trace, warn};
 
 use super::catalog::{
@@ -419,6 +423,47 @@ impl IrohBlobsP2pTransport {
         Ok(tag)
     }
 
+    // A non-advertised one-shot download already has a destination cache.
+    // Verify Bao leaves as they arrive, and compute SHA-256 over exactly the
+    // bytes written there, without staging a second copy in FsStore.
+    async fn stream_to_file(
+        &self,
+        provider: iroh::EndpointId,
+        hash: iroh_blobs::Hash,
+        destination: &Path,
+    ) -> anyhow::Result<digest::FileDigest> {
+        let connection = self
+            .router
+            .endpoint()
+            .connect(provider, iroh_blobs::ALPN)
+            .await?;
+        let mut stream = get_blob(connection, hash);
+        let file = tokio::fs::File::create(destination).await?;
+        let mut writer = tokio::io::BufWriter::with_capacity(512 * 1024, file);
+        let mut hasher = Sha256::new();
+        let mut size = 0;
+        while let Some(item) = stream.next().await {
+            match item {
+                GetBlobItem::Item(BaoContentItem::Leaf(leaf)) => {
+                    anyhow::ensure!(leaf.offset == size, "non-contiguous P2P blob");
+                    writer.write_all(&leaf.data).await?;
+                    hasher.update(&leaf.data);
+                    size += leaf.data.len() as u64;
+                }
+                GetBlobItem::Item(BaoContentItem::Parent(_)) => {}
+                GetBlobItem::Error(err) => return Err(err.into()),
+                GetBlobItem::Done(_) => {
+                    writer.flush().await?;
+                    return Ok(digest::FileDigest {
+                        size,
+                        sha256: format!("sha256:{:x}", hasher.finalize()),
+                    });
+                }
+            }
+        }
+        anyhow::bail!("P2P blob stream ended without completion")
+    }
+
     fn resolve_fetch_source(&self, descriptor: &P2pArtifactDescriptor) -> Result<BlobFetchSource> {
         let blob_hash = blob_hash_from_descriptor(descriptor)?;
 
@@ -473,8 +518,12 @@ impl P2pTransport for IrohBlobsP2pTransport {
             return Ok(Some(descriptor));
         }
 
+        // The scheduler index and discovery often return the same endpoint.
+        // Never spend a second lookup timeout on it for the same artifact.
+        let mut attempted = HashSet::new();
         match self.peer_discovery.peers_for_key(key).await {
             Ok(peers) => {
+                attempted.extend(peers.iter().map(|peer| peer.endpoint.clone()));
                 if let Some(descriptor) = self.lookup_peers(peers, key).await {
                     trace!("P2P lookup found descriptor through scheduler artifact index");
                     // Currently use short-circuit provider discovery for simplicity.
@@ -489,7 +538,8 @@ impl P2pTransport for IrohBlobsP2pTransport {
             }
         }
 
-        let peers = self.peer_discovery.peers_with_hints(hints).await?;
+        let mut peers = self.peer_discovery.peers_with_hints(hints).await?;
+        peers.retain(|peer| !attempted.contains(&peer.endpoint));
         if let Some(descriptor) = self.lookup_peers(peers, key).await {
             return Ok(Some(descriptor));
         }
@@ -530,15 +580,58 @@ impl P2pTransport for IrohBlobsP2pTransport {
         let providers_count = providers.len();
 
         // Download into the local FsStore first, then export to the caller's destination.
+        let started = Instant::now();
         let _tag = self
             .download_blob(GetRequest::blob(blob_hash), providers)
             .await?;
+        let download_ms = started.elapsed().as_millis() as u64;
         if options.advertise {
             self.try_advertise_fetched_blob(descriptor, blob_hash).await;
         }
+        let export_started = Instant::now();
         let size = self.export_local_blob(blob_hash, destination).await?;
-        debug!(providers_count, size, "fetched artifact from P2P provider");
+        debug!(
+            providers_count,
+            size,
+            download_ms,
+            export_ms = export_started.elapsed().as_millis() as u64,
+            "fetched artifact from P2P provider"
+        );
         Ok(size)
+    }
+
+    #[instrument(skip(self, descriptor), fields(key = %descriptor.key))]
+    async fn fetch_unadvertised_with_digest(
+        &self,
+        descriptor: &P2pArtifactDescriptor,
+        destination: &Path,
+    ) -> Result<digest::FileDigest> {
+        let source = self.resolve_fetch_source(descriptor)?;
+        // Leave local exports and multi-provider retry policy to the downloader.
+        if let BlobFetchSource::Remote {
+            blob_hash,
+            providers,
+        } = source
+        {
+            if let [provider] = providers.as_slice() {
+                let started = Instant::now();
+                let digest = tokio::time::timeout(
+                    self.fetch_timeout,
+                    self.stream_to_file(*provider, blob_hash, destination),
+                )
+                .await
+                .map_err(|_| Error::Timeout {
+                    operation: "download P2P artifact blob",
+                })??;
+                debug!(
+                    size = digest.size,
+                    stream_ms = started.elapsed().as_millis() as u64,
+                    "streamed P2P artifact to staging file"
+                );
+                return Ok(digest);
+            }
+        }
+        crate::p2p::transport::fetch_and_describe(self, descriptor, destination).await
     }
 
     #[instrument(skip(self, descriptor, options), fields(key = %descriptor.key))]
@@ -1382,6 +1475,74 @@ mod tests {
 
         consumer.shutdown().await.context("shutdown consumer P2P")?;
         provider.shutdown().await.context("shutdown provider P2P")?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unadvertised_digest_fetch_streams_without_a_second_store_copy() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (provider, consumer) = test_provider_consumer(&temp).await?;
+        let key = "test/p2p/iroh/stream-digest".to_string();
+        let data: Vec<_> = (0..2_100_003).map(|i| (i % 251) as u8).collect();
+        provider
+            .publish(&P2pPublishRequest::bytes(key.clone(), data.clone()))
+            .await?;
+        let descriptor = consumer.lookup(&key).await?.context("missing descriptor")?;
+        let dest = temp.path().join("staged");
+        let actual = consumer
+            .fetch_unadvertised_with_digest(&descriptor, &dest)
+            .await?;
+        assert_eq!(actual.size, data.len() as u64);
+        assert_eq!(actual.sha256, digest::sha256_digest(&data));
+        assert_eq!(tokio::fs::read(&dest).await?, data);
+        assert!(consumer.get_local(&key).await.is_none());
+        assert!(
+            !consumer
+                .store
+                .blobs()
+                .has(blob_hash_from_descriptor(&descriptor)?)
+                .await?
+        );
+        consumer.shutdown().await?;
+        provider.shutdown().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn lookup_does_not_retry_the_same_indexed_endpoint_via_discovery() -> anyhow::Result<()> {
+        #[derive(Debug)]
+        struct Unavailable(Arc<AtomicUsize>);
+        impl iroh::protocol::ProtocolHandler for Unavailable {
+            async fn accept(
+                &self,
+                conn: iroh::endpoint::Connection,
+            ) -> std::result::Result<(), iroh::protocol::AcceptError> {
+                let _stream = conn.accept_bi().await?;
+                self.0.fetch_add(1, Ordering::Relaxed);
+                conn.close(0u32.into(), b"unavailable");
+                Ok(())
+            }
+        }
+        let calls = Arc::new(AtomicUsize::new(0));
+        let endpoint = Endpoint::builder(presets::Minimal).bind().await?;
+        let peer = P2pPeer {
+            node_id: "provider".into(),
+            endpoint: P2pEndpoint::from_iroh_addr(&wait_for_dialable_addr(&endpoint).await?)?,
+        };
+        let router = Router::builder(endpoint)
+            .accept(CATALOG_ALPN, Unavailable(calls.clone()))
+            .spawn();
+        let temp = tempfile::tempdir()?;
+        let consumer = test_transport(
+            &p2p_config(temp.path().join("consumer")),
+            "consumer",
+            Arc::new(StaticP2pPeerDiscovery::new(vec![peer])),
+        )
+        .await?;
+        assert!(consumer.lookup(&"missing".to_owned()).await?.is_none());
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        consumer.shutdown().await?;
+        router.shutdown().await?;
         Ok(())
     }
 

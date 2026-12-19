@@ -1,7 +1,7 @@
 //! Publishing a captured snapshot: the repository stores its files and layers,
 //! then the catalog commits its record.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use tracing::{debug, info, warn};
@@ -27,6 +27,7 @@ use crate::snapshot::SandboxSnapshotManifest;
 pub struct SnapshotPublication {
     pub record: SnapshotRecord,
     pub(crate) local_layers: Vec<PreparedLayerUpload>,
+    pub(crate) repacked_dumps: HashMap<String, tempfile::TempPath>,
 }
 
 pub(crate) async fn publish<R>(
@@ -51,6 +52,7 @@ where
         attached_drives,
         disk_publications,
         local_layers,
+        repacked_dumps,
     } = stored;
     let committed = CommittedSnapshot {
         backend: Some(manifest.backend.clone()),
@@ -74,6 +76,7 @@ where
             Ok(SnapshotPublication {
                 record,
                 local_layers,
+                repacked_dumps,
             })
         }
         Err(error) => {

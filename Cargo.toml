@@ -116,6 +116,7 @@ fuser = { version = "0.15", default-features = false }
 semver = "1"
 iroh = "1.0.3"
 iroh-blobs = "0.103.0"
+bao-tree = { version = "0.16", default-features = false }
 rand = "0.10"
 flate2 = "1"
 tar = "0.4"
@@ -130,6 +131,16 @@ inherits = "release"
 lto = "fat"
 codegen-units = 1
 strip = true
+
+# QUIC packet processing dominates large P2P restores in unoptimized builds.
+[profile.dev.package.noq]
+opt-level = 3
+
+[profile.dev.package.noq-proto]
+opt-level = 3
+
+[profile.dev.package.noq-udp]
+opt-level = 3
 
 [profile.dev.package.sha2]
 opt-level = 3

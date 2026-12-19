@@ -12,6 +12,7 @@ use std::sync::Arc;
 use crate::identity::NodeIdentity;
 
 pub use crate::cfg::P2pTransportKind;
+pub use crate::digest::FileDigest;
 pub use discovery::{
     NoopP2pPeerDiscovery, P2pPeerDiscovery, SchedulerPeerDiscovery, StaticP2pPeerDiscovery,
 };

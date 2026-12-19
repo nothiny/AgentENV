@@ -456,6 +456,43 @@ fn dump_layer_file(root: &std::path::Path, digest: &str) -> PathBuf {
 }
 
 #[tokio::test]
+async fn publish_serves_both_captured_and_repacked_dump_levels_after_commit() {
+    use crate::p2p::mock::MockTransport;
+    use crate::snapshot::backends::{PosixFsBackend, PosixFsBackendConfig};
+    use crate::snapshot::SnapshotManager;
+
+    let tempdir = TempDir::new().unwrap();
+    let dir = tempdir.path();
+    let backend = PosixFsBackend::new(PosixFsBackendConfig {
+        root: dir.join("repo"),
+        cache_root: Some(dir.join("cache")),
+        runtime_cache_root: Some(dir.join("runtime")),
+    })
+    .unwrap();
+    let (repository, resolver) = backend.into_parts();
+    let peer = Arc::new(MockTransport::default());
+    let manager = SnapshotManager::from_parts(repository, resolver, Some(peer.clone()));
+    let (_, _, manifest) = write_mock_built_artifacts(&dir.join("local")).unwrap();
+    let (mut root, images) = dump_level(dir, "root", 1).await;
+    let (top, _) = dump_level(dir, "top", 2).await;
+    let root_bytes = fs::read(root.path.as_ref().unwrap()).unwrap();
+    root.path = None;
+    root.dir = Some(images);
+    let top_bytes = fs::read(top.path.as_ref().unwrap()).unwrap();
+    let manifest = with_dump_layers(manifest, vec![root.clone(), top.clone()]);
+    manager
+        .publish(metadata(&SnapshotId::generate()), manifest, None)
+        .await
+        .unwrap();
+
+    let blobs = peer.blobs.read().await;
+    for (layer, bytes) in [(root, root_bytes), (top, top_bytes)] {
+        let key = format!("snapshot/v1/dump-layers/{}", layer.digest);
+        assert_eq!(blobs.get(&key).map(|b| b.as_ref()), Some(bytes.as_slice()));
+    }
+}
+
+#[tokio::test]
 async fn a_dump_chain_stores_only_the_levels_the_repository_lacks() {
     let tempdir = TempDir::new().expect("tempdir");
     let repository = test_repository(&tempdir.path().join("repo"));

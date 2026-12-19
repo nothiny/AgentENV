@@ -5,7 +5,9 @@
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 use async_trait::async_trait;
 use futures::{stream, StreamExt, TryStreamExt};
@@ -28,7 +30,7 @@ use crate::repository::{
     managed_layer_config, BlobKey, BlobLocation, LayerRole, Repository, RepositoryError,
     RepositoryResult, SnapshotFile,
 };
-use crate::snapshot::SandboxSnapshotManifest;
+use crate::snapshot::{DumpLayerRef, SandboxSnapshotManifest};
 
 const LAYER_EXISTS_CONCURRENCY: usize = 16;
 
@@ -67,15 +69,30 @@ pub(crate) struct RepositoryRuntimeResolver {
     test_consume_enabled: Option<bool>,
 }
 
-/// Ranges of one dump layer, read from the repository.
+/// A failed peer must not cost another timeout on every subsequent page fault.
 struct RepositoryRange {
     repository: Arc<dyn Repository>,
     key: BlobKey,
+    peer: Option<p2p::DumpLayerPeer>,
+    peer_failed: AtomicBool,
 }
 
 #[async_trait]
 impl LayerRangeReader for RepositoryRange {
     async fn read(&self, offset: u64, len: u64) -> anyhow::Result<Vec<u8>> {
+        if let Some(peer) = self
+            .peer
+            .as_ref()
+            .filter(|_| !self.peer_failed.load(Ordering::Relaxed))
+        {
+            match peer.read(offset, len).await {
+                Ok(data) => return Ok(data),
+                Err(error) => {
+                    self.peer_failed.store(true, Ordering::Relaxed);
+                    debug!(key = ?self.key, %error, "P2P dump range failed; using repository fallback");
+                }
+            }
+        }
         Ok(self
             .repository
             .read_blob_range(&self.key, offset, len)
@@ -120,10 +137,26 @@ impl SnapshotRuntimeResolver for RepositoryRuntimeResolver {
                     reason: format!("snapshot '{id}' is not ready"),
                 })?;
         let mut handles: Vec<CacheHandle> = Vec::new();
-        let vm_state_path = self.vm_state_path(id, &mut handles).await?;
-        let mut committed_manifest = self.load_firecracker_manifest(id).await?;
+        let started = Instant::now();
+        // Both fixed artifacts are independent. Let both finish even if one
+        // fails, so a cache fill is never cancelled by its sibling.
+        let ((state, vm_state_ms), (manifest, manifest_ms)) = tokio::join!(
+            async {
+                let state = self.vm_state_path(id, &mut handles).await;
+                (state, started.elapsed().as_millis() as u64)
+            },
+            async {
+                let manifest = self.load_firecracker_manifest(id).await;
+                (manifest, started.elapsed().as_millis() as u64)
+            }
+        );
+        let vm_state_path = state?;
+        let mut committed_manifest = manifest?;
+        let dumps_started = Instant::now();
         self.fetch_dump_layers(id, &mut committed_manifest, &mut handles)
             .await?;
+        let dump_layers_ms = dumps_started.elapsed().as_millis() as u64;
+        let materialize_started = Instant::now();
 
         let memory_layers = committed
             .memory_layers
@@ -169,7 +202,12 @@ impl SnapshotRuntimeResolver for RepositoryRuntimeResolver {
         // needs no separate local image ref pin.
         let cache_lease: Arc<dyn RuntimeArtifactLease> =
             Arc::new(CacheArtifactLease { _handles: handles });
-        debug!(snapshot_id = %id, "resolved snapshot to local runnable paths");
+        debug!(
+            snapshot_id = %id, vm_state_ms, manifest_ms, dump_layers_ms,
+            materialize_ms = materialize_started.elapsed().as_millis() as u64,
+            resolve_ms = started.elapsed().as_millis() as u64,
+            "resolved snapshot to local runnable paths"
+        );
         Ok(RunnableSnapshot::new(
             (*snapshot).clone(),
             runtime_manifest,
@@ -235,42 +273,63 @@ impl RepositoryRuntimeResolver {
         manifest: &mut SandboxSnapshotManifest,
         handles: &mut Vec<CacheHandle>,
     ) -> RepositoryResult<()> {
-        let Some(section) = manifest.container.as_mut() else {
-            return Ok(());
-        };
         let lazy = crate::cfg::ConfigManager::global_config()
             .container
             .dump_lazy_fetch
             && self.repository.reads_blob_ranges();
+        self.resolve_dump_layers(id, manifest, handles, lazy).await
+    }
+
+    async fn resolve_dump_layers(
+        &self,
+        id: &SnapshotId,
+        manifest: &mut SandboxSnapshotManifest,
+        handles: &mut Vec<CacheHandle>,
+        lazy: bool,
+    ) -> RepositoryResult<()> {
+        let Some(section) = manifest.container.as_mut() else {
+            return Ok(());
+        };
         for layer in &mut section.dump_layers {
             let key = BlobKey::Layer {
                 digest: layer.digest.clone(),
                 role: LayerRole::Dump,
             };
+            let local_path = match self.repository.locate_blob(&key)? {
+                BlobLocation::Local(path) => {
+                    if !path.exists() {
+                        return Err(RepositoryError::ArtifactNotFound {
+                            artifact: format!("dump layer at {}", path.display()),
+                        });
+                    }
+                    Some(path)
+                }
+                BlobLocation::Remote(_) => None,
+            };
             if lazy && !layer.compressed && !layer.files.is_empty() {
-                // The launch reads what it needs, when it needs it.
+                // POSIX repositories locate blobs locally and must never look
+                // up P2P peers, while still supporting ranged FUSE reads.
+                let peer = if local_path.is_some() {
+                    None
+                } else {
+                    p2p::DumpLayerPeer::lookup(self.p2p_transport.as_ref(), layer).await
+                };
                 layer.source = Some(DumpLayerSource(Arc::new(RepositoryRange {
                     repository: Arc::clone(&self.repository),
                     key,
+                    peer,
+                    peer_failed: AtomicBool::new(false),
                 })));
                 continue;
             }
-            if let BlobLocation::Local(path) = self.repository.locate_blob(&key)? {
-                if !path.exists() {
-                    return Err(RepositoryError::ArtifactNotFound {
-                        artifact: format!("dump layer at {}", path.display()),
-                    });
-                }
+            if let Some(path) = local_path {
                 layer.path = Some(path);
                 continue;
             }
             let cache_key = format!("dump-layers/{}", layer.hex());
             let handle = self
                 .cache
-                .ensure_cached(&cache_key, |dest| {
-                    let key = &key;
-                    async move { Ok(self.repository.fetch_blob(key, &dest).await?) }
-                })
+                .ensure_cached(&cache_key, |dest| self.fetch_dump_layer(layer, &key, dest))
                 .await
                 .map_err(|error| RepositoryError::ArtifactNotFound {
                     artifact: format!("dump layer {} of snapshot '{id}': {error}", layer.digest),
@@ -279,6 +338,27 @@ impl RepositoryRuntimeResolver {
             handles.push(handle);
         }
         Ok(())
+    }
+
+    async fn fetch_dump_layer(
+        &self,
+        layer: &DumpLayerRef,
+        key: &BlobKey,
+        dest: PathBuf,
+    ) -> anyhow::Result<u64> {
+        if let Some(peer) = p2p::DumpLayerPeer::lookup(self.p2p_transport.as_ref(), layer).await {
+            match peer.fetch(layer, &dest).await {
+                Ok(size) => return Ok(size),
+                Err(error) => {
+                    debug!(digest = %layer.digest, %error, "P2P dump layer fetch failed; using repository fallback");
+                }
+            }
+        }
+        let started = Instant::now();
+        let size = self.repository.fetch_blob(key, &dest).await?;
+        debug!(digest = %layer.digest, size, fetch_ms = started.elapsed().as_millis() as u64,
+            "fetched snapshot dump layer from repository");
+        Ok(size)
     }
 
     async fn load_firecracker_manifest(
@@ -513,6 +593,228 @@ mod tests {
     use tokio::sync::Barrier;
 
     use super::*;
+    use crate::p2p::mock::MockTransport;
+
+    struct DumpRepository;
+
+    #[async_trait]
+    impl Repository for DumpRepository {
+        async fn fetch_blob(&self, _: &BlobKey, dest: &Path) -> RepositoryResult<u64> {
+            assert!(!dest.exists(), "unverified peer bytes reached the cache");
+            std::fs::write(dest, b"repository").unwrap();
+            Ok(10)
+        }
+
+        async fn read_blob_range(
+            &self,
+            _: &BlobKey,
+            offset: u64,
+            len: u64,
+        ) -> RepositoryResult<Vec<u8>> {
+            Ok(vec![offset as u8; len as usize])
+        }
+    }
+
+    async fn publish_dump(transport: &Arc<dyn P2pTransport>) -> (DumpLayerRef, BlobKey) {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let data = vec![42; 4096];
+        std::fs::write(file.path(), &data).unwrap();
+        let layer = DumpLayerRef {
+            digest: crate::digest::sha256_digest(&data),
+            bytes: data.len() as u64,
+            ..Default::default()
+        };
+        p2p::SnapshotP2pArtifact::dump_layer(&layer, file.path())
+            .publish(transport)
+            .await
+            .unwrap();
+        let key = BlobKey::Layer {
+            digest: layer.digest.clone(),
+            role: LayerRole::Dump,
+        };
+        (layer, key)
+    }
+
+    #[tokio::test]
+    async fn dump_layer_checks_peer_bytes_before_cache_and_falls_back_on_miss_or_corruption() {
+        let dir = tempfile::tempdir().unwrap();
+        let mock = Arc::new(MockTransport::default());
+        let transport: Arc<dyn P2pTransport> = mock.clone();
+        let (layer, key) = publish_dump(&transport).await;
+        let resolver = RepositoryRuntimeResolver::new(
+            Arc::new(DumpRepository),
+            LocalArtifactCache::new(dir.path().join("cache"), None).unwrap(),
+            dir.path().join("runtime"),
+            crate::image::cache::local_image_services_from_global_config().overlaybd_layers,
+            Some(transport),
+        );
+        let fetch = |name| resolver.fetch_dump_layer(&layer, &key, dir.path().join(name));
+        assert_eq!(fetch("hit").await.unwrap(), 4096);
+        assert_eq!(
+            std::fs::read(dir.path().join("hit")).unwrap(),
+            vec![42; 4096]
+        );
+        *mock.blobs.write().await.values_mut().next().unwrap() = vec![43; 4096].into();
+        fetch("corrupt").await.unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join("corrupt")).unwrap(),
+            b"repository"
+        );
+        mock.descriptors.write().await.clear();
+        fetch("miss").await.unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join("miss")).unwrap(),
+            b"repository"
+        );
+        assert_eq!(mock.fetch_count.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
+    async fn dump_ranges_discard_partial_peer_stream_and_stop_retrying_failed_peer() {
+        let mock = Arc::new(MockTransport::default());
+        let transport: Arc<dyn P2pTransport> = mock.clone();
+        let (layer, key) = publish_dump(&transport).await;
+        let reader = RepositoryRange {
+            repository: Arc::new(DumpRepository),
+            key,
+            peer: p2p::DumpLayerPeer::lookup(Some(&transport), &layer).await,
+            peer_failed: AtomicBool::new(false),
+        };
+        assert_eq!(reader.read(1, 2048).await.unwrap(), vec![42; 2048]);
+        mock.fail_fetch_range_stream_after_first_chunk
+            .store(true, Ordering::Relaxed);
+        assert_eq!(reader.read(2, 2048).await.unwrap(), vec![2; 2048]);
+        assert_eq!(reader.read(3, 50).await.unwrap(), vec![3; 50]);
+        assert_eq!(mock.fetch_range_count.load(Ordering::Relaxed), 2);
+        assert_eq!(mock.lookup_count.load(Ordering::Relaxed), 1);
+    }
+
+    struct LocalDumpRepository {
+        blob_path: PathBuf,
+    }
+
+    #[async_trait]
+    impl Repository for LocalDumpRepository {
+        fn locate_blob(&self, _: &BlobKey) -> RepositoryResult<BlobLocation> {
+            Ok(BlobLocation::Local(self.blob_path.clone()))
+        }
+
+        fn reads_blob_ranges(&self) -> bool {
+            true
+        }
+
+        async fn read_blob_range(
+            &self,
+            _: &BlobKey,
+            offset: u64,
+            len: u64,
+        ) -> RepositoryResult<Vec<u8>> {
+            let bytes = tokio::fs::read(&self.blob_path).await.unwrap();
+            Ok(bytes[offset as usize..(offset + len) as usize].to_vec())
+        }
+    }
+
+    #[tokio::test]
+    async fn local_repository_supports_lazy_dump_ranges_without_consulting_peers() {
+        let dir = tempfile::tempdir().unwrap();
+        let mock = Arc::new(MockTransport::default());
+        let transport: Arc<dyn P2pTransport> = mock.clone();
+        let (mut layer, _) = publish_dump(&transport).await;
+        layer.files = vec![crate::snapshot::DumpLayerFile {
+            name: "pages-1.img".to_string(),
+            offset: 0,
+            size: 4096,
+        }];
+
+        let blob_path = dir.path().join("layer.tar");
+        let resolver = RepositoryRuntimeResolver::new(
+            Arc::new(LocalDumpRepository {
+                blob_path: blob_path.clone(),
+            }),
+            LocalArtifactCache::new(dir.path().join("cache"), None).unwrap(),
+            dir.path().join("runtime"),
+            crate::image::cache::local_image_services_from_global_config().overlaybd_layers,
+            Some(transport),
+        );
+
+        let manifest_with = |layer: DumpLayerRef| {
+            let vm = dir.path().join("vm_state");
+            let rootfs = dir.path().join("rootfs.json");
+            std::fs::write(&vm, b"{}").unwrap();
+            std::fs::write(&rootfs, b"{}").unwrap();
+            SandboxSnapshotManifest::new(
+                crate::snapshot::CONTAINER_BACKEND,
+                &vm,
+                PathBuf::new(),
+                0,
+                rootfs,
+                4096,
+                &[],
+            )
+            .unwrap()
+            .with_container(crate::snapshot::ContainerSnapshotSection {
+                runtime: "runc".to_string(),
+                tools_version: "0.1.2".to_string(),
+                envd_port: 49983,
+                auth_mount: true,
+                user_namespace: false,
+                resources: Default::default(),
+                mounts: Vec::new(),
+                dump_id: Some("d1".to_string()),
+                dump_layers: vec![layer],
+                hot: Vec::new(),
+            })
+            .unwrap()
+        };
+
+        // Missing POSIX file must fail immediately without falling back to P2P.
+        let mut missing_manifest = manifest_with(layer.clone());
+        let mut handles = Vec::new();
+        let err = resolver
+            .resolve_dump_layers(
+                &SnapshotId::generate(),
+                &mut missing_manifest,
+                &mut handles,
+                true,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, RepositoryError::ArtifactNotFound { .. }));
+        assert_eq!(mock.lookup_count.load(Ordering::Relaxed), 0);
+
+        // Present POSIX file with lazy=true populates `source` for FUSE ranged reads
+        // without consulting P2P peers; lazy=false populates `path` directly.
+        std::fs::write(&blob_path, vec![7u8; 4096]).unwrap();
+        let mut lazy_manifest = manifest_with(layer.clone());
+        resolver
+            .resolve_dump_layers(
+                &SnapshotId::generate(),
+                &mut lazy_manifest,
+                &mut handles,
+                true,
+            )
+            .await
+            .unwrap();
+        let resolved_lazy = &lazy_manifest.container.as_ref().unwrap().dump_layers[0];
+        assert!(resolved_lazy.path.is_none());
+        let reader = resolved_lazy.source.as_ref().expect("lazy source");
+        assert_eq!(reader.0.read(128, 64).await.unwrap(), vec![7u8; 64]);
+        assert_eq!(mock.lookup_count.load(Ordering::Relaxed), 0);
+
+        let mut eager_manifest = manifest_with(layer);
+        resolver
+            .resolve_dump_layers(
+                &SnapshotId::generate(),
+                &mut eager_manifest,
+                &mut handles,
+                false,
+            )
+            .await
+            .unwrap();
+        let resolved_eager = &eager_manifest.container.as_ref().unwrap().dump_layers[0];
+        assert_eq!(resolved_eager.path.as_deref(), Some(blob_path.as_path()));
+        assert!(resolved_eager.source.is_none());
+    }
 
     fn digest(index: usize) -> String {
         format!("sha256:{index:064x}")

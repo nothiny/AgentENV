@@ -1008,10 +1008,7 @@ mod tests {
     #[tokio::test]
     async fn test_local_file_read_empty() {
         let tmp = NamedTempFile::new().expect("create temp");
-        let path = tmp.path().to_path_buf();
-        drop(tmp);
-
-        let file = LocalFile::new(&path).unwrap();
+        let file = LocalFile::new(tmp.path()).unwrap();
         let data = file.read_at(0, 100).await.unwrap();
         assert_eq!(data.len(), 0);
     }
@@ -1019,10 +1016,7 @@ mod tests {
     #[tokio::test]
     async fn test_local_file_sync() {
         let tmp = NamedTempFile::new().expect("create temp");
-        let path = tmp.path().to_path_buf();
-        drop(tmp);
-
-        let file = LocalFile::new(&path).unwrap();
+        let file = LocalFile::new(tmp.path()).unwrap();
         file.write_at(0, &[0xAA; 512]).await.unwrap();
         file.sync().await.unwrap();
 

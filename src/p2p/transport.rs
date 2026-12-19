@@ -10,6 +10,8 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use futures::Stream;
 
+use crate::digest::FileDigest;
+
 pub type P2pByteStream = Pin<Box<dyn Stream<Item = Result<Bytes>> + Send + 'static>>;
 
 #[async_trait]
@@ -40,6 +42,16 @@ pub trait P2pTransport: Send + Sync {
         destination: &Path,
         options: P2pFetchOptions,
     ) -> Result<u64>;
+
+    /// Download to a caller-owned staging file without advertising it. The
+    /// caller checks the returned digest before installing the file.
+    async fn fetch_unadvertised_with_digest(
+        &self,
+        descriptor: &P2pArtifactDescriptor,
+        destination: &Path,
+    ) -> Result<FileDigest> {
+        fetch_and_describe(self, descriptor, destination).await
+    }
 
     /// Download the full artifact described by `descriptor` into memory using default options.
     ///
@@ -92,6 +104,23 @@ pub trait P2pTransport: Send + Sync {
     async fn shutdown(&self) -> Result<()> {
         Ok(())
     }
+}
+
+pub(super) async fn fetch_and_describe<T: P2pTransport + ?Sized>(
+    transport: &T,
+    descriptor: &P2pArtifactDescriptor,
+    destination: &Path,
+) -> Result<FileDigest> {
+    transport
+        .fetch_with_options(
+            descriptor,
+            destination,
+            P2pFetchOptions { advertise: false },
+        )
+        .await?;
+    FileDigest::describe(destination)
+        .await
+        .map_err(|err| Error::internal_message("hash downloaded P2P artifact", err))
 }
 
 #[derive(Default)]

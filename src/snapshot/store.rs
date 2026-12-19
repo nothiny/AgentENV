@@ -2,6 +2,7 @@
 //! repository's storage primitives. The rules here are the same on every
 //! backend; only the repository's [`PublishPolicy`] differs.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use overlaybd::config::{load_image_config as load_overlaybd_image_config, LayerConfig};
@@ -33,6 +34,8 @@ pub(crate) struct StoredSnapshot {
     pub(crate) disk_publications: Vec<PersistedDiskImagePublication>,
     /// The exact files stored as layers, kept for post-commit P2P publication.
     pub(crate) local_layers: Vec<PreparedLayerUpload>,
+    /// Repacked parent levels have no archive path in the capture manifest.
+    pub(crate) repacked_dumps: HashMap<String, tempfile::TempPath>,
 }
 
 /// Stores one captured snapshot's files and layers. On failure it removes
@@ -53,6 +56,7 @@ where
             attached_drives,
             disk_publications: store.disk_publications,
             local_layers: store.local_layers,
+            repacked_dumps: store.repacked_dumps,
         }),
         Err(error) => {
             if let Err(cleanup) =
@@ -112,6 +116,7 @@ struct LayerStore<'a, R: ?Sized> {
     managed_layers_repo_blob_url: Option<String>,
     disk_publications: Vec<PersistedDiskImagePublication>,
     local_layers: Vec<PreparedLayerUpload>,
+    repacked_dumps: HashMap<String, tempfile::TempPath>,
 }
 
 impl<'a, R: Repository + ?Sized> LayerStore<'a, R> {
@@ -126,6 +131,7 @@ impl<'a, R: Repository + ?Sized> LayerStore<'a, R> {
             managed_layers_repo_blob_url: repository.managed_layers_repo_blob_url(),
             disk_publications: Vec::new(),
             local_layers: Vec::new(),
+            repacked_dumps: HashMap::new(),
         }
     }
 
@@ -234,7 +240,6 @@ impl<'a, R: Repository + ?Sized> LayerStore<'a, R> {
                 shared += 1;
                 continue;
             }
-            let mut repacked = None;
             let path = match (&layer.path, &layer.dir) {
                 (Some(path), _) => path.clone(),
                 // A level an earlier capture packed, whose snapshot was never
@@ -262,7 +267,8 @@ impl<'a, R: Repository + ?Sized> LayerStore<'a, R> {
                         });
                     }
                     let path = staged.path().to_path_buf();
-                    repacked = Some(staged);
+                    self.repacked_dumps
+                        .insert(layer.digest.clone(), staged.into_temp_path());
                     path
                 }
                 (None, None) => {
@@ -277,7 +283,6 @@ impl<'a, R: Repository + ?Sized> LayerStore<'a, R> {
             self.repository
                 .put_blob(&key, BlobBody::File(&path))
                 .await?;
-            drop(repacked);
             stored += 1;
             stored_bytes += layer.bytes;
         }
