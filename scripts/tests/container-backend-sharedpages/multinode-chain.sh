@@ -31,7 +31,7 @@
 # daemon and CLI, and the patched CRIU (images/criu/build.sh):
 #   docker exec -e CHAIN_TOOLS_VERSION=0.1.2-dev.3 \
 #     -e 'CHAIN_TOOLS_URL=ocidir:///state/tools-oci:{version}' \
-#     yzd-aenv-ct-dev bash /src/scripts/tests/container-backend-sharedpages/multinode-chain.sh
+#     aenv-ct-dev bash /src/scripts/tests/container-backend-sharedpages/multinode-chain.sh
 # CHAIN_PASSES (default "chain lazy self-contained"), CHAIN_MIB (default
 # 256), CHAIN_RUNTIME (runc), CHAIN_CRIU
 # (/state/criu-shared/criu), CHAIN_IMAGE (ubuntu:22.04).
@@ -42,7 +42,7 @@
 set -uo pipefail
 
 PORT=18000
-RUNTIME_PATH=${AENV_RUNTIME_PATH:-/run/yzd-aenv-ct}
+RUNTIME_PATH=${AENV_RUNTIME_PATH:-/run/aenv-ct}
 if [ "${1:-}" != --isolated ]; then
     [ "$EUID" = 0 ] || { echo "run as root inside the dev container" >&2; exit 2; }
     if pgrep -f '(^|/)target/debug/server( |$)' >/dev/null || [ -n "$(ss -H -ltn "sport = :$PORT")" ]; then

@@ -155,7 +155,7 @@ impl MergeScheduler {
 }
 
 /// Merges the dump chain at `dir` into a new linked cache entry via
-/// `criu merge-images` (images/criu patch 0005).
+/// `criu merge-images` (AgentENV's CRIU fork, `images/criu`).
 ///
 /// The merged dump keeps `dir`'s `share-id` so running processes stamped
 /// against `dir` keep trusting their soft-dirty bits against the merged chain,

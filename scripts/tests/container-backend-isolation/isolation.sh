@@ -23,7 +23,7 @@
 # AppArmor profile (load config/apparmor/aenv-container on the host first)
 # and checks they are confined by it. Needs a debug build and cc. Run as root inside the dev
 # container:
-#   docker exec -u 0 yzd-aenv-ct-dev bash /src/scripts/tests/container-backend-isolation/isolation.sh
+#   docker exec -u 0 aenv-ct-dev bash /src/scripts/tests/container-backend-isolation/isolation.sh
 set -uo pipefail
 
 BASE=/src/scripts/tests/container-backend-c0/c0.toml
@@ -40,7 +40,7 @@ TRUSTED='"metadata":{"trusted":"true"}'
 CGROUPS=/sys/fs/cgroup/aenv-container
 CRIU=${ISO_CRIU:-/state/criu-shared/criu}
 LOG=/state/isolation-server.log
-RUNTIME_ROOT=/run/yzd-aenv-ct/container/runtime
+RUNTIME_ROOT="${AENV_RUNTIME_PATH:-/run/aenv-ct}/container/runtime"
 WORK=$AENV_HOME_PATH/container/sandboxes
 HERE=$(cd "$(dirname "$0")" && pwd)
 PROBE=/tmp/aenv-isolation-probe
@@ -58,7 +58,7 @@ start_server() {
     printf 'shared_pages = true\nio_write_bps = %d\ndump_share_label = "tenant"\ntrusted_label = "trusted"\n' \
         "$IO_WRITE_BPS" >> /tmp/isolation.toml
     [ -n "$APPARMOR" ] && printf 'apparmor_profile = "%s"\n' "$APPARMOR" >> /tmp/isolation.toml
-    mkdir -p /run/yzd-aenv-ct
+    mkdir -p "${AENV_RUNTIME_PATH:-/run/aenv-ct}"
     AENV_CONFIG_PATH=/tmp/isolation.toml API_ADDR=127.0.0.1:$PORT "$SERVER" >> "$LOG" 2>&1 &
     SERVER_PID=$!
     for _ in $(seq 1 240); do

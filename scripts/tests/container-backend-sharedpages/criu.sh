@@ -28,7 +28,7 @@
 #   gaps   the guard covers pages copied over the root mapping. With root
 #          mapping disabled the same pages are private anonymous gaps.
 #
-#   docker exec yzd-aenv-ct-dev bash /src/scripts/tests/container-backend-sharedpages/criu.sh
+#   docker exec aenv-ct-dev bash /src/scripts/tests/container-backend-sharedpages/criu.sh
 # SHARED_CRIU (default /state/criu-shared/criu).
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)

@@ -10,7 +10,7 @@
 home_path = "/var/lib/aenv"
 
 # Transient sockets and network namespace state. AENV_RUNTIME_PATH overrides it.
-# runtime_path = "/run/aenv"
+runtime_path = "/run/aenv-ct"
 
 # Downloaded runtime assets. AENV_DEPS_PATH overrides it.
 # deps_path = "$AENV_HOME/deps"
@@ -296,7 +296,7 @@ workers = 1
 
 [ublk]
 daemon_binary_path = "/target/debug/uvm-ublk-daemon"
-daemon_socket_path = "/run/yzd-aenv-ct/ublk-daemon.sock"
+daemon_socket_path = "$AENV_RUNTIME/ublk-daemon.sock"
 # Explicit daemon executable. The default is under $AENV_HOME/ublk.
 # daemon_binary_path = "$AENV_HOME/ublk/uvm-ublk-daemon"
 # Control socket and daemon log paths.

@@ -10,7 +10,7 @@ IMAGE=${PROFILE_IMAGE:-docker.io/library/ubuntu:22.04}
 NAME=${PROFILE_NAME:-default}
 case "$NAME" in ''|*/*|.*) echo "PROFILE_NAME must be a plain name" >&2; exit 2;; esac
 OUT=/state/profile/$NAME
-mkdir -p "$OUT" /run/yzd-aenv-ct
+mkdir -p "$OUT" "${AENV_RUNTIME_PATH:-/run/aenv-ct}"
 rm -f -- "$OUT/trace" "$OUT/trace".* "$OUT/marks" "$OUT/server.log"
 sed 's/^enabled_backends = .*/enabled_backends = ["container"]/' "$BASE" > /tmp/prof.toml
 if [ -n "${PROFILE_RUNTIME:-}" ]; then printf '\n[container]\nruntime = "%s"\n' "$PROFILE_RUNTIME" >> /tmp/prof.toml; fi

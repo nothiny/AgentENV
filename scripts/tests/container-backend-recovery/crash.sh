@@ -16,7 +16,7 @@
 #
 # Run as root inside the dev container after building the server, ublk
 # daemon and CLI:
-#   docker exec yzd-aenv-ct-dev bash /src/scripts/tests/container-backend-recovery/crash.sh
+#   docker exec aenv-ct-dev bash /src/scripts/tests/container-backend-recovery/crash.sh
 # CRASH_ROUNDS (default 2).
 set -uo pipefail
 

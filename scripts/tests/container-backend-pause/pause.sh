@@ -25,7 +25,7 @@
 #
 # Needs a debug build (cases 1, 3 and 7 use AENV_FAILPOINTS) and criu. Run as root
 # inside the dev container after building the server, ublk daemon and CLI:
-#   docker exec yzd-aenv-ct-dev bash /src/scripts/tests/container-backend-pause/pause.sh
+#   docker exec aenv-ct-dev bash /src/scripts/tests/container-backend-pause/pause.sh
 set -uo pipefail
 
 BASE=/src/scripts/tests/container-backend-c0/c0.toml
@@ -37,7 +37,7 @@ IMAGE=${PAUSE_IMAGE:-docker.io/library/ubuntu:22.04}
 DRIVE_IMAGE=${PAUSE_DRIVE_IMAGE:-docker.io/library/alpine:3.19}
 RUNTIME=${PAUSE_RUNTIME:-runc}
 LOG=/state/pause-server.log
-RUNTIME_ROOT=/run/yzd-aenv-ct/container/runtime
+RUNTIME_ROOT="${AENV_RUNTIME_PATH:-/run/aenv-ct}/container/runtime"
 ARTIFACTS=$AENV_HOME_PATH/persisted-sandboxes/artifacts
 VOLUME=pause-vol-$$
 FAILURES=0
@@ -51,7 +51,7 @@ start_server() { # FAILPOINTS [RUNTIME]
     sed 's/^enabled_backends = .*/enabled_backends = ["container"]/' "$BASE" > /tmp/pause.toml
     printf '\n[container]\nruntime = "%s"\n' "${2:-$RUNTIME}" >> /tmp/pause.toml
     printf 'pre_dump_min_mb = %d\n' "${PAUSE_PRE_DUMP_MIN_MB:-0}" >> /tmp/pause.toml
-    mkdir -p /run/yzd-aenv-ct
+    mkdir -p "${AENV_RUNTIME_PATH:-/run/aenv-ct}"
     echo "=== server with AENV_FAILPOINTS='$1'" >> "$LOG"
     AENV_FAILPOINTS=$1 AENV_CONFIG_PATH=/tmp/pause.toml API_ADDR=127.0.0.1:$PORT \
         "$SERVER" >> "$LOG" 2>&1 &

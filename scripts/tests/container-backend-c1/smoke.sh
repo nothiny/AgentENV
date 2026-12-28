@@ -1,7 +1,7 @@
 #!/bin/bash
 # C1 smoke test: backend selection through the real server and API.
 # Run as root inside the dev container (see scripts/dev/container-backend):
-#   docker exec yzd-aenv-ct-dev bash /src/scripts/tests/container-backend-c1/smoke.sh
+#   docker exec aenv-ct-dev bash /src/scripts/tests/container-backend-c1/smoke.sh
 #
 # 1. Firecracker-only node: a cold Firecracker sandbox reports backend
 #    "firecracker" and still pauses, resumes and deletes; a container request
@@ -25,7 +25,7 @@ fail() { echo "FAIL  $*"; FAILURES=$((FAILURES + 1)); }
 
 start_server() {
     sed "s/^enabled_backends = .*/enabled_backends = $1/" "$BASE" > /tmp/c1.toml
-    mkdir -p /run/yzd-aenv-ct
+    mkdir -p "${AENV_RUNTIME_PATH:-/run/aenv-ct}"
     AENV_CONFIG_PATH=/tmp/c1.toml API_ADDR=127.0.0.1:$PORT "$SERVER" >> "$LOG" 2>&1 &
     SERVER_PID=$!
     for _ in $(seq 1 240); do

@@ -16,7 +16,7 @@
 #
 # Run as root inside the dev container after building the server, ublk
 # daemon and CLI; needs gcc for the static genlog binary:
-#   docker exec yzd-aenv-ct-dev bash /src/scripts/tests/container-backend-fullfork/consistency.sh
+#   docker exec aenv-ct-dev bash /src/scripts/tests/container-backend-fullfork/consistency.sh
 # CONSISTENCY_ROUNDS (default 5) forks of CONSISTENCY_COUNT (default 3)
 # children per backend; CONSISTENCY_INTERVAL_US (default 1000) between
 # records, each a 4 KiB page.
@@ -51,7 +51,7 @@ start_server() {
     sed -e "s/^enabled_backends = .*/enabled_backends = $backends/" \
         -e '/^\[pool.firecracker\]/,/^\[/{s/^enabled = true/enabled = false/;s/^startup_prewarm = true/startup_prewarm = false/;}' \
         "$BASE" > "$WORK/server.toml"
-    mkdir -p /run/yzd-aenv-ct
+    mkdir -p "${AENV_RUNTIME_PATH:-/run/aenv-ct}"
     AENV_CONFIG_PATH=$WORK/server.toml API_ADDR=127.0.0.1:$PORT "$SERVER" >> "$LOG" 2>&1 &
     SERVER_PID=$!
     for _ in $(seq 1 240); do

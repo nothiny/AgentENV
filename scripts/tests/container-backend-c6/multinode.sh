@@ -10,7 +10,7 @@
 # backend, and a backend no node runs is refused with 400.
 # Run as root inside the dev container after building the server, ublk
 # daemon and CLI (see the C2 smoke test):
-#   docker exec yzd-aenv-ct-dev bash /src/scripts/tests/container-backend-c6/multinode.sh
+#   docker exec aenv-ct-dev bash /src/scripts/tests/container-backend-c6/multinode.sh
 set -uo pipefail
 
 BASE=/src/scripts/tests/container-backend-c0/c0.toml
@@ -44,7 +44,7 @@ wait_for() { # url label
     echo "$2 did not come up; see $LOGDIR"; exit 1
 }
 
-mkdir -p "$LOGDIR" "$GOBIN" /run/yzd-aenv-ct
+mkdir -p "$LOGDIR" "$GOBIN" "${AENV_RUNTIME_PATH:-/run/aenv-ct}"
 rm -f -- "$LOGDIR"/*.log
 for bin in scheduler:./scheduler/cmd gateway:./gateway/cmd stubnode:./scheduler/e2e/stubnode; do
     (cd /src/services && go build -buildvcs=false -o "$GOBIN/${bin%%:*}" "${bin#*:}") || { echo "go build ${bin%%:*} failed"; exit 1; }

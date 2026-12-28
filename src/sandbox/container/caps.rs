@@ -46,7 +46,7 @@ pub(crate) fn sealed_layers_base(config: &AppConfig) -> PathBuf {
     config.home_path.join("container/layers")
 }
 
-/// CRIU binary capable of `criu merge-images` (images/criu patch 0005).
+/// CRIU binary capable of `criu merge-images` (AgentENV's CRIU fork, `images/criu`).
 #[derive(Clone, Debug)]
 pub(super) struct MergeCriu {
     pub binary: PathBuf,
@@ -141,7 +141,7 @@ impl ContainerNodeContext {
         if shared_pages && config.container.dump_flatten_depth > 0 && !merge_supported {
             warn!(
                 criu = %criu.display(),
-                "this CRIU lacks images/criu's patch 0005; long dump chains are not merged"
+                "this CRIU lacks merge-images support (AgentENV's CRIU fork); long dump chains are not merged"
             );
         }
         let merge_criu = merge_supported.then(|| {
@@ -265,7 +265,7 @@ fn criu_feature(criu: &Path, feature: &str) -> bool {
 }
 
 /// Whether the CRIU at `criu` reads `network-lock` from a config file over
-/// RPC (images/criu's patch 0003). Logs which.
+/// RPC (AgentENV's CRIU fork, `images/criu`). Logs which.
 fn network_lock_skip_support(criu: &Path) -> bool {
     if criu_feature(criu, "network_lock_rpc_config") {
         info!(criu = %criu.display(), "container dumps skip CRIU's network lock");
@@ -273,14 +273,14 @@ fn network_lock_skip_support(criu: &Path) -> bool {
     } else {
         warn!(
             criu = %criu.display(),
-            "this CRIU lacks images/criu's patch 0003 (or cannot run); container dumps lock the network"
+            "this CRIU lacks network-lock RPC config support (or cannot run); container dumps lock the network"
         );
         false
     }
 }
 
 /// Whether the CRIU at `criu` maps restored pages copy-on-write
-/// (`--share-pages`, images/criu's patch). Logs why not.
+/// (`--share-pages`, AgentENV's CRIU fork). Logs why not.
 fn shared_pages_support(criu: &Path) -> bool {
     match std::process::Command::new(criu)
         .args(["check", "--share-pages"])
@@ -294,7 +294,7 @@ fn shared_pages_support(criu: &Path) -> bool {
             warn!(
                 criu = %criu.display(),
                 error = %String::from_utf8_lossy(&output.stderr).trim(),
-                "this CRIU cannot share pages (not built with images/criu's patch?); launches copy their memory"
+                "this CRIU cannot share pages (not built with images/criu/build.sh?); launches copy their memory"
             );
             false
         }

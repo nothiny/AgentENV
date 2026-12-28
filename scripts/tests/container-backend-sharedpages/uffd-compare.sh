@@ -16,7 +16,7 @@
 # each copy read every page, whether every copy reads the pattern, and what
 # MADV_DONTNEED then reading gives.
 #
-#   docker exec yzd-aenv-ct-dev bash /src/scripts/tests/container-backend-sharedpages/uffd-compare.sh
+#   docker exec aenv-ct-dev bash /src/scripts/tests/container-backend-sharedpages/uffd-compare.sh
 # UFFD_N (default 4), UFFD_MIB (default 512), UFFD_IDLE (seconds, default 5),
 # SHARED_CRIU (default /state/criu-shared/criu).
 set -uo pipefail

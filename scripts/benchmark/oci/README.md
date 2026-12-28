@@ -32,10 +32,11 @@ requests graceful shutdown when the driver closes its pipe.
 - For containers, install runc and stock CRIU on the privileged PATH.
   Check the host supports `criu check`, including checkpoint/restore
   privileges and `CAP_SYS_TIME` for rootful time namespace restoration.
-  Match the stock version to the patched build (4.1.1) where possible.
-  The patched binary requires Debian trixie compatible libraries.
-  See [CRIU build notes](../../../images/criu/README.md) for the optional
-  Linux 6.16 socket fix. Record any compatibility patches for both runs.
+  Match the stock version to the patched build (CRIU 4.3.1) where possible.
+  The patched binary requires Debian trixie compatible libraries; on Linux 6.16+
+  kernels, stock CRIU < 4.3 fails to dump active sockets (`EOPNOTSUPP`).
+  See [CRIU build notes](../../../images/criu/README.md). Record the exact CRIU
+  versions used for both runs.
 - The node must be able to download dependencies and pull the guest image.
   Use a pinned image digest with Python 3, a POSIX shell, GNU coreutils and
   grep when publishing results.

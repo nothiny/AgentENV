@@ -22,7 +22,7 @@
 # Needs a debug build (AENV_FAILPOINTS), criu, and a tools image with the
 # access-token-file envd patch (images/tools/patches). Run as root inside the
 # dev container after building the server, ublk daemon and CLI:
-#   docker exec yzd-aenv-ct-dev bash /src/scripts/tests/container-backend-fullfork/fork.sh
+#   docker exec aenv-ct-dev bash /src/scripts/tests/container-backend-fullfork/fork.sh
 # FORK_RUNTIME=crun runs it under crun (default runc). FORK_TOOLS_VERSION and
 # FORK_TOOLS_URL select a tools image that is not yet released, for example
 #   FORK_TOOLS_VERSION=0.1.2-dev.1 FORK_TOOLS_URL='ocidir:///state/tools-oci:{version}'
@@ -39,7 +39,7 @@ ENVD_PORT=49983
 IMAGE=${FORK_IMAGE:-docker.io/library/ubuntu:22.04}
 RUNTIME=${FORK_RUNTIME:-runc}
 LOG=/state/fullfork-server.log
-RUNTIME_ROOT=/run/yzd-aenv-ct/container/runtime
+RUNTIME_ROOT="${AENV_RUNTIME_PATH:-/run/aenv-ct}/container/runtime"
 CAPTURES=$AENV_HOME_PATH/container/fork-captures
 VOLUME=fork-vol-$$
 FAILURES=0
@@ -57,7 +57,7 @@ start_server() { # FAILPOINTS
         # patch: FORK_TOOLS_URL is a reference template with {version}.
         sed -i "/^\[tools\]/a version = \"$FORK_TOOLS_VERSION\"\nurl = \"$FORK_TOOLS_URL\"" /tmp/fullfork.toml
     fi
-    mkdir -p /run/yzd-aenv-ct
+    mkdir -p "${AENV_RUNTIME_PATH:-/run/aenv-ct}"
     echo "=== server with AENV_FAILPOINTS='$1'" >> "$LOG"
     AENV_FAILPOINTS=$1 AENV_CONFIG_PATH=/tmp/fullfork.toml API_ADDR=127.0.0.1:$PORT \
         "$SERVER" >> "$LOG" 2>&1 &

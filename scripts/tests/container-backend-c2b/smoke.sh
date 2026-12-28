@@ -3,7 +3,7 @@
 # leaves Firecracker's paused sandboxes alone.
 # Run as root inside the dev container (see scripts/dev/container-backend),
 # after building the server, ublk daemon and CLI (see the C2 smoke test):
-#   docker exec yzd-aenv-ct-dev bash /src/scripts/tests/container-backend-c2b/smoke.sh
+#   docker exec aenv-ct-dev bash /src/scripts/tests/container-backend-c2b/smoke.sh
 #
 # "No KVM" is simulated by running the server in a private mount namespace
 # with a Unix socket file bound over /dev/kvm: the path exists but open()
@@ -33,7 +33,7 @@ config() { # enabled_backends value -> /tmp/c2b.toml
 # start_server HOME MASK_KVM(yes|no) -> 0 when the API comes up
 start_server() {
     local home=$1 mask=$2
-    mkdir -p /run/yzd-aenv-ct "$home"
+    mkdir -p "${AENV_RUNTIME_PATH:-/run/aenv-ct}" "$home"
     local run="AENV_HOME_PATH=$home AENV_CONFIG_PATH=/tmp/c2b.toml API_ADDR=127.0.0.1:$PORT exec $SERVER"
     if [ "$mask" = yes ]; then
         local mask=/tmp/c2b-kvm-mask.sock

@@ -1,3 +1,73 @@
+# AgentENV — OCI Container Backend (`container-backend`)
+
+> This branch adds a full-featured **OCI container sandbox backend** (`runc` / `crun` / `runsc`) alongside Firecracker microVMs on top of upstream [`kvcache-ai/AgentENV`](https://github.com/kvcache-ai/AgentENV) (forked from commit `0359440`, prior to `v0.2.6`). Container sandboxes run on Linux hosts **without `/dev/kvm`**, while reusing AgentENV's OverlayBD/ublk rootfs, managed volumes, attached drives, network slots, egress rules, `envd`, E2B-compatible HTTP API, and multi-node gateway/scheduler routing.
+
+### Highlights
+
+- **Stateful container lifecycle via CRIU**: cold start, persistent pause/resume, live memory snapshots, template builds with steps, filesystem-only and full forks, and rootfs OCI image export (`POST /sandboxes/{id}/images`, which bridges environments between Firecracker and container backends).
+- **Copy-on-write shared memory & incremental dump chains** (with AgentENV's CRIU 4.3.1 fork [`nothiny/criu`](https://github.com/nothiny/criu)): restored sandboxes map page images copy-on-write (`MAP_PRIVATE`) from the node dump cache with `MADV_DONTNEED` protection, take parent-linked incremental dumps, merge long chains in the background (`criu merge-images --keep-root`), store content-addressed `chain` dump layers with P2P ranged transfers, and support prototype FUSE lazy cross-node launches with hot-set prefetch.
+- **Defense-in-depth isolation**: per-sandbox namespaces and cgroup v2 CPU/memory/PID/IO limits, trimmed capability set and seccomp filter, optional per-slot unprivileged user namespaces with idmapped mounts (`container.user_namespace`), AppArmor profile ([`config/apparmor/aenv-container`](config/apparmor/aenv-container)), LXCFS `/proc` virtualization, tenant-scoped dump cache sharing (`dump_share_label`), and admission control (`trusted_label` + `isolation: "vm" | "container"`).
+
+### Snapshot Lifecycle Benchmark Summary
+
+Measured on a single x86_64 Linux 6.18 host (AMD Ryzen 7 9700X, local POSIX repository, Python 3.12 workload holding a `1 GiB` random anonymous working set + `256 MiB` exclusive volume, 4 concurrent launches / 4-child full fork, ~1% dirty pages before recapture). All 11 semantic compatibility checks (template build, snapshot launch after deleting source & volume, pause/resume across restart, 4-child full fork, write isolation, and recapture) passed on all three profiles:
+
+| Metric (median across 3 measured rounds) | Firecracker | `runc` + baseline CRIU | `runc` + patched CRIU (`shared_pages`) |
+| --- | ---: | ---: | ---: |
+| Initial snapshot API (ms) | 3299 | 1952 | 2905 |
+| Restore API, 4 concurrent (ms) | 178 | 962 | 517 |
+| Restore to first command (ms) | 249 | 993 | 550 |
+| Full fork API, 4 children (ms) | 313 | 2109 | 1013 |
+| 4 restored instances, summed PSS (MiB) | 1297 | 4168 | **1066** |
+| Recapture API after ~1% dirty pages (ms) | 334 | 1914 | 542 |
+| Newly packed process dump, initial (MiB) | N/A | 1037.6 | 1037.6 |
+| Newly packed process dump, recapture (MiB) | N/A | 1038.5 | **13.0** |
+
+Reproduce this comparison on your own host with [`scripts/benchmark/oci/README.md`](scripts/benchmark/oci/README.md).
+
+### Quick Start (Container Backend)
+
+> [!NOTE]
+> The container backend requires running `server` as **`root`** (for rootful OCI containers) and is configured via TOML + HTTP API. The `aenv` CLI does not yet expose a `--backend` flag, and the upstream `install.sh` / Docker images below target Firecracker.
+
+1. **Build server and ublk daemon** (Linux 6.8+ with `ublk`, cgroup v2, `runc` or `crun`, and CRIU):
+   ```bash
+   cargo build --release -p agentenv --bin server -p uvm-ublk-daemon --bin uvm-ublk-daemon
+   # Optional (required for shared_pages, userns restore, chain merge, or Linux 6.16+ kernels):
+   images/criu/build.sh /opt/aenv-criu
+   ```
+
+2. **Enable the container backend** in a config file based on [`config/default.toml`](config/default.toml):
+   ```toml
+   enabled_backends = ["container"] # or ["firecracker", "container"]
+
+   [container]
+   runtime = "runc"
+   # Uncomment to enable COW shared pages, incremental chain merges, and CRIU 4.3.1:
+   # criu_path = "/opt/aenv-criu/criu"
+   # shared_pages = true
+   # snapshot_dump_layout = "chain"
+   ```
+
+3. **Start the node as `root` and create a container sandbox**:
+   ```bash
+   sudo AENV_CONFIG_PATH=/path/to/container.toml \
+        AENV_UBLK_DAEMON_BINARY_PATH="$PWD/target/release/uvm-ublk-daemon" \
+        ./target/release/server
+
+   API_KEY=$(sudo cat /var/lib/aenv/secrets/api-key)
+   curl -sS -X POST http://127.0.0.1:8000/sandboxes-cold \
+     -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
+     -d '{"image":"ubuntu:22.04","backend":"container","secure":false}'
+   ```
+
+**Current scope & caveats:**
+- Container sandboxes share the host kernel (use Firecracker for untrusted workloads); established TCP connections are closed on CRIU restore; Dockerfile (BuildKit) builds, `extraBootArgs`, and `customExtensionParams` remain Firecracker-only; memory snapshots do not cross backends.
+- The default `agentenv-tools:0.1.1` image works with `"secure": false`. Secure full forks and secure snapshot launches under a new identity require building a tools image with [`images/tools/patches/0001-envd-access-token-hash-file.patch`](images/tools/patches/README.md).
+- Full design and configuration reference: [`docs/src/concepts/sandboxes/container-backend.md`](docs/src/concepts/sandboxes/container-backend.md), [`docs/src/configuration/reference.md`](docs/src/configuration/reference.md), and [`images/criu/README.md`](images/criu/README.md).
+
+---
+
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/heading-logo-dark.svg" />

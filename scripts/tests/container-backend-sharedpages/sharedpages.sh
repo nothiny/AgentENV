@@ -31,10 +31,10 @@
 #
 # Run as root inside the dev container after building the server, ublk
 # daemon and CLI, and the patched CRIU:
-#   images/criu/build.sh /var/tmp/i_yinzida/aenv-ct/state/criu-shared
+#   images/criu/build.sh /var/tmp/aenv-ct/state/criu-shared
 #   docker exec -e SHARED_TOOLS_VERSION=0.1.2-dev.3 \
 #     -e 'SHARED_TOOLS_URL=ocidir:///state/tools-oci:{version}' \
-#     yzd-aenv-ct-dev bash /src/scripts/tests/container-backend-sharedpages/sharedpages.sh
+#     aenv-ct-dev bash /src/scripts/tests/container-backend-sharedpages/sharedpages.sh
 # SHARED_CRIU (default /state/criu-shared/criu), SHARED_RUNTIME (runc).
 #
 # It refuses to run beside another server, and runs its own in a private
@@ -44,7 +44,7 @@
 set -uo pipefail
 
 PORT=18000
-RUNTIME_PATH=${AENV_RUNTIME_PATH:-/run/yzd-aenv-ct}
+RUNTIME_PATH=${AENV_RUNTIME_PATH:-/run/aenv-ct}
 if [ "${1:-}" != --isolated ]; then
     [ "$EUID" = 0 ] || { echo "run as root inside the dev container" >&2; exit 2; }
     if pgrep -f '(^|/)target/debug/server( |$)' >/dev/null || [ -n "$(ss -H -ltn "sport = :$PORT")" ]; then

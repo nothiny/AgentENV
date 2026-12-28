@@ -3,7 +3,7 @@
 # Needs a debug build: the failure cases use AENV_FAILPOINTS, which release
 # builds ignore. Run as root inside the dev container after building the
 # server, ublk daemon and CLI (see the C2 smoke test):
-#   docker exec yzd-aenv-ct-dev bash /src/scripts/tests/container-backend-review/regressions.sh
+#   docker exec aenv-ct-dev bash /src/scripts/tests/container-backend-review/regressions.sh
 #
 # 1. A drive that fails to mount mid-way through a multi-drive start leaves
 #    no ublk device or mount behind.
@@ -33,7 +33,7 @@ check() { local label=$1; shift; if "$@"; then pass "$label"; else fail "$label"
 # start_server FAILPOINTS
 start_server() {
     sed 's/^enabled_backends = .*/enabled_backends = ["firecracker", "container"]/' "$BASE" > /tmp/review.toml
-    mkdir -p /run/yzd-aenv-ct
+    mkdir -p "${AENV_RUNTIME_PATH:-/run/aenv-ct}"
     echo "=== server with AENV_FAILPOINTS='$1'" >> "$LOG"
     AENV_FAILPOINTS=$1 AENV_CONFIG_PATH=/tmp/review.toml API_ADDR=127.0.0.1:$PORT \
         "$SERVER" >> "$LOG" 2>&1 &

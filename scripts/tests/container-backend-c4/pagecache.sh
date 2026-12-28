@@ -6,7 +6,7 @@ N=${N:-3}
 BASE=/src/scripts/tests/container-backend-c0/c0.toml
 PORT=18000; API=http://127.0.0.1:$PORT
 IMAGE=${PROFILE_IMAGE:-docker.io/library/ubuntu:22.04}
-mkdir -p /run/yzd-aenv-ct
+mkdir -p "${AENV_RUNTIME_PATH:-/run/aenv-ct}"
 sed 's/^enabled_backends = .*/enabled_backends = ["container"]/' "$BASE" > /tmp/pc.toml
 AENV_CONFIG_PATH=/tmp/pc.toml API_ADDR=127.0.0.1:$PORT /target/debug/server > /state/pagecache-server.log 2>&1 &
 SERVER=$!

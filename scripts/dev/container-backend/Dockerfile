@@ -1,6 +1,8 @@
-# Dev image for the container backend. Built on the local agentenv-dev image
-# (Debian trixie, Rust in /opt/rust, protoc/clang already installed).
-FROM agentenv-dev:local
+# Dev image for the container backend. Built on a local Debian trixie Rust dev
+# base image (Rust in /opt/rust, protoc/clang installed); override with
+# `--build-arg BASE_IMAGE=<image>`.
+ARG BASE_IMAGE=agentenv-dev:local
+FROM ${BASE_IMAGE}
 USER root
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \

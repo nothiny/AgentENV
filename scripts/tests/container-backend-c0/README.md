@@ -1,33 +1,31 @@
-# Container backend C0 spike
+# Container backend C0 spike (archived)
+
+> Note: The original C0 spike test (`src/sandbox/container_c0.rs`) was removed
+> once the container backend graduated into `src/sandbox/container/`. `c0.toml`
+> remains in this directory as the shared base config for the
+> `scripts/tests/container-backend-*` integration scripts.
 
 Proves that a sandbox can run as an OCI container on the same OverlayBD/ublk
 rootfs Firecracker uses, in a slot-shaped netns where a veth pair replaces
 `tap0`, with the tools-drive envd (`-isnotfc`) as the guest agent.
 
-- Code: `src/sandbox/container_c0.rs` (`#[cfg(test)]`, `#[ignore]`).
 - Config: `c0.toml` = `config/default.toml` plus:
-  - a unique ublk daemon socket (`/run/yzd-aenv-ct/ublk-daemon.sock`). This is
-    required on a shared host: the daemon's owner tag is a hash of the socket
-    path, and its startup sweep deletes unused devices carrying the same tag.
+  - a unique ublk daemon socket (`$AENV_RUNTIME/ublk-daemon.sock`, defaulting to
+    `/run/aenv-ct/ublk-daemon.sock`). This is required on a shared host: the
+    daemon's owner tag is a hash of the socket path, and its startup sweep
+    deletes unused devices carrying the same tag.
   - metrics endpoint off;
   - block pool off, so cleanup deletes devices instead of pooling them.
 
-## Run (inside the dev container, see `scripts/dev/container-backend`)
+## Bootstrap inside the dev container (see `scripts/dev/container-backend`)
 
 ```bash
 # once: download deps and convert the tools image
 docker exec -e AENV_CONFIG_PATH=/src/scripts/tests/container-backend-c0/c0.toml \
-  yzd-aenv-ct-dev bash -c "mkdir -p /run/yzd-aenv-ct && cd /state && /target/debug/server --setup-only"
-
-# build the test binary as uid 1052 ...
-docker exec -u developer -w /src yzd-aenv-ct-dev cargo test -p agentenv --lib --no-run container_c0
-
-# ... and run it as root (optional: -e C0_RUNTIME=crun, -e C0_IMAGE=<ref>)
-docker exec -e AENV_CONFIG_PATH=/src/scripts/tests/container-backend-c0/c0.toml -w /state \
-  yzd-aenv-ct-dev /target/debug/deps/agentenv-<hash> sandbox::container_c0 --ignored --nocapture
+  aenv-ct-dev bash -c "mkdir -p /run/aenv-ct && cd /state && /target/debug/server --setup-only"
 ```
 
-## Result (2026-11-23, yzd_106, kernel 6.8, `ubuntu:22.04`)
+## Historical C0 result (2026-11-23, kernel 6.8, `ubuntu:22.04`)
 
 PASS with runc 1.1.15 and crun 1.21:
 

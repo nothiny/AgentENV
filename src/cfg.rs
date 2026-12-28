@@ -223,26 +223,27 @@ pub struct ContainerConfig {
     pub shared_pages_min_vma_mb: u64,
     /// With `shared_pages`: a restore of a dump with parents maps each run
     /// the chain's root holds from the root and reads only later pages over
-    /// it (images/criu patch 0004). Off, it maps only runs one image holds,
-    /// as before that patch: an ablation, for measuring what the mapping
-    /// saves. Off needs a `criu_path` built with the `share-root-map` option.
+    /// it (`share-root-map`, AgentENV's CRIU fork). Off, it maps only runs one
+    /// image holds: an ablation, for measuring what the mapping saves. Off
+    /// needs a `criu_path` built with `images/criu/build.sh`.
     #[config(default = true)]
     pub shared_pages_root_map: bool,
     /// With `shared_pages_root_map`: a run of at least 64 pages a later
     /// dump of the chain holds is mapped from that dump's image too,
     /// instead of copied over the root's mapping page by page
-    /// (`share-upper-map`, images/criu patch 0012). What a merge that
+    /// (`share-upper-map`, AgentENV's CRIU fork). What a merge that
     /// keeps the root leaves to copy at every restore. Off by default
-    /// until measured; needs a `criu_path` with that patch.
+    /// until measured; needs a `criu_path` built with `images/criu/build.sh`.
     #[config(default = false)]
     pub shared_pages_upper_map: bool,
-    /// With shared pages and CRIU patch 0005, merge a chain in the background
-    /// at this depth, or sooner if two or more upper levels together exceed
-    /// the root's size. 0 disables merges. At depth 8 the next dump is full.
+    /// With shared pages and AgentENV's CRIU fork (`criu merge-images`), merge
+    /// a chain in the background at this depth, or sooner if two or more upper
+    /// levels together exceed the root's size. 0 disables merges. At depth 8
+    /// the next dump is full.
     #[config(default = 4usize)]
     pub dump_flatten_depth: usize,
     /// With `dump_flatten_depth`: a chain is merged above its root only
-    /// (`criu merge-images --keep-root`, images/criu's patch 0005), so the
+    /// (`criu merge-images --keep-root`, AgentENV's CRIU fork), so the
     /// root stays shared with other sandboxes restored from it, while the
     /// levels above take under this percent of the root; past that, in full.
     /// 0 always merges in full (the root's sharing is lost for the sandbox).
@@ -255,11 +256,11 @@ pub struct ContainerConfig {
     #[config(default = 8usize)]
     pub dump_merges_kept: usize,
     /// A CRIU to checkpoint and restore with instead of the one on `PATH`,
-    /// e.g. one built with images/criu's patches.
+    /// e.g. one built with `images/criu/build.sh`.
     #[config(env = "AENV_CONTAINER_CRIU_PATH", parse_env = parse_required_path)]
     pub criu_path: Option<PathBuf>,
     /// How CRIU locks a sandbox's network while dumping it, with a
-    /// `criu_path` built with images/criu's patches: `skip` takes no lock
+    /// `criu_path` built with `images/criu/build.sh`: `skip` takes no lock
     /// (restores close saved TCP connections anyway, and the iptables lock
     /// and unlock cost about 120 ms per dump and again per restore);
     /// `iptables` is CRIU's own default. Any other CRIU uses `iptables`.
@@ -268,8 +269,8 @@ pub struct ContainerConfig {
     /// Runs each new sandbox in its own user namespace: its root is an
     /// unprivileged host id from a range no other sandbox on the node
     /// holds. runc only. Restores keep the mode their dump was taken in;
-    /// restoring a dump taken in one needs `criu_path` with images/criu's
-    /// patches (`userns-base`).
+    /// restoring a dump taken in one needs `criu_path` built with
+    /// `images/criu/build.sh` (`userns-base`).
     #[config(env = "AENV_CONTAINER_USER_NAMESPACE", default = false)]
     pub user_namespace: bool,
     /// With `user_namespace`, the first host id of the sandboxes' ranges:

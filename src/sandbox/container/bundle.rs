@@ -251,8 +251,8 @@ pub(super) struct BundleSpec<'a> {
     pub block_devices: &'a [(u64, u64)],
     /// An LXCFS mount whose `proc/` files replace the host's in `/proc`.
     pub lxcfs_root: Option<&'a Path>,
-    /// CRIU dumps this container without locking its network (a CRIU with
-    /// images/criu's patch 0003 and `container.criu_network_lock = "skip"`).
+    /// CRIU dumps this container without locking its network (AgentENV's CRIU
+    /// fork and `container.criu_network_lock = "skip"`).
     pub network_lock_skip: bool,
 }
 

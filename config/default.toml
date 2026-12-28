@@ -64,7 +64,7 @@ dump_lazy_hotset_remap = false
 # resumes) map their dump's memory copy-on-write instead of copying it, so
 # sandboxes restored from one dump share its pages, and their own snapshots,
 # forks and pauses dump only the pages written since. Needs a CRIU built with
-# images/criu's patch, named by criu_path.
+# images/criu/build.sh, named by criu_path.
 shared_pages = false
 # With shared_pages, madvise(MADV_DONTNEED) on memory mapped from a dump:
 # "fail" refuses it with EINVAL; "reread" drops the pages, which then read
@@ -74,10 +74,10 @@ shared_pages_discard = "fail"
 # With shared_pages, only mappings of at least this many MiB are mapped from
 # the dump; smaller ones are copied. 0 maps any.
 shared_pages_min_vma_mb = 0
-# Map long runs from later chain layers too (requires CRIU patch 0012).
+# Map long runs from later chain layers too (requires AgentENV's CRIU fork, --share-upper-map).
 shared_pages_upper_map = false
-# With shared_pages and CRIU patch 0005, merge chains in the background
-# at this depth or sooner for large deltas. 0 disables merges.
+# With shared_pages and AgentENV's CRIU fork (criu merge-images), merge chains
+# in the background at this depth or sooner for large deltas. 0 disables merges.
 dump_flatten_depth = 4
 # Keep the shared root when the upper levels total less than this percentage
 # of its size at the depth limit. 0 always merges in full.
@@ -89,12 +89,12 @@ dump_merges_kept = 8
 # criu_path = "/opt/criu-shared/criu"
 # How CRIU locks a sandbox's network while dumping it: "skip" (no lock;
 # restores close saved TCP connections anyway) or "iptables". "skip" needs
-# criu_path built with images/criu's patch 0003; other CRIUs use iptables.
+# criu_path built with images/criu/build.sh; other CRIUs use iptables.
 criu_network_lock = "skip"
 # Run each new sandbox in its own user namespace (runc only): its root is an
 # unprivileged host id from a range no other sandbox on the node holds.
 # Restores keep the mode their dump was taken in; restoring one taken in a
-# user namespace needs criu_path with images/criu's patches.
+# user namespace needs criu_path built with images/criu/build.sh (--userns-base).
 user_namespace = false
 # With user_namespace, the first host id of the ranges: the sandbox on network
 # slot N maps container ids 0..65536 to userns_base + N * 65536 and up.

@@ -3,7 +3,7 @@
 # orphaned processes inside them.
 # Run as root inside the dev container after building the server, ublk daemon
 # and CLI (see the C2 smoke test):
-#   docker exec yzd-aenv-ct-dev bash /src/scripts/tests/container-backend-c3/guest.sh
+#   docker exec aenv-ct-dev bash /src/scripts/tests/container-backend-c3/guest.sh
 set -uo pipefail
 
 BASE=/src/scripts/tests/container-backend-c0/c0.toml
@@ -22,7 +22,7 @@ check() { local label=$1; shift; if "$@"; then pass "$label"; else fail "$label"
 
 start_server() {
     sed 's/^enabled_backends = .*/enabled_backends = ["container"]/' "$BASE" > /tmp/c3.toml
-    mkdir -p /run/yzd-aenv-ct
+    mkdir -p "${AENV_RUNTIME_PATH:-/run/aenv-ct}"
     AENV_CONFIG_PATH=/tmp/c3.toml API_ADDR=127.0.0.1:$PORT "$SERVER" >> "$LOG" 2>&1 &
     SERVER_PID=$!
     for _ in $(seq 1 240); do

@@ -22,7 +22,7 @@
 # layout:
 #   docker exec -e SNAP_TOOLS_VERSION=0.1.2-dev.3 \
 #     -e 'SNAP_TOOLS_URL=ocidir:///state/tools-oci:{version}' \
-#     yzd-aenv-ct-dev bash /src/scripts/tests/container-backend-snapshot/snapshot.sh
+#     aenv-ct-dev bash /src/scripts/tests/container-backend-snapshot/snapshot.sh
 # SNAP_RUNTIME=crun runs it under crun (default runc). SNAP_PRE_DUMP_MIN_MB
 # (e.g. 0: always pre-dump) and SNAP_DUMP_COMPRESSION (none or zstd) set
 # the node's container.pre_dump_min_mb and container.dump_compression.
@@ -37,7 +37,7 @@ ENVD_PORT=49983
 IMAGE=${SNAP_IMAGE:-docker.io/library/ubuntu:22.04}
 RUNTIME=${SNAP_RUNTIME:-runc}
 LOG=/state/snapshot-server.log
-RUNTIME_ROOT=/run/yzd-aenv-ct/container/runtime
+RUNTIME_ROOT="${AENV_RUNTIME_PATH:-/run/aenv-ct}/container/runtime"
 CAPTURES=$AENV_HOME_PATH/container/fork-captures
 DUMPS=$AENV_HOME_PATH/container/dump-cache
 RESTORE_CONCURRENCY=4
@@ -58,7 +58,7 @@ start_server() {
     if [ -n "${SNAP_TOOLS_VERSION:-}" ]; then
         sed -i "/^\[tools\]/a version = \"$SNAP_TOOLS_VERSION\"\nurl = \"$SNAP_TOOLS_URL\"" /tmp/snapshot.toml
     fi
-    mkdir -p /run/yzd-aenv-ct
+    mkdir -p "${AENV_RUNTIME_PATH:-/run/aenv-ct}"
     AENV_CONFIG_PATH=/tmp/snapshot.toml API_ADDR=127.0.0.1:$PORT "$SERVER" >> "$LOG" 2>&1 &
     SERVER_PID=$!
     for _ in $(seq 1 240); do

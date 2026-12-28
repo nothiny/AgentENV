@@ -131,8 +131,8 @@ Within that, each sandbox gets:
 
 ## Shared memory pages (prototype)
 
-With `container.shared_pages = true` and a CRIU built with `images/criu`'s
-patch (`container.criu_path`), restored sandboxes map their dump's memory
+With `container.shared_pages = true` and a CRIU built with `images/criu/build.sh`
+(`container.criu_path`), restored sandboxes map their dump's memory
 copy-on-write from the node's dump cache instead of copying it. That covers
 snapshot launches, full fork children and resumes. Sandboxes restored from one
 dump share its pages, and a page is copied only when a sandbox writes it.
@@ -205,11 +205,11 @@ their page images in, since those must outlive the server or leave the node.
 
 Each pause, fork or snapshot of a sandbox that maps a dump adds a level to
 its chain. A restore maps each run of pages from the chain's oldest dump and
-reads over it only what later levels changed (images/criu's patch 0004), so
-a resume costs what the chain wrote, not its depth.
+reads over it only what later levels changed (`--share-root-map` in AgentENV's
+CRIU fork), so a resume costs what the chain wrote, not its depth.
 
 Once the chain has `dump_flatten_depth` levels above its root (4 by default),
-the node runs `criu merge-images` in the background (patch 0005). If those
+the node runs `criu merge-images` in the background (AgentENV's CRIU fork). If those
 levels together occupy less than `dump_flatten_keep_root_max_pct` percent
 of the root (25 by default) and CRIU supports `--keep-root`, it combines
 only those levels. Siblings keep sharing the root. Otherwise it rewrites
@@ -226,8 +226,8 @@ this count pins more files, even when the dump cache exceeds its size target.
 With `dump_share_label`, the node deduplicates background jobs and reuses
 their results only within the same sharing scope.
 
-Every dump runs with CRIU's `network-lock skip` when the CRIU has patch 0003
-(`criu_network_lock`). Restores close the TCP connections a dump saved, so
+Every dump runs with CRIU's `network-lock skip` when CRIU supports
+`network_lock_rpc_config` (`criu_network_lock`, built by `images/criu/build.sh`). Restores close the TCP connections a dump saved, so
 the iptables lock protects nothing, and it costs about 120 ms per dump and
 again per restore.
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check CRIU 4.1.1 merge-images with synthetic page images, without a running sandbox.
+"""Check CRIU merge-images with synthetic page images, without a running sandbox.
 
 Run with the same capabilities and SHARED_CRIU as criu.sh.
 """
