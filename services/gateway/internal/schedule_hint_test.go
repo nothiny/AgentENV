@@ -160,6 +160,24 @@ func TestParseNewColdSandboxHint(t *testing.T) {
 			t.Fatalf("images = %v", got)
 		}
 	})
+
+	t.Run("derives backend from isolation when backend omitted", func(t *testing.T) {
+		cases := []struct {
+			body string
+			want string
+		}{
+			{`{"image":"img","isolation":"container"}`, "container"},
+			{`{"image":"img","isolation":"vm"}`, "firecracker"},
+			{`{"image":"img","backend":"container","isolation":"vm"}`, "container"},
+			{`{"image":"img","isolation":"unknown"}`, ""},
+		}
+		for _, tc := range cases {
+			hint := parseNewColdSandboxHint([]byte(tc.body))
+			if got := hint.GetBackend(); got != tc.want {
+				t.Fatalf("body %s: backend = %q, want %q", tc.body, got, tc.want)
+			}
+		}
+	})
 }
 
 func TestCaptureRequestBodyNil(t *testing.T) {

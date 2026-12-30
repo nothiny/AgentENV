@@ -94,6 +94,15 @@ pub(super) fn open_beneath(root: &Path, sub_path: &Path) -> Result<OwnedFd> {
         if index + 1 < components.len() && !is_dir(&next)? {
             bail!("subPath component {} is not a directory", name.display());
         }
+        if index + 1 == components.len() {
+            let kind = file_type(&next).context("stat subPath target")?;
+            if !matches!(kind, SFlag::S_IFDIR | SFlag::S_IFREG) {
+                bail!(
+                    "subPath {} refers to an unsupported special file type",
+                    sub_path.display()
+                );
+            }
+        }
         current = next;
     }
     Ok(current)
@@ -185,5 +194,15 @@ mod tests {
         let temp = fixture();
         let err = open_beneath(&temp.path().join("root"), Path::new("data/file/x")).unwrap_err();
         assert!(err.to_string().contains("not a directory"), "{err:#}");
+    }
+
+    #[test]
+    fn refuses_special_files_as_subpath_target() {
+        let temp = fixture();
+        let root = temp.path().join("root");
+        let fifo = root.join("data/pipe");
+        nix::unistd::mkfifo(&fifo, Mode::from_bits_truncate(0o644)).unwrap();
+        let err = open_beneath(&root, Path::new("data/pipe")).unwrap_err();
+        assert!(err.to_string().contains("special file"), "{err:#}");
     }
 }

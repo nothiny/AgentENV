@@ -21,7 +21,7 @@
 //! must outlive the server (a pause, a self-contained snapshot) gets the
 //! files themselves instead of the links ([`LazyStore::materialize`]).
 
-use std::collections::{BTreeMap, BinaryHeap, HashMap};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::os::unix::fs::FileExt;
@@ -76,9 +76,24 @@ struct Shared {
     tree: Mutex<Tree>,
     queue: Mutex<Queue>,
     queued: Condvar,
+    demand_queue: Mutex<DemandQueue>,
+    demand_queued: Condvar,
     runtime: tokio::runtime::Handle,
     delay: Duration,
     live_workers: AtomicUsize,
+}
+
+#[derive(Default)]
+struct DemandQueue {
+    jobs: VecDeque<DemandJob>,
+    closed: bool,
+}
+
+struct DemandJob {
+    level: Arc<LazyLevel>,
+    from: u64,
+    len: u64,
+    reply: fuser::ReplyData,
 }
 
 #[derive(Default)]
@@ -159,9 +174,17 @@ struct Chunks {
 }
 
 impl LazyStore {
-    pub(super) fn new(root: &Path, workers: usize) -> Result<Self> {
-        let runtime =
-            tokio::runtime::Handle::try_current().context("lazy dump levels need a runtime")?;
+    pub(super) fn new(
+        root: &Path,
+        workers: usize,
+        runtime: Option<tokio::runtime::Handle>,
+    ) -> Result<Self> {
+        let runtime = match runtime {
+            Some(handle) => handle,
+            None => {
+                tokio::runtime::Handle::try_current().context("lazy dump levels need a runtime")?
+            }
+        };
         let delay = network_delay();
         let mount = root.join("lazy");
         Ok(Self {
@@ -173,6 +196,8 @@ impl LazyStore {
                 }),
                 queue: Mutex::new(Queue::default()),
                 queued: Condvar::new(),
+                demand_queue: Mutex::new(DemandQueue::default()),
+                demand_queued: Condvar::new(),
                 runtime,
                 delay,
                 live_workers: AtomicUsize::new(0),
@@ -224,6 +249,19 @@ impl LazyStore {
                     .name(format!("dump-fetch-{index}"))
                     .spawn(move || fetch_jobs(&shared))
                     .expect("spawn a dump fetcher");
+            }
+            // Dedicated OS threads for FUSE demand reads keep demand misses
+            // off Tokio's blocking pool, avoiding nested `spawn_blocking`
+            // starvation when `PosixFsBackend::read_blob_range` also uses
+            // Tokio's blocking pool.
+            let demand_workers = (self.workers.saturating_mul(2)).clamp(4, 16);
+            for index in 0..demand_workers {
+                let shared = Arc::clone(&self.shared);
+                shared.live_workers.fetch_add(1, Ordering::AcqRel);
+                std::thread::Builder::new()
+                    .name(format!("dump-demand-{index}"))
+                    .spawn(move || demand_jobs(&shared))
+                    .expect("spawn a dump demand reader");
             }
         });
     }
@@ -394,23 +432,36 @@ impl LazyStore {
     /// outlive the server (a pause) or leave the node whole (a
     /// self-contained snapshot) cannot lean on this mount.
     pub(super) fn materialize(&self, dir: &Path) -> Result<usize> {
+        let mount = std::fs::canonicalize(&self.mount).unwrap_or_else(|_| self.mount.clone());
+        self.materialize_in(dir, &mount)
+    }
+
+    fn materialize_in(&self, dir: &Path, mount: &Path) -> Result<usize> {
+        struct StagingFileGuard(Option<PathBuf>);
+        impl Drop for StagingFileGuard {
+            fn drop(&mut self) {
+                if let Some(path) = self.0.take() {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
+
         let mut replaced = 0;
         for entry in std::fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
             let entry = entry?;
             let path = entry.path();
             let kind = entry.file_type()?;
             if kind.is_dir() {
-                replaced += self.materialize(&path)?;
+                replaced += self.materialize_in(&path, mount)?;
                 continue;
             }
             if !kind.is_symlink() {
                 continue;
             }
-            let mount = std::fs::canonicalize(&self.mount).unwrap_or_else(|_| self.mount.clone());
             let Ok(target) = std::fs::canonicalize(&path) else {
                 bail!("{} links to nothing", path.display());
             };
-            let Ok(rest) = target.strip_prefix(&mount) else {
+            let Ok(rest) = target.strip_prefix(mount) else {
                 continue;
             };
             let mut parts = rest.iter();
@@ -438,6 +489,7 @@ impl LazyStore {
                 .find(|(file, ..)| *file == name)
                 .with_context(|| format!("lazy dump level {hex} has no {name}"))?;
             let staging = path.with_extension("lazy-tmp");
+            let mut staging_guard = StagingFileGuard(Some(staging.clone()));
             {
                 let out = File::create(&staging)
                     .with_context(|| format!("create {}", staging.display()))?;
@@ -453,6 +505,7 @@ impl LazyStore {
             }
             std::fs::rename(&staging, &path)
                 .with_context(|| format!("replace {}", path.display()))?;
+            staging_guard.0 = None;
             replaced += 1;
         }
         Ok(replaced)
@@ -524,6 +577,14 @@ impl Drop for LazyStore {
             queue.jobs.clear();
         }
         self.shared.queued.notify_all();
+        {
+            let mut demand = self.shared.demand_queue.lock().unwrap();
+            demand.closed = true;
+            while let Some(job) = demand.jobs.pop_front() {
+                job.reply.error(libc::EIO);
+            }
+        }
+        self.shared.demand_queued.notify_all();
         // The session unmounts as it goes.
         self.session.lock().unwrap().take();
     }
@@ -666,6 +727,50 @@ impl Drop for LazyLevel {
             warn!(path = %self.data_path.display(), error = %err, "failed to remove a lazy dump level's bytes");
         }
         info!(level = %self.hex, "lazy dump level released");
+    }
+}
+
+/// Dedicated OS worker servicing FUSE demand reads outside Tokio's blocking pool.
+fn demand_jobs(shared: &Shared) {
+    struct WorkerGuard<'a>(&'a AtomicUsize);
+    impl Drop for WorkerGuard<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+    let _guard = WorkerGuard(&shared.live_workers);
+    loop {
+        let job = {
+            let mut queue = shared.demand_queue.lock().unwrap();
+            loop {
+                if queue.closed {
+                    return;
+                }
+                if let Some(job) = queue.jobs.pop_front() {
+                    break job;
+                }
+                queue = shared.demand_queued.wait(queue).unwrap();
+            }
+        };
+        let read = job
+            .level
+            .ensure(job.from, job.from + job.len, true)
+            .and_then(|()| {
+                let mut buf = vec![0u8; job.len as usize];
+                job.level.data.read_exact_at(&mut buf, job.from)?;
+                Ok(buf)
+            });
+        match read {
+            Ok(buf) => job.reply.data(&buf),
+            Err(err) => {
+                warn!(
+                    level = %job.level.hex,
+                    error = %format_args!("{err:#}"),
+                    "read of a lazy dump level failed"
+                );
+                job.reply.error(libc::EIO);
+            }
+        }
     }
 }
 
@@ -861,23 +966,20 @@ impl fuser::Filesystem for Fs {
         };
         let offset = offset.max(0) as u64;
         let len = u64::from(size).min(file_size.saturating_sub(offset));
-        // A miss waits on the network: answer from another thread, so this
-        // one serves the other reads meanwhile.
-        self.shared.runtime.spawn_blocking(move || {
-            let from = at + offset;
-            let read = level.ensure(from, from + len, true).and_then(|()| {
-                let mut buf = vec![0u8; len as usize];
-                level.data.read_exact_at(&mut buf, from)?;
-                Ok(buf)
-            });
-            match read {
-                Ok(buf) => reply.data(&buf),
-                Err(err) => {
-                    warn!(level = %level.hex, error = %format_args!("{err:#}"), "read of a lazy dump level failed");
-                    reply.error(libc::EIO);
-                }
-            }
+        let from = at + offset;
+        let mut queue = self.shared.demand_queue.lock().unwrap();
+        if queue.closed {
+            reply.error(libc::EIO);
+            return;
+        }
+        queue.jobs.push_back(DemandJob {
+            level,
+            from,
+            len,
+            reply,
         });
+        drop(queue);
+        self.shared.demand_queued.notify_one();
     }
 
     fn readdir(
@@ -953,7 +1055,7 @@ pub(super) mod tests {
     /// A level of 3 MiB of page images after 1 KiB of other files, served
     /// without a mount.
     pub(in super::super) fn unmounted_test_level(root: &Path) -> Result<Arc<LazyLevel>> {
-        let store = LazyStore::new(root, 1)?;
+        let store = LazyStore::new(root, 1, None)?;
         let (layer, _) = layer(vec![0u8; 8192], &[("pages-1.img", 0, 8192)]);
         Ok(served(&store, &layer))
     }
@@ -1011,7 +1113,7 @@ pub(super) mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_read_fetches_only_the_chunks_it_needs() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let store = LazyStore::new(temp.path(), 1)?;
+        let store = LazyStore::new(temp.path(), 1, None)?;
         let bytes: Vec<u8> = (0..(1024 + (3 << 20))).map(|i| (i % 251) as u8).collect();
         let (layer, source) = layer(
             bytes.clone(),
@@ -1057,7 +1159,7 @@ pub(super) mod tests {
         }
 
         let temp = tempfile::tempdir()?;
-        let store = LazyStore::new(temp.path(), 1)?;
+        let store = LazyStore::new(temp.path(), 1, None)?;
         let (mut layer, bytes) = self::layer(
             vec![17; 3 * CHUNK as usize],
             &[("pages-1.img", 0, 3 * CHUNK)],
@@ -1091,7 +1193,7 @@ pub(super) mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn deltas_precede_hot_ranges_and_the_root() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let store = LazyStore::new(temp.path(), 1)?;
+        let store = LazyStore::new(temp.path(), 1, None)?;
         let (layer, _) = layer(
             vec![0; 1024 + (20 << 20)],
             &[("pages-1.img", 1024, 20 << 20)],
@@ -1163,7 +1265,7 @@ pub(super) mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_released_level_takes_its_bytes() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let store = LazyStore::new(temp.path(), 1)?;
+        let store = LazyStore::new(temp.path(), 1, None)?;
         let (layer, _) = layer(vec![1; 4096 * 3], &[("pages-1.img", 4096, 8192)]);
         let level = served(&store, &layer);
         let data = level.data_path.clone();
@@ -1177,9 +1279,9 @@ pub(super) mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn dropping_store_stops_background_fetch_workers() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let store = LazyStore::new(temp.path(), 2)?;
+        let store = LazyStore::new(temp.path(), 2, None)?;
         store.start_workers();
-        assert_eq!(store.shared.live_workers.load(Ordering::Acquire), 2);
+        assert_eq!(store.shared.live_workers.load(Ordering::Acquire), 6);
         let weak_shared = Arc::downgrade(&store.shared);
         drop(store);
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -1193,13 +1295,43 @@ pub(super) mod tests {
         Ok(())
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn explicit_node_runtime_survives_ephemeral_caller_runtime_shutdown() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let node_handle = tokio::runtime::Handle::current();
+        let bytes: Vec<u8> = (0..8192).map(|i| (i % 251) as u8).collect();
+        let (layer, _) = layer(bytes.clone(), &[("pages-1.img", 0, 8192)]);
+
+        // Initialize the LazyStore from a throwaway current-thread runtime (mirroring
+        // TemplateBuildRunner), then drop that runtime before performing reads.
+        let temp_path = temp.path().to_path_buf();
+        let store = std::thread::spawn(move || -> Result<LazyStore> {
+            let ephemeral = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            ephemeral.block_on(async move { LazyStore::new(&temp_path, 1, Some(node_handle)) })
+        })
+        .join()
+        .unwrap()?;
+
+        let level = served(&store, &layer);
+        let level2 = Arc::clone(&level);
+        std::thread::spawn(move || level2.ensure(0, 8192, true))
+            .join()
+            .unwrap()?;
+        let mut got = vec![0u8; 8192];
+        level.data.read_exact_at(&mut got, 0)?;
+        assert_eq!(got, bytes);
+        Ok(())
+    }
+
     /// Needs root and /dev/fuse: `cargo test -- --ignored lazy::tests::served`.
     #[tokio::test(flavor = "multi_thread")]
     #[ignore]
     async fn served_files_read_as_criu_reads_them() -> Result<()> {
         use std::os::fd::AsRawFd;
         let temp = tempfile::tempdir()?;
-        let store = Arc::new(LazyStore::new(temp.path(), 2)?);
+        let store = Arc::new(LazyStore::new(temp.path(), 2, None)?);
         let bytes: Vec<u8> = (0..(512 + (2 << 20))).map(|i| (i % 253) as u8).collect();
         let (layer, _) = layer(bytes.clone(), &[("pages-1.img", 512, 2 << 20)]);
         let level = store.register(&layer, layer.hex())?.expect("a level");

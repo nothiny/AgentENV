@@ -926,6 +926,15 @@ impl Slot {
         Ok(())
     }
 
+    pub(super) fn disarm_cleanup(&mut self) {
+        self.cleanup_armed = false;
+    }
+
+    #[cfg(test)]
+    pub(super) fn arm_cleanup_for_test(&mut self) {
+        self.cleanup_armed = true;
+    }
+
     /// Add an IPv4 address to an interface without setting broadcast address.
     /// This is needed for /31 point-to-point links (RFC 3021) where there is no
     /// broadcast address. The rtnetlink crate's AddressMessageBuilder incorrectly

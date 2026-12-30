@@ -1661,6 +1661,57 @@ async fn pause_succeeds_and_releases_metrics_even_when_stop_fails_after_snapshot
 }
 
 #[tokio::test]
+async fn pause_keeps_pausing_state_until_old_runtime_stop_finishes() -> Result<()> {
+    setup();
+    let behavior = Arc::new(MockBehavior::new());
+    behavior.push_action(
+        MockOperation::Stop,
+        MockAction::SucceedAfter(Duration::from_millis(120)),
+    );
+    let orchestrator =
+        Arc::new(make_orchestrator_with_factory(MockBackendFactory::with_behavior(behavior)).await);
+    let created = orchestrator
+        .create_sandbox(create_request(Some(60), &[]))
+        .await?;
+    let sandbox_id = created.id;
+
+    let pause_orch = Arc::clone(&orchestrator);
+    let pause_task = tokio::spawn(async move { pause_orch.pause_sandbox(sandbox_id).await });
+
+    // Wait briefly so pause has persisted and entered `sandbox.stop().await`.
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let during_stop = orchestrator
+        .get_sandbox(&sandbox_id)
+        .await?
+        .expect("sandbox metadata exists while stopping");
+    assert_eq!(
+        during_stop.state,
+        SandboxState::Pausing,
+        "pause must not publish Paused before old runtime stop() completes"
+    );
+
+    let resume_err = orchestrator
+        .resume_sandbox(sandbox_id, NewTimeout::Set(Duration::from_secs(60)))
+        .await
+        .expect_err("resume must be refused while old runtime is still stopping");
+    assert!(matches!(
+        resume_err,
+        OrchestratorError::InvalidSandboxState {
+            state: SandboxState::Pausing,
+            ..
+        }
+    ));
+
+    pause_task.await.expect("pause task panicked")?;
+    let paused = orchestrator
+        .get_sandbox(&sandbox_id)
+        .await?
+        .expect("sandbox metadata exists after pause");
+    assert_eq!(paused.state, SandboxState::Paused);
+    Ok(())
+}
+
+#[tokio::test]
 async fn pause_terminal_failure_removes_sandbox_and_metrics() -> Result<()> {
     setup();
     let behavior = Arc::new(MockBehavior::new());

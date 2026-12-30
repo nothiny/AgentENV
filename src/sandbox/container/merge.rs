@@ -250,6 +250,7 @@ mod tests {
             dir.join("cache"),
             capacity,
             LazyCacheConfig::default(),
+            None,
         ))
     }
 
@@ -313,7 +314,7 @@ mod tests {
             dump_merge_concurrency: 2,
             ..Default::default()
         };
-        let node = NodeRestores::new(&config, temp.path().join("cache"));
+        let node = NodeRestores::new(&config, temp.path().join("cache"), None);
         let full = node.merges.permits(Full).await;
         let second_full = node.merges.permits(Full);
         tokio::pin!(second_full);
@@ -343,7 +344,7 @@ mod tests {
     fn merges_are_scheduled_and_reused_within_a_share_scope() -> Result<()> {
         use super::super::chain::{levels, merge_keys};
         let temp = tempfile::tempdir()?;
-        let node = NodeRestores::new(&ContainerConfig::default(), temp.path().join("cache"));
+        let node = NodeRestores::new(&ContainerConfig::default(), temp.path().join("cache"), None);
         let dump = temp.path().join("dump");
         std::fs::create_dir(&dump)?;
         std::fs::write(dump.join(SHARE_ID), "shared-id")?;
@@ -370,7 +371,7 @@ mod tests {
             dump_merges_kept: 1,
             ..Default::default()
         };
-        let node = NodeRestores::new(&config, temp.path().join("cache"));
+        let node = NodeRestores::new(&config, temp.path().join("cache"), None);
         let publish = |name: &str| -> Result<_> {
             let dir = temp.path().join(name);
             std::fs::create_dir(&dir)?;
@@ -395,7 +396,8 @@ mod tests {
     #[test]
     fn merges_are_found_by_name_and_replaced_by_later_ones() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let restores = NodeRestores::new(&ContainerConfig::default(), temp.path().join("cache"));
+        let restores =
+            NodeRestores::new(&ContainerConfig::default(), temp.path().join("cache"), None);
         let merge = |name: &str| -> Result<DumpLease> {
             let dir = temp.path().join(name);
             std::fs::create_dir_all(&dir)?;
@@ -480,7 +482,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_flatten_leaves_nothing_and_says_why() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let node = NodeRestores::new(&ContainerConfig::default(), temp.path().join("cache"));
+        let node = NodeRestores::new(&ContainerConfig::default(), temp.path().join("cache"), None);
         let top = temp.path().join("top");
         std::fs::create_dir_all(&top)?;
         std::fs::write(top.join("pages-1.img"), "top")?;

@@ -14,6 +14,10 @@ use tokio::process::{Child, Command};
 
 /// How long one `state` query may take.
 const STATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long short OCI control operations (`pause`, `resume`, `kill`, `delete`, `list`) may take.
+const CONTROL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Upper bound for CRIU `checkpoint` / `pre-dump` invocations so a hung runtime never blocks forever.
+const CHECKPOINT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 
 #[derive(Clone, Debug)]
 pub(super) struct OciRuntime {
@@ -174,11 +178,11 @@ impl OciRuntime {
     }
 
     async fn checked(&self, args: &[&str]) -> Result<()> {
-        let output = self
-            .command()
-            .args(args)
-            .output()
+        let mut command = self.command();
+        command.args(args).kill_on_drop(true);
+        let output = tokio::time::timeout(CONTROL_TIMEOUT, command.output())
             .await
+            .with_context(|| format!("{} {} timed out", self.binary, args.join(" ")))?
             .with_context(|| format!("spawn {} {}", self.binary, args.join(" ")))?;
         if output.status.success() {
             return Ok(());
@@ -328,7 +332,9 @@ impl OciRuntime {
             Dump::Final { criu_config, .. } if self.is_crun() => criu_config,
             _ => None,
         };
-        let result = self.strict_with(&args, criu_config).await;
+        let result = self
+            .strict_with(&args, criu_config, CHECKPOINT_TIMEOUT)
+            .await;
         result.map_err(|err| {
             let errors = criu_errors(&work_dir.join("dump.log"));
             if errors.is_empty() {
@@ -355,19 +361,24 @@ enum Dump<'a> {
 impl OciRuntime {
     /// Runs a command whose failure is an error even if the container is gone.
     async fn strict(&self, args: &[&str]) -> Result<()> {
-        self.strict_with(args, None).await
+        self.strict_with(args, None, CONTROL_TIMEOUT).await
     }
 
     /// [`strict`][Self::strict], with CRIU reading `criu_config`.
-    async fn strict_with(&self, args: &[&str], criu_config: Option<&Path>) -> Result<()> {
+    async fn strict_with(
+        &self,
+        args: &[&str],
+        criu_config: Option<&Path>,
+        timeout: std::time::Duration,
+    ) -> Result<()> {
         let mut command = self.command();
         if let Some(config) = criu_config {
             command.env("CRIU_CONFIG_FILE", config);
         }
-        let output = command
-            .args(args)
-            .output()
+        command.args(args).kill_on_drop(true);
+        let output = tokio::time::timeout(timeout, command.output())
             .await
+            .with_context(|| format!("{} {} timed out", self.binary, args.join(" ")))?
             .with_context(|| format!("spawn {} {}", self.binary, args.join(" ")))?;
         if output.status.success() {
             return Ok(());
@@ -385,11 +396,13 @@ impl OciRuntime {
         if !self.root.exists() {
             return Ok(Vec::new());
         }
-        let output = self
-            .command()
+        let mut command = self.command();
+        command
             .args(["list", "--format", "json"])
-            .output()
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(CONTROL_TIMEOUT, command.output())
             .await
+            .with_context(|| format!("{} list timed out", self.binary))?
             .with_context(|| format!("spawn {} list", self.binary))?;
         if !output.status.success() {
             bail!(

@@ -166,7 +166,12 @@ impl ContainerNodeContext {
             );
         }
 
-        let restores = NodeRestores::new(&config.container, paths.dump_cache_base.clone());
+        let runtime_handle = tokio::runtime::Handle::try_current().ok();
+        let restores = NodeRestores::new(
+            &config.container,
+            paths.dump_cache_base.clone(),
+            runtime_handle,
+        );
         Arc::new(Self {
             app_config: config.clone(),
             runtime: oci,

@@ -10,6 +10,8 @@
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
 use std::sync::Arc;
@@ -27,6 +29,7 @@ pub(crate) const LAYER_FILE: &str = "layer.json";
 /// node's CPUs.
 const ZSTD_WORKERS: u32 = 4;
 const PACK_BUFFER: usize = 1 << 20;
+const WRITE_BEHIND_CHUNK: u64 = 32 << 20;
 
 /// A level packed into an archive.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,7 +107,7 @@ fn pack_level_blocking(dir: &Path, archive: &Path, compressed: bool) -> Result<P
     let writer = BufWriter::with_capacity(
         PACK_BUFFER,
         Hashing {
-            inner: file,
+            inner: WriteBehind::new(file),
             hasher: Sha256::new(),
             bytes: 0,
         },
@@ -125,10 +128,7 @@ fn pack_level_blocking(dir: &Path, archive: &Path, compressed: bool) -> Result<P
         .into_inner()
         .map_err(|err| err.into_error())
         .context("flush dump level archive")?;
-    hashing
-        .inner
-        .sync_data()
-        .context("sync dump level archive")?;
+    hashing.inner.finish().context("sync dump level archive")?;
     Ok(PackedLevel {
         digest: format!("sha256:{}", hex::encode(hashing.hasher.finalize())),
         bytes: hashing.bytes,
@@ -139,6 +139,9 @@ fn pack_level_blocking(dir: &Path, archive: &Path, compressed: bool) -> Result<P
 fn append_level<W: Write>(dir: &Path, names: &[std::ffi::OsString], writer: W) -> Result<W> {
     let mut builder = tar::Builder::new(writer);
     builder.follow_symlinks(false);
+    // Disable GNU sparse headers so uncompressed file offsets remain strictly
+    // `512 + align512(size)` and match the deterministic lazy range index.
+    builder.sparse(false);
     // Without times or owners: linking a level into another chain changes
     // its files' ctime, and must not change its digest.
     builder.mode(tar::HeaderMode::Deterministic);
@@ -150,9 +153,84 @@ fn append_level<W: Write>(dir: &Path, names: &[std::ffi::OsString], writer: W) -
     builder.into_inner().context("finish dump level archive")
 }
 
+/// Streams sequential writeback behind active writes (matching `container/snapshot.rs`)
+/// so large level archives do not stall on a single dirty-page flush burst at the end.
+struct WriteBehind {
+    file: File,
+    written: u64,
+    flushing: u64,
+}
+
+impl WriteBehind {
+    fn new(file: File) -> Self {
+        Self {
+            file,
+            written: 0,
+            flushing: 0,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn sync_range(&self, offset: u64, len: u64, flags: libc::c_uint) {
+        // SAFETY: `self.file` stays open for the duration of the syscall.
+        unsafe {
+            libc::sync_file_range(
+                self.file.as_raw_fd(),
+                offset as libc::off64_t,
+                len as libc::off64_t,
+                flags,
+            );
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn sync_range(&self, _offset: u64, _len: u64, _flags: u32) {}
+
+    fn finish(self) -> std::io::Result<File> {
+        self.file.sync_data()?;
+        Ok(self.file)
+    }
+}
+
+impl Write for WriteBehind {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let written = self.file.write(buf)?;
+        self.written += written as u64;
+        while self.written - self.flushing >= WRITE_BEHIND_CHUNK {
+            #[cfg(target_os = "linux")]
+            {
+                self.sync_range(
+                    self.flushing,
+                    WRITE_BEHIND_CHUNK,
+                    libc::SYNC_FILE_RANGE_WRITE,
+                );
+                if self.flushing >= 2 * WRITE_BEHIND_CHUNK {
+                    self.sync_range(
+                        self.flushing - 2 * WRITE_BEHIND_CHUNK,
+                        WRITE_BEHIND_CHUNK,
+                        libc::SYNC_FILE_RANGE_WAIT_BEFORE
+                            | libc::SYNC_FILE_RANGE_WRITE
+                            | libc::SYNC_FILE_RANGE_WAIT_AFTER,
+                    );
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                self.sync_range(self.flushing, WRITE_BEHIND_CHUNK, 0);
+            }
+            self.flushing += WRITE_BEHIND_CHUNK;
+        }
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
 /// A writer that hashes what it writes.
 struct Hashing {
-    inner: File,
+    inner: WriteBehind,
     hasher: Sha256,
     bytes: u64,
 }
@@ -231,6 +309,37 @@ mod tests {
             .collect::<Result<Vec<_>>>()?;
         names.sort();
         assert_eq!(names, ["core-1.img", "pages-1.img"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_sparse_file_keeps_exact_tar_offsets() -> Result<()> {
+        use std::os::unix::fs::FileExt;
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("level");
+        std::fs::create_dir_all(&dir)?;
+
+        // Create a genuinely sparse file with a 1 MiB hole followed by data,
+        // plus a trailing file whose tar offset would drift if GNU sparse
+        // headers were emitted.
+        let sparse_path = dir.join("pages-1.img");
+        let sparse = File::create(&sparse_path)?;
+        sparse.set_len(2 << 20)?;
+        sparse.write_all_at(b"head-marker", 0)?;
+        sparse.write_all_at(b"tail-marker", (1 << 20) + 4096)?;
+        drop(sparse);
+        std::fs::write(dir.join("z-tail.img"), b"trailing-payload")?;
+
+        let archive = temp.path().join("sparse.tar");
+        let packed = pack_level(dir.clone(), archive.clone(), false).await?;
+        assert_eq!(packed.files.len(), 2);
+
+        let file = File::open(&archive)?;
+        for entry in &packed.files {
+            let mut got = vec![0u8; entry.size as usize];
+            file.read_exact_at(&mut got, entry.offset)?;
+            assert_eq!(got, std::fs::read(dir.join(&entry.name))?, "{}", entry.name);
+        }
         Ok(())
     }
 }

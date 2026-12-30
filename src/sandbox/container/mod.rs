@@ -126,16 +126,18 @@ impl ContainerSandboxFactory {
     /// left by a previous run of this server. Call before serving requests.
     pub async fn reconcile(&self) -> Result<()> {
         let paths = &self.node.paths;
-        let mut failures = Vec::new();
+        let mut container_failures = Vec::new();
         for id in self.node.runtime.list().await? {
             if !id.starts_with(CONTAINER_PREFIX) {
                 continue;
             }
             info!(container = %id, "removing container left by a previous run");
             if let Err(err) = self.node.runtime.delete(&id).await {
-                failures.push(format!("{id}: {err:#}"));
+                container_failures.push(format!("{id}: {err:#}"));
             }
         }
+        let containers_clear = container_failures.is_empty();
+        let mut failures = container_failures;
         let entries = match std::fs::read_dir(&paths.work_base) {
             Ok(entries) => Some(entries),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
@@ -148,11 +150,16 @@ impl ContainerSandboxFactory {
                 failures.push(format!("{}: {err:#}", dir.display()));
             }
         }
-        if failures.is_empty() {
-            fs::remove_stale_tools_mounts(&paths.tools_base)?;
+        // Detaching a stale FUSE mount and clearing shared-tools mounts is safe
+        // once all previous containers are gone, even if an unrelated work_dir
+        // removal failed.
+        if containers_clear {
+            lazy::detach(&paths.dump_cache_base.join("lazy"));
+            if let Err(err) = fs::remove_stale_tools_mounts(&paths.tools_base) {
+                failures.push(format!("remove stale tools mounts: {err:#}"));
+            }
         }
         if failures.is_empty() {
-            lazy::detach(&paths.dump_cache_base.join("lazy"));
             for (dir, what) in [
                 (&paths.layers_base, "sealed layers"),
                 (&paths.captures_base, "fork captures"),
@@ -677,10 +684,10 @@ impl ContainerSandbox {
     }
 
     /// Thaws frozen filesystems and resumes cgroup-paused container processes.
+    /// Never resumes processes if thawing a filesystem failed.
     async fn thaw_paused(&mut self) -> Result<()> {
-        let thawed = self.storage.thaw_frozen();
-        let resumed = self.node.runtime.resume(&self.container_id).await;
-        thawed.and(resumed)
+        self.storage.thaw_frozen()?;
+        self.node.runtime.resume(&self.container_id).await
     }
 
     /// Dumps a cgroup-paused container into `root` and seals rootfs + drives
@@ -749,7 +756,7 @@ impl ContainerSandbox {
         let tools_image_config = self.storage.tools_image_config()?;
         let dir = fork::CaptureDir::create(&self.node.paths.captures_base)
             .map_err(SandboxCaptureError::recoverable)?;
-        let (criu_dir, rootfs_image_config, _) = self
+        let (criu_dir, rootfs_image_config, _, _) = self
             .capture_frozen(dir.path(), "container-fork-seal", "a full fork", false)
             .await?;
         if self.lineage.shared_pages() {
@@ -810,7 +817,12 @@ impl ContainerSandbox {
         failpoint: &str,
         purpose: &str,
         collect_hot: bool,
-    ) -> SandboxCaptureResult<(PathBuf, PathBuf, hotset::VirtualPages)> {
+    ) -> SandboxCaptureResult<(
+        PathBuf,
+        PathBuf,
+        hotset::VirtualPages,
+        Vec<(String, PathBuf)>,
+    )> {
         self.storage.refuse_writable_attached_drives()?;
         if self.has_exited() {
             return Err(SandboxCaptureError::terminal(anyhow!(
@@ -891,7 +903,8 @@ impl ContainerSandbox {
                 .map_err(SandboxCaptureError::recoverable)?;
             phases.filesystems = Some(phase.elapsed());
             let phase = Instant::now();
-            self.storage
+            let sealed_volumes = self
+                .storage
                 .seal_volumes()
                 .await
                 .map_err(SandboxCaptureError::from)?;
@@ -902,7 +915,7 @@ impl ContainerSandbox {
                 .restack_rootfs(&self.node.paths.layers_base)
                 .await;
             phases.restack = Some(phase.elapsed());
-            restacked
+            restacked.map(|rootfs| (rootfs, sealed_volumes))
         }
         .await;
 
@@ -910,10 +923,10 @@ impl ContainerSandbox {
         let resumed = self.thaw_paused().await;
         phases.thaw = Some(phase.elapsed());
         let frozen = frozen_started.elapsed();
-        let rootfs_image_config = match sealed {
-            Ok(image_config) => {
+        let (rootfs_image_config, sealed_volumes) = match sealed {
+            Ok(captured) => {
                 resumed.map_err(SandboxCaptureError::terminal)?;
-                image_config
+                captured
             }
             Err(err) => return Err(capture_failure(err, resumed)),
         };
@@ -937,7 +950,7 @@ impl ContainerSandbox {
             thaw_ms = millis(phases.thaw),
             "container captured for {purpose}"
         );
-        Ok((criu_dir, rootfs_image_config, hot))
+        Ok((criu_dir, rootfs_image_config, hot, sealed_volumes))
     }
 
     fn snapshot_manifest(
@@ -1505,11 +1518,15 @@ impl ContainerSandbox {
     }
 
     async fn stop_inner(&mut self) -> Result<()> {
-        self.lineage.release_all();
+        // Release the restore gate immediately, but keep mapped dump leases
+        // alive until container processes have exited so live FUSE mmaps do
+        // not fault on ENOENT during teardown.
+        self.lineage.release_restore_permit();
         if let Some(envd) = self.process.envd.take() {
             envd.invalidate();
         }
         let mut failures = Vec::new();
+        let mut processes_exited = true;
         if let Some(mut exited) = self.process.exited.take() {
             if exited.borrow().is_none() {
                 // Thaw frozen volumes first so processes blocked in writeback can receive SIGKILL.
@@ -1524,6 +1541,8 @@ impl ContainerSandbox {
                     .is_err()
                     && !self.wait_out_blocked_io(&mut exited).await
                 {
+                    processes_exited = false;
+                    self.process.exited = Some(exited);
                     failures.push(format!(
                         "container did not exit within {}s",
                         STOP_TIMEOUT.as_secs()
@@ -1533,6 +1552,9 @@ impl ContainerSandbox {
         }
         if let Err(err) = self.node.runtime.delete(&self.container_id).await {
             failures.push(format!("delete: {err:#}"));
+        }
+        if processes_exited {
+            self.lineage.release_all();
         }
         if let Some(path) = self.network.guest_netns.take() {
             if let Err(err) = netns::remove_netns(&path) {
@@ -1719,7 +1741,7 @@ impl SandboxBackend for ContainerSandbox {
                 && matches!(layout, SnapshotDumpLayout::Chain);
             (layout, remap_hot, config.dump_compression)
         };
-        let (criu_dir, rootfs_image_config, hot_pages) = self
+        let (criu_dir, rootfs_image_config, hot_pages, sealed_volumes) = self
             .capture_frozen(
                 dir.path(),
                 "container-snapshot-seal",
@@ -1727,6 +1749,9 @@ impl SandboxBackend for ContainerSandbox {
                 remap_hot,
             )
             .await?;
+        let captured_volumes =
+            SandboxStorage::stage_volume_snapshots(&sealed_volumes, &dir.path().join("volumes"))
+                .await?;
         let hold = layers::LayerHold::new(self.storage.layers.inherit());
         let archive = dir.path().join("criu.tar");
         let dump_id = uuid::Uuid::now_v7().simple().to_string();
@@ -1817,7 +1842,25 @@ impl SandboxBackend for ContainerSandbox {
                 std::mem::take(&mut hot),
             )?;
             let kept = dumps::scoped(self.profile.dump_scope.as_ref(), &dump_id);
-            if let Err(err) = self.node.restores.dumps.adopt(&kept, &criu_dir) {
+            if self.lineage.shared_pages() {
+                match self.node.restores.dumps.adopt_and_lease(&kept, &criu_dir) {
+                    Ok(lease) => self.lineage.rebase(
+                        &self.container_id,
+                        &self.node,
+                        self.profile.dump_scope.as_ref(),
+                        lease,
+                    ),
+                    Err(err) => {
+                        warn!(
+                            dump = %criu_dir.display(),
+                            error = %format_args!("{err:#}"),
+                            "failed to keep the snapshot dump for launches or rebase; later dumps may write copied memory whole"
+                        );
+                        std::fs::remove_dir_all(&criu_dir)
+                            .with_context(|| format!("remove {}", criu_dir.display()))?;
+                    }
+                }
+            } else if let Err(err) = self.node.restores.dumps.adopt(&kept, &criu_dir) {
                 warn!(
                     dump = %criu_dir.display(),
                     error = %format_args!("{err:#}"),
@@ -1825,30 +1868,13 @@ impl SandboxBackend for ContainerSandbox {
                 );
                 std::fs::remove_dir_all(&criu_dir)
                     .with_context(|| format!("remove {}", criu_dir.display()))?;
-            } else if self.lineage.shared_pages() {
-                let kept_lease = match self.node.restores.dumps.existing(&kept) {
-                    Some(lease) => Ok(lease),
-                    None => self.node.restores.dumps.acquire(&kept, &archive).await,
-                };
-                match kept_lease {
-                    Ok(lease) => self.lineage.rebase(
-                        &self.container_id,
-                        &self.node,
-                        self.profile.dump_scope.as_ref(),
-                        lease,
-                    ),
-                    Err(err) => warn!(
-                        container = %self.container_id,
-                        error = %format_args!("{err:#}"),
-                        "cannot build later dumps on the snapshot's; they write copied memory whole"
-                    ),
-                }
             }
             Ok::<_, anyhow::Error>(manifest)
         }
         .await
         .map_err(SandboxCaptureError::recoverable)?;
-        Ok(CapturedSandboxSnapshot::new(manifest, (dir, hold)))
+        Ok(CapturedSandboxSnapshot::new(manifest, (dir, hold))
+            .with_volume_image_configs(captured_volumes))
     }
 
     async fn snapshot_volumes(&mut self) -> SandboxCaptureResult<()> {
@@ -1861,6 +1887,7 @@ impl SandboxBackend for ContainerSandbox {
             self.storage
                 .seal_volumes()
                 .await
+                .map(|_| ())
                 .map_err(SandboxCaptureError::from)?;
             self.storage.restack_rootfs(&layers_base).await
         }
@@ -1965,6 +1992,7 @@ impl SandboxBackend for ContainerSandbox {
                 .storage
                 .seal_volumes()
                 .await
+                .map(|_| ())
                 .map_err(SandboxCaptureError::from),
             Err(err) => Err(SandboxCaptureError::recoverable(err)),
         };
@@ -2052,7 +2080,8 @@ mod tests {
             dump_cache_base: root.join("dumps"),
         };
         let app_config = crate::cfg::ConfigManager::global_config().clone();
-        let restores = NodeRestores::new(&app_config.container, paths.dump_cache_base.clone());
+        let restores =
+            NodeRestores::new(&app_config.container, paths.dump_cache_base.clone(), None);
         ContainerSandboxFactory {
             node: Arc::new(ContainerNodeContext {
                 app_config,

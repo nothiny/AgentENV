@@ -89,7 +89,11 @@ pub(super) struct NodeRestores {
 }
 
 impl NodeRestores {
-    pub(super) fn new(config: &ContainerConfig, dump_root: PathBuf) -> Arc<Self> {
+    pub(super) fn new(
+        config: &ContainerConfig,
+        dump_root: PathBuf,
+        runtime: Option<tokio::runtime::Handle>,
+    ) -> Arc<Self> {
         let concurrency = config.restore_concurrency;
         let dump_capacity = config.dump_cache_mb.saturating_mul(1 << 20);
         Arc::new(Self {
@@ -99,6 +103,7 @@ impl NodeRestores {
                 dump_root,
                 dump_capacity,
                 LazyCacheConfig::from(config),
+                runtime,
             )),
             merges: MergeScheduler::new(config),
         })
@@ -154,6 +159,9 @@ pub(super) struct DumpCache {
     /// Bytes of idle dumps to keep; dumps in use are never removed.
     capacity: u64,
     lazy_cfg: LazyCacheConfig,
+    /// Server-lifetime Tokio runtime captured at node initialization so lazy
+    /// FUSE fetches never bind to an ephemeral per-build runtime.
+    runtime: Option<tokio::runtime::Handle>,
     entries: Mutex<HashMap<String, Arc<Entry>>>,
     /// Levels fetched as they are read, once a launch needs one.
     lazy: Mutex<Option<Arc<super::lazy::LazyStore>>>,
@@ -267,19 +275,44 @@ impl Drop for DumpLease {
     }
 }
 
-/// Decrements `entry.usage.holders` if acquiring fails before a [`DumpLease`] is built.
-struct HoldGuard(Option<Arc<Entry>>);
+/// Decrements `entry.usage.holders` if acquiring fails before a [`DumpLease`] is built,
+/// and removes uninitialized failed entries from the map once no waiters remain.
+struct HoldGuard {
+    cache: Arc<DumpCache>,
+    key: String,
+    entry: Option<Arc<Entry>>,
+}
 
 impl HoldGuard {
+    fn new(cache: Arc<DumpCache>, key: String, entry: Arc<Entry>) -> Self {
+        Self {
+            cache,
+            key,
+            entry: Some(entry),
+        }
+    }
+
     fn disarm(&mut self) {
-        self.0 = None;
+        self.entry = None;
     }
 }
 
 impl Drop for HoldGuard {
     fn drop(&mut self) {
-        if let Some(entry) = self.0.take() {
-            entry.usage.lock().unwrap().holders -= 1;
+        if let Some(entry) = self.entry.take() {
+            let mut entries = self.cache.entries.lock().unwrap();
+            let remove = {
+                let mut usage = entry.usage.lock().unwrap();
+                usage.holders -= 1;
+                usage.holders == 0 && !entry.dump.initialized()
+            };
+            if remove
+                && entries
+                    .get(&self.key)
+                    .is_some_and(|e| Arc::ptr_eq(e, &entry))
+            {
+                entries.remove(&self.key);
+            }
         }
     }
 }
@@ -339,11 +372,17 @@ impl Drop for StagingDir {
 }
 
 impl DumpCache {
-    pub(super) fn new(root: PathBuf, capacity: u64, lazy_cfg: LazyCacheConfig) -> Self {
+    pub(super) fn new(
+        root: PathBuf,
+        capacity: u64,
+        lazy_cfg: LazyCacheConfig,
+        runtime: Option<tokio::runtime::Handle>,
+    ) -> Self {
         Self {
             root,
             capacity,
             lazy_cfg,
+            runtime,
             entries: Mutex::new(HashMap::new()),
             lazy: Mutex::new(None),
         }
@@ -362,6 +401,7 @@ impl DumpCache {
         let store = Arc::new(super::lazy::LazyStore::new(
             &self.root,
             self.lazy_cfg.fetch_concurrency,
+            self.runtime.clone(),
         )?);
         *lazy = Some(Arc::clone(&store));
         Ok(store)
@@ -688,7 +728,7 @@ impl DumpCache {
             entry.usage.lock().unwrap().holders += 1;
             entry
         };
-        let mut hold = HoldGuard(Some(Arc::clone(&entry)));
+        let mut hold = HoldGuard::new(Arc::clone(self), key.to_owned(), Arc::clone(&entry));
         let mut source = if entry.dump.initialized() {
             DumpSource::Hit
         } else {
@@ -751,6 +791,33 @@ impl DumpCache {
     /// Adopts an already-unpacked capture directory `dir` (moved on the same
     /// filesystem) under `key`, idle until a launch acquires it.
     pub(super) fn adopt(&self, key: &str, dir: &Path) -> Result<()> {
+        self.adopt_entry(key, dir, 0)?;
+        self.evict();
+        Ok(())
+    }
+
+    /// Atomically adopts `dir` under `key` with an active [`DumpLease`] so
+    /// capacity eviction cannot drop the dump before the caller holds it.
+    pub(super) fn adopt_and_lease(self: &Arc<Self>, key: &str, dir: &Path) -> Result<DumpLease> {
+        let (entry, path) = self.adopt_entry(key, dir, 1)?;
+        let lease = DumpLease {
+            cache: Arc::clone(self),
+            entry,
+            path,
+            source: DumpSource::Hit,
+            lazy_base: 0,
+            lazy_demand_base: 0,
+        };
+        self.evict();
+        Ok(lease)
+    }
+
+    fn adopt_entry(
+        &self,
+        key: &str,
+        dir: &Path,
+        initial_holders: usize,
+    ) -> Result<(Arc<Entry>, PathBuf)> {
         check_key(key)?;
         std::fs::create_dir_all(&self.root)
             .with_context(|| format!("create {}", self.root.display()))?;
@@ -766,20 +833,22 @@ impl DumpCache {
         let bytes = super::snapshot::dir_bytes(&target)?;
         let entry = Arc::new(Entry {
             dump: OnceCell::new_with(Some(Unpacked {
-                path: target,
+                path: target.clone(),
                 bytes,
                 pins,
             })),
             usage: Mutex::new(Usage {
-                holders: 0,
+                holders: initial_holders,
                 last_used: Instant::now(),
             }),
             linked: false,
         });
-        self.entries.lock().unwrap().insert(key.to_owned(), entry);
+        self.entries
+            .lock()
+            .unwrap()
+            .insert(key.to_owned(), Arc::clone(&entry));
         info!(snapshot = key, bytes, "snapshot dump kept from its capture");
-        self.evict();
-        Ok(())
+        Ok((entry, target))
     }
 
     /// Hard-links `dir` (a pause's or fork's dump) into a single-consumer
@@ -1015,6 +1084,7 @@ mod tests {
             dir.join("cache"),
             capacity,
             LazyCacheConfig::default(),
+            None,
         ))
     }
 
@@ -1087,9 +1157,30 @@ mod tests {
         let missing = temp.path().join("b.tar");
         assert!(cache.acquire("snap_b", &missing).await.is_err());
         assert!(cache.cached_for_test().is_empty());
+        assert!(
+            cache.entries.lock().unwrap().is_empty(),
+            "failed uninitialized entry must be removed from cache map"
+        );
         let archive = archive(temp.path(), "b", 4096).await?;
         let lease = cache.acquire("snap_b", &archive).await?;
         assert_eq!(lease.source(), DumpSource::Miss);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn adopt_and_lease_survives_zero_capacity_eviction() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let captured = temp.path().join("capture/criu");
+        std::fs::create_dir_all(&captured)?;
+        std::fs::write(captured.join("pages-1.img"), vec![1u8; 4096])?;
+        let cache = cache(temp.path(), 0);
+        let lease = cache.adopt_and_lease("kept", &captured)?;
+        assert!(lease.path().join("pages-1.img").exists());
+        assert_eq!(cache.cached_for_test(), ["kept"]);
+        let path = lease.path().to_path_buf();
+        drop(lease);
+        assert!(!path.exists());
+        assert!(cache.cached_for_test().is_empty());
         Ok(())
     }
 
@@ -1236,7 +1327,7 @@ mod tests {
             restore_concurrency: 2,
             ..Default::default()
         };
-        let restores = NodeRestores::new(&config, temp.path().join("cache"));
+        let restores = NodeRestores::new(&config, temp.path().join("cache"), None);
         let first = Arc::clone(&restores.gate).acquire_owned().await?;
         let _second = Arc::clone(&restores.gate).acquire_owned().await?;
         let third = Arc::clone(&restores.gate);
@@ -1300,6 +1391,7 @@ mod tests {
             temp.path().join("other"),
             0,
             LazyCacheConfig::default(),
+            None,
         ));
         let held = small.acquire_chain(&layers, &[], None).await?;
         assert!(small
@@ -1362,6 +1454,7 @@ mod tests {
             temp.path().join("cache"),
             0,
             LazyCacheConfig::default(),
+            None,
         ));
         let pin = super::super::lazy::tests::unmounted_test_level(temp.path())?;
         let weak = Arc::downgrade(&pin);

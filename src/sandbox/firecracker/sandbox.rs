@@ -441,10 +441,40 @@ impl SandboxBackend for FirecrackerSandbox {
             .await
             .map_err(SandboxCaptureError::terminal)?;
 
+        let mut volume_image_configs = std::collections::HashMap::new();
+        for drive in &self.launch.common().extra_drives {
+            if drive.read_only() {
+                continue;
+            }
+            let Some(output_dir) = drive.snapshot_output_dir() else {
+                continue;
+            };
+            let sealed_config = output_dir.join("image.json");
+            if !sealed_config.is_file() {
+                continue;
+            }
+            let stage_dir = snapshot_dir.join("volumes").join(drive.drive_id());
+            let staged = super::overlaybd_snapshot::stage_overlaybd_snapshot_from_live_runtime(
+                &sealed_config,
+                &stage_dir,
+                None,
+            )
+            .await
+            .with_context(|| {
+                format!(
+                    "stage captured volume '{}' image config for snapshot",
+                    drive.drive_id()
+                )
+            })
+            .map_err(SandboxCaptureError::recoverable)?;
+            volume_image_configs.insert(drive.drive_id().to_owned(), staged);
+        }
+
         Ok(CapturedSandboxSnapshot::new(
             manifest,
             FirecrackerCaptureArtifacts::new(snapshot_config, snapshot_dir, live_snapshot_root),
-        ))
+        )
+        .with_volume_image_configs(volume_image_configs))
     }
 
     async fn capture_to_dir(

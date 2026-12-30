@@ -531,7 +531,7 @@ pub(super) fn oci_config(spec: &BundleSpec<'_>) -> Value {
             {"destination": "/sys/fs/cgroup", "type": "cgroup", "source": "cgroup",
              "options": ["nosuid", "noexec", "nodev", "relatime", "ro"]},
             {"destination": "/run", "type": "tmpfs", "source": "tmpfs",
-             "options": ["nosuid", "nodev", "mode=755"]},
+             "options": ["nosuid", "nodev", "mode=755", "size=65536k"]},
             bind("/agentenv", &tools.join("agentenv"), true),
             bind("/.aenv-init", &dir.join("init.sh"), true),
             bind("/etc/inittab", &dir.join("inittab"), true),
@@ -555,7 +555,8 @@ pub(super) fn oci_config(spec: &BundleSpec<'_>) -> Value {
             "maskedPaths": [
                 "/proc/acpi", "/proc/asound", "/proc/kcore", "/proc/keys",
                 "/proc/latency_stats", "/proc/timer_list", "/proc/timer_stats",
-                "/proc/sched_debug", "/sys/firmware", "/proc/scsi"
+                "/proc/sched_debug", "/sys/firmware", "/sys/devices/virtual/powercap",
+                "/proc/scsi"
             ],
             "readonlyPaths": [
                 "/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"
@@ -890,6 +891,21 @@ mod tests {
             config["process"]["args"],
             json!(["/agentenv/bin/busybox", "init"])
         );
+        let run_mount = config["mounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["destination"] == "/run")
+            .unwrap();
+        assert!(
+            run_mount["options"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("size=65536k")),
+            "/run tmpfs must have an explicit size bound"
+        );
+        let masked = config["linux"]["maskedPaths"].as_array().unwrap();
+        assert!(masked.contains(&json!("/sys/devices/virtual/powercap")));
     }
 
     #[test]

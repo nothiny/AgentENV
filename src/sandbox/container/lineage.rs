@@ -1,14 +1,18 @@
 //! Restore permit, copy-on-write dump lineage, background chain merging, and
 //! hot-page recording for one [`super::ContainerSandbox`].
 //!
-//! All three mutable restore/lineage handles (`restore_permit`, `mapped_dump`,
-//! and `flat_parent`) live behind a single [`Mutex<LineageState>`] so transitions
-//! (`rebase`, `adopt_merge`, `release_after_restore`, `release_all`) are atomic
-//! and free of multi-lock ordering hazards.
+//! All mutable restore/lineage handles (`restore_permit`, `mapped_dump`,
+//! `parent_dump`, and `flat_parent`) live behind a single [`Mutex<LineageState>`]
+//! so transitions (`rebase`, `adopt_merge`, `finish_restore_turn`, `release_all`)
+//! are atomic and free of multi-lock ordering hazards.
 //!
 //! Invariant when `shared_pages == true`:
-//! - `mapped_dump` stays held for the sandbox's entire lifetime because the
-//!   container's processes `mmap` its `pages-*.img` files copy-on-write;
+//! - `mapped_dump` stays held until the container's processes have exited,
+//!   because running processes `mmap` its `pages-*.img` files copy-on-write
+//!   (including lazily served FUSE page images that would return `ENOENT` if
+//!   unpinned early);
+//! - `parent_dump` tracks the latest dump that CRIU stamped soft-dirty bits
+//!   against (updated by `rebase` without ever dropping `mapped_dump`);
 //! - `flat_parent` optionally holds a shorter hard-linked chain (`(merge_seq, lease)`)
 //!   built onto a completed background merge, used as `--parent-path` for future
 //!   incremental dumps without unmapping `mapped_dump`.
@@ -35,10 +39,20 @@ pub(super) struct DumpLineage {
 struct LineageState {
     /// Turn at the node's restore concurrency semaphore, released once CRIU finishes restoring.
     restore_permit: Option<OwnedSemaphorePermit>,
-    /// Unpacked dump currently restored from (and kept mapped when `shared_pages` is on).
+    /// Unpacked dump the restored processes actually `mmap` when `shared_pages`
+    /// is on. Never replaced by `rebase()` and only released after process exit.
     mapped_dump: Option<DumpLease>,
+    /// Most recent dump rebased onto after a live fork or snapshot; falls back
+    /// to `mapped_dump` when `None`.
+    parent_dump: Option<DumpLease>,
     /// Shorter hard-linked chain `(merge_number, lease)` adopted from a background merge.
     flat_parent: Option<(u64, DumpLease)>,
+}
+
+impl LineageState {
+    fn active_parent(&self) -> Option<&DumpLease> {
+        self.parent_dump.as_ref().or(self.mapped_dump.as_ref())
+    }
 }
 
 impl DumpLineage {
@@ -58,35 +72,52 @@ impl DumpLineage {
     }
 
     pub(super) fn set_initial_dump(&mut self, lease: DumpLease) {
-        self.state.get_mut().unwrap().mapped_dump = Some(lease);
+        let state = self.state.get_mut().unwrap();
+        state.mapped_dump = Some(lease);
+        state.parent_dump = None;
     }
 
     /// Releases the restore semaphore permit once CRIU finishes restoring;
     /// non-`shared_pages` sandboxes also release their unpacked dump lease here.
     pub(super) fn finish_restore_turn(&self) {
-        let (permit, unmapped_dump) = {
+        let (permit, unmapped_dump, unmapped_parent) = {
             let mut state = self.state.lock().unwrap();
             let permit = state.restore_permit.take();
             let dump = (!self.shared_pages)
                 .then(|| state.mapped_dump.take())
                 .flatten();
-            (permit, dump)
+            let parent = (!self.shared_pages)
+                .then(|| state.parent_dump.take())
+                .flatten();
+            (permit, dump, parent)
         };
+        drop(unmapped_parent);
         drop(unmapped_dump);
         drop(permit);
     }
 
-    /// Releases every held lease and permit (called when stopping the sandbox).
+    /// Releases only the restore concurrency permit (safe while stopping before
+    /// processes have exited).
+    pub(super) fn release_restore_permit(&self) {
+        let permit = self.state.lock().unwrap().restore_permit.take();
+        drop(permit);
+    }
+
+    /// Releases every held lease and permit. Call ONLY after the container's
+    /// processes have exited so live `mmap`s (especially FUSE lazy page images)
+    /// are never invalidated underneath running processes.
     pub(super) fn release_all(&self) {
-        let (flat, mapped, permit) = {
+        let (flat, parent, mapped, permit) = {
             let mut state = self.state.lock().unwrap();
             (
                 state.flat_parent.take(),
+                state.parent_dump.take(),
                 state.mapped_dump.take(),
                 state.restore_permit.take(),
             )
         };
         drop(flat);
+        drop(parent);
         drop(mapped);
         drop(permit);
     }
@@ -103,7 +134,8 @@ impl DumpLineage {
 
     /// Rebases subsequent incremental dumps onto `lease` (a live fork or snapshot
     /// capture that CRIU just stamped the running processes' soft-dirty bits against)
-    /// and schedules a background merge if the chain reached the flatten threshold.
+    /// without dropping `mapped_dump`, and schedules a background merge if the
+    /// chain reached the flatten threshold.
     pub(super) fn rebase(
         &self,
         container_id: &str,
@@ -119,15 +151,15 @@ impl DumpLineage {
         let replaced = {
             let mut state = self.state.lock().unwrap();
             let old_flat = state.flat_parent.take();
-            let old_mapped = state.mapped_dump.replace(lease);
-            (old_flat, old_mapped)
+            let old_parent = state.parent_dump.replace(lease);
+            (old_flat, old_parent)
         };
         drop(replaced);
         self.start_flatten(container_id, node, scope);
     }
 
     /// Adopts the newest completed background merge matching any ancestor in the
-    /// sandbox's mapped chain (`chain::levels` ordered `[top, ..., root]`),
+    /// sandbox's active parent chain (`chain::levels` ordered `[top, ..., root]`),
     /// relinking upper delta levels onto the merge via hard links.
     pub(super) fn adopt_merge(
         &self,
@@ -137,8 +169,7 @@ impl DumpLineage {
     ) {
         let mut state = self.state.lock().unwrap();
         let Some(lease) = state
-            .mapped_dump
-            .as_ref()
+            .active_parent()
             .filter(|lease| !lease.has_lazy_levels())
         else {
             return;
@@ -213,7 +244,7 @@ impl DumpLineage {
         self.adopt_merge(container_id, node, scope);
         let held = {
             let state = self.state.lock().unwrap();
-            match (&state.flat_parent, &state.mapped_dump) {
+            match (&state.flat_parent, state.active_parent()) {
                 (Some((_, flat)), _) => flat.hold(),
                 (None, Some(lease)) if !lease.has_lazy_levels() => lease.hold(),
                 _ => return,
@@ -265,8 +296,9 @@ impl DumpLineage {
         });
     }
 
-    /// Relative `--parent-path` from `criu_dir` to the active `flat_parent` or
-    /// `mapped_dump`, or `None` when `shared_pages` is off or chain depth reached [`chain::MAX_DEPTH`].
+    /// Relative `--parent-path` from `criu_dir` to the active `flat_parent`,
+    /// `parent_dump`, or `mapped_dump`, or `None` when `shared_pages` is off
+    /// or chain depth reached [`chain::MAX_DEPTH`].
     pub(super) fn shared_parent(
         &self,
         container_id: &str,
@@ -280,7 +312,7 @@ impl DumpLineage {
             .flat_parent
             .as_ref()
             .map(|(_, flat)| flat)
-            .or(state.mapped_dump.as_ref())
+            .or_else(|| state.active_parent())
         else {
             return Ok(None);
         };
@@ -338,5 +370,85 @@ impl DumpLineage {
             "hot set recorded"
         );
         hot
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sandbox::container::caps::{ContainerNodeCaps, ContainerPaths};
+    use crate::sandbox::container::dumps::{DumpCache, LazyCacheConfig, NodeRestores, Unpacked};
+    use crate::sandbox::container::runtime::OciRuntime;
+
+    #[tokio::test]
+    async fn rebase_preserves_initial_mapped_lazy_lease_until_release_all() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cache = Arc::new(DumpCache::new(
+            temp.path().join("cache"),
+            0,
+            LazyCacheConfig::default(),
+            Some(tokio::runtime::Handle::current()),
+        ));
+        let pin = super::super::lazy::tests::unmounted_test_level(temp.path())?;
+        let weak = Arc::downgrade(&pin);
+
+        let initial_dir = temp.path().join("cache/initial");
+        std::fs::create_dir_all(&initial_dir)?;
+        let initial_lease = cache.insert_linked(
+            "linked-initial".to_owned(),
+            Unpacked {
+                path: initial_dir,
+                bytes: 0,
+                pins: vec![pin],
+            },
+        );
+
+        let rebased_dir = temp.path().join("cache/rebased");
+        std::fs::create_dir_all(&rebased_dir)?;
+        let rebased_lease = cache.insert_linked(
+            "linked-rebased".to_owned(),
+            Unpacked {
+                path: rebased_dir.clone(),
+                bytes: 0,
+                pins: Vec::new(),
+            },
+        );
+
+        let paths = ContainerPaths {
+            work_base: temp.path().join("sandboxes"),
+            runtime_root: temp.path().join("runtime"),
+            tools_base: temp.path().join("shared-tools"),
+            layers_base: temp.path().join("layers"),
+            captures_base: temp.path().join("captures"),
+            dump_cache_base: temp.path().join("cache"),
+        };
+        let app_config = crate::cfg::ConfigManager::global_config().clone();
+        let node = ContainerNodeContext {
+            app_config: app_config.clone(),
+            runtime: OciRuntime::new("runc", &paths.runtime_root),
+            paths: paths.clone(),
+            caps: ContainerNodeCaps::default(),
+            restores: NodeRestores::new(
+                &app_config.container,
+                paths.dump_cache_base.clone(),
+                Some(tokio::runtime::Handle::current()),
+            ),
+        };
+
+        let mut lineage = DumpLineage::new(true);
+        lineage.set_initial_dump(initial_lease);
+        lineage.rebase("aenv-test", &node, None, rebased_lease);
+
+        // Next incremental dump builds on the rebased parent, while the original
+        // lazy mapped dump stays pinned for the live container's mmap.
+        assert!(weak.upgrade().is_some());
+        let parent = lineage
+            .shared_parent("aenv-test", &temp.path().join("next/criu"))?
+            .expect("rebased parent");
+        assert!(parent.ends_with("cache/rebased"), "{parent}");
+
+        lineage.release_all();
+        assert!(weak.upgrade().is_none());
+        Ok(())
     }
 }

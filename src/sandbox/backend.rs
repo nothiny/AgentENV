@@ -194,6 +194,11 @@ pub struct SnapshotOptions {
 pub struct CapturedSandboxSnapshot {
     manifest: SandboxSnapshotManifest,
     artifacts: Box<dyn Any + Send>,
+    /// Per-capture immutable copies of sealed writable volume image configs,
+    /// keyed by volume ID. Fixing these before leaving `Snapshotting` prevents
+    /// a concurrent snapshot or seal from overwriting `<volume>/image.json`
+    /// before publication reads it.
+    volume_image_configs: std::collections::HashMap<String, PathBuf>,
 }
 
 impl CapturedSandboxSnapshot {
@@ -208,7 +213,20 @@ impl CapturedSandboxSnapshot {
         Self {
             manifest,
             artifacts: Box::new(artifacts),
+            volume_image_configs: std::collections::HashMap::new(),
         }
+    }
+
+    pub fn with_volume_image_configs(
+        mut self,
+        volume_image_configs: std::collections::HashMap<String, PathBuf>,
+    ) -> Self {
+        self.volume_image_configs = volume_image_configs;
+        self
+    }
+
+    pub fn volume_image_configs(&self) -> &std::collections::HashMap<String, PathBuf> {
+        &self.volume_image_configs
     }
 
     /// What was captured, in the form the snapshot layer publishes.

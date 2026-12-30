@@ -548,11 +548,26 @@ impl VolumeManager {
         Ok(record)
     }
 
+    /// Publishes the layers for a volume snapshot. When `captured_image_config`
+    /// is provided, layers are published directly from that immutable per-capture
+    /// image config rather than the volume's shared mutable `image.json`, so a
+    /// concurrent snapshot or seal cannot skew the volume version captured with
+    /// this sandbox snapshot.
     pub(crate) async fn snapshot_volume_state(
         &self,
         reference: &str,
+        captured_image_config: Option<&Path>,
     ) -> Result<VolumeRecord, VolumeError> {
         let mut parent = self.get(reference).await?;
+        if let Some(captured_path) = captured_image_config {
+            parent.backing_layers = crate::snapshot::store::store_volume_layers(
+                self.repository.as_ref(),
+                captured_path,
+            )
+            .await
+            .map_err(repository_error)?;
+            return Ok(parent);
+        }
         // A running sandbox restacks its volume upper into this same local
         // image config before capture. Publish that latest state before making
         // the logical volume snapshot.
@@ -1274,6 +1289,71 @@ mod tests {
             child.backing_layers[2],
             OverlaybdLayerRef::Managed(ManagedLayer {
                 digest: sha256_digest(b"new volume writes"),
+                size: 17,
+                uuid: None,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn snapshot_volume_state_with_config_isolates_from_concurrent_seal() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = manager_at(temp.path()).await;
+        let parent = published_volume(temp.path(), &manager).await;
+        manager.reserve(&parent.id, "sandbox-a").await.unwrap();
+
+        // Snapshot A seals layer A and stages its own immutable config copy.
+        append_local_layer(&parent);
+        let captured_a_dir = temp.path().join("capture-a-vol");
+        std::fs::create_dir_all(&captured_a_dir).unwrap();
+        let vol_image_config = parent.backing_image_config.as_ref().unwrap();
+        let captured_a_config = captured_a_dir.join("image.json");
+        std::fs::copy(vol_image_config, &captured_a_config).unwrap();
+
+        // Before Snapshot A publishes its volume, a concurrent Snapshot B
+        // appends another layer and overwrites the shared `<vol>/image.json`.
+        let dir = vol_image_config.parent().unwrap();
+        let layer_b = dir.join("snapshot-b.commit");
+        std::fs::write(&layer_b, b"snapshot B writes").unwrap();
+        let mut config_b = overlaybd::config::load_image_config(vol_image_config).unwrap();
+        config_b.lowers.push(overlaybd::config::LayerConfig {
+            file: layer_b.display().to_string(),
+            digest: String::new(),
+            size: 0,
+            ..Default::default()
+        });
+        std::fs::write(
+            vol_image_config,
+            serde_json::to_vec_pretty(&config_b).unwrap(),
+        )
+        .unwrap();
+
+        // Publishing Snapshot A with its captured config must see only A's
+        // 3 layers and must not absorb Snapshot B's 4th layer.
+        let snap_a = manager
+            .snapshot_volume_state(&parent.id, Some(&captured_a_config))
+            .await
+            .unwrap();
+        assert_eq!(snap_a.backing_layers.len(), 3);
+        assert_eq!(
+            snap_a.backing_layers[2],
+            OverlaybdLayerRef::Managed(ManagedLayer {
+                digest: sha256_digest(b"new volume writes"),
+                size: 17,
+                uuid: None,
+            })
+        );
+
+        // Publishing Snapshot B from the updated live config sees all 4 layers.
+        let snap_b = manager
+            .snapshot_volume_state(&parent.id, None)
+            .await
+            .unwrap();
+        assert_eq!(snap_b.backing_layers.len(), 4);
+        assert_eq!(
+            snap_b.backing_layers[3],
+            OverlaybdLayerRef::Managed(ManagedLayer {
+                digest: sha256_digest(b"snapshot B writes"),
                 size: 17,
                 uuid: None,
             })

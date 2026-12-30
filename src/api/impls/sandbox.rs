@@ -19,9 +19,7 @@ use crate::orchestrator::{
 };
 use crate::prometheus::SandboxStageTimer;
 use crate::sandbox::custom_extension::HookStatusError;
-use crate::sandbox::{
-    normalize_mount_path, CustomExtensionParams, ExtraDrive, ExtraDriveKind, UnstoppedForkChild,
-};
+use crate::sandbox::{normalize_mount_path, CustomExtensionParams, ExtraDrive, ExtraDriveKind};
 use crate::sandbox::{BaseSandboxNetworkPolicy, SandboxNetworkEgressPolicy, SandboxNetworkPolicy};
 use crate::snapshot::{
     CommittedSnapshot, SnapshotAlias, SnapshotId, SnapshotPublishMetadata, SnapshotPublishSource,
@@ -487,10 +485,6 @@ struct ForkVolumeReservations {
 }
 
 impl ForkVolumeReservations {
-    fn is_empty(&self) -> bool {
-        self.reserved.is_empty() && self.created.is_empty()
-    }
-
     fn children(&self) -> Vec<SandboxId> {
         self.reserved
             .keys()
@@ -703,12 +697,18 @@ impl ForkChildPreparer for VolumeForkPreparer {
 async fn snapshot_sandbox_volumes(
     api: &ApiImpl,
     metadata: &SandboxMetadata,
+    volume_image_configs: &HashMap<String, std::path::PathBuf>,
 ) -> Result<Vec<SnapshotVolume>, models::Error> {
     let mut snapshots = Vec::with_capacity(metadata.volume_mounts.len());
     for (mount_path, reference) in &metadata.volume_mounts {
         let snapshot = api
             .volume_manager
-            .snapshot_volume_state(reference)
+            .snapshot_volume_state(
+                reference,
+                volume_image_configs
+                    .get(reference)
+                    .map(std::path::PathBuf::as_path),
+            )
             .await
             .map_err(|error| volume_error_response(error).1)?;
         snapshots.push(SnapshotVolume {
@@ -2053,15 +2053,17 @@ impl Sandboxes<()> for ApiImpl {
             ));
         }
         let has_volumes = !source_metadata.volume_mounts.is_empty();
-        // Full forks clone volumes from the same capture as the child's memory.
-        let mut reservations = ForkVolumeReservations::default();
-        let children = if mode == SandboxForkMode::Full && has_volumes {
+        // Both full and filesystem forks with volumes seal inside `Forking`
+        // state via `ForkChildren::AfterCapture` so child volumes match the
+        // capture atomically and background `UnstoppedForkChild` retries always
+        // own reservation release.
+        let children = if has_volumes {
             ForkChildren::AfterCapture(Box::new(VolumeForkPreparer {
                 volume_manager: Arc::clone(&self.volume_manager),
                 count,
                 reservations: ForkVolumeReservations::default(),
             }))
-        } else if !has_volumes {
+        } else {
             ForkChildren::Ready(
                 (0..count)
                     .map(|_| SandboxForkChildSpec {
@@ -2070,38 +2072,6 @@ impl Sandboxes<()> for ApiImpl {
                     })
                     .collect(),
             )
-        } else {
-            if let Err(error) = self.orchestrator.snapshot_volume_mounts(sandbox_id).await {
-                return Ok(SandboxesSandboxIdForkPostResponse::Status500_ServerError(
-                    error.into(),
-                ));
-            }
-            if let Err(error) = self
-                .volume_manager
-                .recover_backings(
-                    &sandbox_id.to_string(),
-                    &source_metadata
-                        .volume_mounts
-                        .values()
-                        .cloned()
-                        .collect::<Vec<_>>(),
-                )
-                .await
-            {
-                return Ok(SandboxesSandboxIdForkPostResponse::Status500_ServerError(
-                    Self::error(
-                        500,
-                        format!("failed to recover local volume backing before fork: {error}"),
-                    ),
-                ));
-            }
-            match prepare_volume_fork_specs(&self.volume_manager, &source_metadata, count).await {
-                Ok((specs, prepared)) => {
-                    reservations = prepared;
-                    ForkChildren::Ready(specs)
-                }
-                Err(error) => return Ok(fork_error_response(error)),
-            }
         };
         let new_timeout = body
             .as_ref()
@@ -2117,33 +2087,6 @@ impl Sandboxes<()> for ApiImpl {
                     .fork_sandbox_with_specs(sandbox_id, children, new_timeout, mode),
             )
             .await;
-        // Children prepared after the capture are released by their preparer.
-        if !reservations.is_empty() {
-            // Children that became sandboxes keep their volumes, and so do
-            // children that failed but were not torn down: their devices may
-            // still use them.
-            let keep: HashSet<_> = match &result {
-                Ok(outcomes) => outcomes
-                    .iter()
-                    .filter_map(|outcome| match outcome {
-                        Ok(metadata) => Some(metadata.id),
-                        Err(OrchestratorError::SandboxOperationFailed {
-                            sandbox_id,
-                            source,
-                            ..
-                        }) if UnstoppedForkChild::marks(source) => Some(*sandbox_id),
-                        Err(_) => None,
-                    })
-                    .collect(),
-                Err(_) => HashSet::new(),
-            };
-            let failed: Vec<_> = reservations
-                .children()
-                .into_iter()
-                .filter(|child| !keep.contains(child))
-                .collect();
-            reservations.release(&self.volume_manager, &failed).await;
-        }
         match result {
             Ok(outcomes) => {
                 let results = outcomes
@@ -2546,15 +2489,20 @@ impl Sandboxes<()> for ApiImpl {
             }
         };
 
-        let volume_snapshots = match snapshot_sandbox_volumes(self, &capture.metadata).await {
-            Ok(snapshots) => snapshots,
-            Err(error) => {
-                return Ok(match error.code {
-                    500 => SandboxesSandboxIdSnapshotsPostResponse::Status500_ServerError(error),
-                    _ => SandboxesSandboxIdSnapshotsPostResponse::Status400_BadRequest(error),
-                });
-            }
-        };
+        let captured_volume_configs = capture.captured_snapshot.volume_image_configs().clone();
+        let volume_snapshots =
+            match snapshot_sandbox_volumes(self, &capture.metadata, &captured_volume_configs).await
+            {
+                Ok(snapshots) => snapshots,
+                Err(error) => {
+                    return Ok(match error.code {
+                        500 => {
+                            SandboxesSandboxIdSnapshotsPostResponse::Status500_ServerError(error)
+                        }
+                        _ => SandboxesSandboxIdSnapshotsPostResponse::Status400_BadRequest(error),
+                    });
+                }
+            };
 
         let published = match timer
             .time(

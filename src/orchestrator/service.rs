@@ -116,6 +116,7 @@ impl ShutdownOutcome {
 enum FailedLaunchStage {
     Registered,
     TransitionalPersisted,
+    #[cfg(test)]
     RunningPersisted,
 }
 
@@ -124,12 +125,20 @@ impl FailedLaunchStage {
         match self {
             Self::Registered => None,
             Self::TransitionalPersisted => Some(plan.transitional_state()),
+            #[cfg(test)]
             Self::RunningPersisted => Some(SandboxState::Running),
         }
     }
 
     fn should_detach_proxy_route(self) -> bool {
-        matches!(self, Self::RunningPersisted)
+        #[cfg(test)]
+        {
+            matches!(self, Self::RunningPersisted)
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
     }
 }
 
@@ -832,12 +841,21 @@ where
 
         let (child_specs, preparer) = match (ready, preparer) {
             (Some(child_specs), _) => (child_specs, None),
-            (None, Some(preparer)) => (
-                self.prepare_fork_children(source_metadata, &mut *preparer)
-                    .await
-                    .map_err(SandboxCaptureError::recoverable)?,
-                Some(preparer),
-            ),
+            (None, Some(preparer)) => {
+                // Seal writable volumes (and container rootfs) while holding
+                // `Forking` state right before cloning child volumes so no
+                // concurrent operation can race between volume sealing and fork.
+                {
+                    let mut sandbox = source_handle.lock().await;
+                    sandbox.snapshot_volumes().await?;
+                }
+                (
+                    self.prepare_fork_children(source_metadata, &mut *preparer)
+                        .await
+                        .map_err(SandboxCaptureError::recoverable)?,
+                    Some(preparer),
+                )
+            }
             (None, None) => unreachable!("a fork has ready children or a preparer"),
         };
         let backend_specs = self.backend_fork_specs(source_metadata, &child_specs);
@@ -1899,9 +1917,10 @@ where
             )));
         }
         let resources = persisted_metadata.resources;
-        self.store.update(persisted_metadata.clone()).await?;
 
-        // Stop the sandbox to free up resources.
+        // Stop the old runtime BEFORE publishing `Paused` in the store so a
+        // concurrent resume cannot start a new runtime on the same container ID
+        // or work directory while the old runtime is still tearing down.
         let stop_result = {
             let mut sandbox = handle.lock().await;
             sandbox.stop().await
@@ -1909,6 +1928,7 @@ where
         if let Err(err) = stop_result {
             warn!(error = ?err, "failed to stop sandbox after pausing");
         }
+        self.store.update(persisted_metadata.clone()).await?;
         self.publish_sandbox_event(SandboxLifecycleEventType::Pause, sandbox_id, resources);
         info!("sandbox paused");
 
@@ -2890,6 +2910,36 @@ where
             return Err(OrchestratorError::ShuttingDown);
         }
 
+        let proxy_target = {
+            let sandbox = handle.lock().await;
+            match Self::proxy_target_from_sandbox(sandbox.as_ref()) {
+                Ok(proxy_target) => proxy_target,
+                Err(err) => {
+                    warn!(error = %format_args!("{err:#}"), "sandbox became ready without a proxy target; rolling back launch");
+                    drop(sandbox);
+                    self.cleanup_failed_launch(
+                        &plan,
+                        handle,
+                        FailedLaunchStage::TransitionalPersisted,
+                    )
+                    .await;
+                    return Err(err);
+                }
+            }
+        };
+
+        // Remove the persisted paused record while still in `Resuming` state,
+        // before transitioning to `Running`, so an immediate subsequent `pause`
+        // cannot have its newly persisted record deleted by this resume.
+        if let LaunchPlan::Resume(resume) = &plan {
+            match self.persister.delete_record(&sandbox_id).await {
+                Ok(()) => resume.paused_state.release_after_resume(),
+                Err(err) => {
+                    warn!(error = %format_args!("{err:#}"), "failed to delete persisted sandbox record after resume");
+                }
+            }
+        }
+
         let launch_timeout = plan.timeout();
         let final_metadata = match self
             .store
@@ -2913,33 +2963,11 @@ where
             }
         };
 
-        let proxy_target = {
-            let sandbox = handle.lock().await;
-            match Self::proxy_target_from_sandbox(sandbox.as_ref()) {
-                Ok(proxy_target) => proxy_target,
-                Err(err) => {
-                    warn!(error = %format_args!("{err:#}"), "sandbox became ready without a proxy target; rolling back launch");
-                    drop(sandbox);
-                    self.cleanup_failed_launch(&plan, handle, FailedLaunchStage::RunningPersisted)
-                        .await;
-                    return Err(err);
-                }
-            }
-        };
         if !self
             .upsert_proxy_route_if_current_handle(sandbox_id, &handle, proxy_target)
             .await
         {
             debug!("skipping runtime proxy route publication because sandbox handle is stale");
-        }
-
-        if let LaunchPlan::Resume(resume) = &plan {
-            match self.persister.delete_record(&sandbox_id).await {
-                Ok(()) => resume.paused_state.release_after_resume(),
-                Err(err) => {
-                    warn!(error = %format_args!("{err:#}"), "failed to delete persisted sandbox record after resume");
-                }
-            }
         }
 
         info!("sandbox launch completed");

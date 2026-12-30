@@ -96,6 +96,7 @@ func (b *prefixedBody) Close() error { return b.closer.Close() }
 type newColdSandboxBody struct {
 	Image          string            `json:"image"`
 	Backend        string            `json:"backend"`
+	Isolation      string            `json:"isolation"`
 	CPUCount       uint32            `json:"cpuCount"`
 	MemoryMB       uint64            `json:"memoryMB"`
 	Metadata       map[string]string `json:"metadata"`
@@ -104,6 +105,23 @@ type newColdSandboxBody struct {
 			Image string `json:"image"`
 		} `json:"source"`
 	} `json:"attachedDrives"`
+}
+
+// resolveColdSandboxBackend mirrors Rust `cold_start_backend`: an explicit
+// `backend` takes precedence; otherwise `isolation` maps "container" ->
+// "container" and "vm" -> "firecracker".
+func resolveColdSandboxBackend(backend, isolation string) string {
+	if backend != "" {
+		return backend
+	}
+	switch isolation {
+	case "container":
+		return "container"
+	case "vm":
+		return "firecracker"
+	default:
+		return ""
+	}
 }
 
 // parseNewColdSandboxHint extracts the structured cold-sandbox hint from the
@@ -120,7 +138,7 @@ func parseNewColdSandboxHint(body []byte) *schedulerv1.NewColdSandboxHint {
 	}
 	hint.CpuCount = parsed.CPUCount
 	hint.MemoryMb = parsed.MemoryMB
-	hint.Backend = parsed.Backend
+	hint.Backend = resolveColdSandboxBackend(parsed.Backend, parsed.Isolation)
 	hint.Metadata = parsed.Metadata
 	if parsed.Image != "" {
 		hint.Images = append(hint.Images, parsed.Image)

@@ -575,8 +575,9 @@ impl SandboxStorage {
         }
     }
 
-    /// Seals already-frozen writable volumes in place.
-    pub(super) async fn seal_volumes(&self) -> Result<()> {
+    /// Seals already-frozen writable volumes in place, returning `(volume_id, sealed_image_config)`.
+    pub(super) async fn seal_volumes(&self) -> Result<Vec<(String, PathBuf)>> {
+        let mut sealed = Vec::new();
         for attached in self
             .drives
             .iter()
@@ -587,7 +588,7 @@ impl SandboxStorage {
                 .snapshot_output_dir()
                 .expect("writable volumes have an output directory");
             let layer = format!("snapshot-{}.commit", uuid::Uuid::now_v7().simple());
-            restack_snapshot_overlaybd_device(
+            let image_config = restack_snapshot_overlaybd_device(
                 &attached.runtime.device,
                 false,
                 &attached.runtime.image_config_path,
@@ -597,8 +598,24 @@ impl SandboxStorage {
             )
             .await
             .with_context(|| format!("snapshot volume '{}'", attached.drive.drive_id()))?;
+            sealed.push((attached.drive.drive_id().to_owned(), image_config));
         }
-        Ok(())
+        Ok(sealed)
+    }
+
+    /// Stages immutable per-capture hard-linked copies of sealed volume configs
+    /// under `output_dir/<volume_id>` so a concurrent snapshot cannot overwrite
+    /// `<volume_dir>/image.json` before volume publication reads it.
+    pub(super) async fn stage_volume_snapshots(
+        sealed: &[(String, PathBuf)],
+        output_dir: &Path,
+    ) -> SandboxCaptureResult<std::collections::HashMap<String, PathBuf>> {
+        let mut staged = std::collections::HashMap::with_capacity(sealed.len());
+        for (volume_id, image_config) in sealed {
+            let path = stage_into(image_config, &output_dir.join(volume_id)).await?;
+            staged.insert(volume_id.clone(), path);
+        }
+        Ok(staged)
     }
 
     /// Freezes and seals rootfs + drives into a paused sandbox's `artifact_root`.
@@ -705,11 +722,15 @@ impl SandboxStorage {
         }
         kept.reverse();
         self.drives = kept;
+        let mut kept_mounts = Vec::new();
         while let Some(path) = self.mounts.pop() {
             if let Err(err) = unmount(&path) {
                 failures.push(format!("{err:#}"));
+                kept_mounts.push(path);
             }
         }
+        kept_mounts.reverse();
+        self.mounts = kept_mounts;
         if let Some(device) = self.rootfs.take() {
             if let Err(err) = UblkDeviceManager::global().release_device(&device).await {
                 failures.push(format!("release rootfs device: {err:#}"));

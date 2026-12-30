@@ -254,7 +254,7 @@ fn image_vma(line: &str, root: &Path) -> Option<ImageVma> {
     let _dev = fields.next()?;
     let _inode = fields.next()?;
     let path: String = fields.collect::<Vec<_>>().join(" ");
-    if !perms.ends_with('p') || !path.starts_with('/') {
+    if !perms.ends_with('p') || !path.starts_with('/') || path.ends_with(" (deleted)") {
         return None;
     }
     let path = PathBuf::from(path);
@@ -386,6 +386,7 @@ mod tests {
             "7f0000000000-7f0000004000 r--s 00000000 00:2f 1 /state/dumps/a/pages-1.img",
             "7f0000000000-7f0000004000 r--p 00000000 00:2f 1 /state/dumps/a/core-1.img",
             "7f0000000000-7f0000004000 r--p 00000000 00:2f 1 /usr/lib/pages-1.img",
+            "7f0000000000-7f0000004000 r--p 00000000 00:2f 1 /state/dumps/a/pages-1.img (deleted)",
             "7f0000000000-7f0000004000 rw-p 00000000 00:00 0 ",
         ] {
             assert_eq!(image_vma(line, root), None, "{line}");

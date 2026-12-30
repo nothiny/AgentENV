@@ -230,15 +230,20 @@ impl NetworkManager {
 
     fn cleanup_slot_and_release_bit_inner(&self, mut slot: Slot, sync_cleanup: bool) -> Result<()> {
         let idx = slot.idx;
-        let cleanup_result = slot.cleanup(sync_cleanup);
-        let bitset_result = self.release_slot_bit(idx);
-        match (cleanup_result, bitset_result) {
-            (Ok(()), Ok(())) => Ok(()),
-            (Err(e), Ok(())) => Err(e.into()),
-            (Ok(()), Err(e)) => Err(e),
-            (Err(ce), Err(be)) => {
-                warn!(cleanup_error = %ce, "network slot cleanup failed alongside bitset release error");
-                Err(be)
+        match slot.cleanup(sync_cleanup) {
+            Ok(()) => self.release_slot_bit(idx),
+            Err(err) => {
+                // Keep the slot index quarantined in the bitmap so no new sandbox
+                // (or container userns UID/GID range) can reuse an index whose
+                // kernel network resources failed to tear down, and disarm Drop so
+                // dropping `slot` does not re-run cleanup on a failed slot.
+                slot.disarm_cleanup();
+                warn!(
+                    slot = idx,
+                    error = %err,
+                    "network slot cleanup failed; quarantining slot index"
+                );
+                Err(err.into())
             }
         }
     }
@@ -1205,6 +1210,36 @@ mod tests {
             "slot {idx} stayed allocated after destroy"
         );
         assert_eq!(manager.pool.len(), 0, "destroyed slot must not be pooled");
+    }
+
+    #[test]
+    fn failed_slot_cleanup_quarantines_slot_index() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = NetworkManager::with_config(NetworkManagerConfig {
+            pool: PoolConfig {
+                low_watermark: 0,
+                high_watermark: 0,
+                maintenance_enabled: false,
+                startup_prewarm: false,
+            },
+            address_plan: NetworkAddressPlan::default(),
+            netns_dir: temp.path().to_path_buf(),
+            create_tap: false,
+        });
+        let mut slot = manager.allocate_test_slot().unwrap();
+        let idx = slot.idx;
+        slot.arm_cleanup_for_test();
+        // Put a directory at the netns bind path so `fs::remove_file` fails
+        // deterministically without needing elevated privileges.
+        std::fs::create_dir_all(slot.namespace_path()).unwrap();
+
+        assert!(manager
+            .cleanup_slot_and_release_bit_inner(slot, true)
+            .is_err());
+        assert!(
+            manager.allocated.has(idx as usize),
+            "slot {idx} must remain quarantined in the bitmap after failed cleanup"
+        );
     }
 
     #[tokio::test]
